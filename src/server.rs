@@ -2512,6 +2512,12 @@ struct ObjectWriteBody {
     /// （PUT oo/classes/{名}/includes/testclasses），缺省 = source/main
     #[serde(default)]
     include: Option<String>,
+    /// 当源码与当前版本完全一致时，强制追加注释标记并写入以触发 SAP 重新生成 load（默认 false）
+    #[serde(default)]
+    force_regen: bool,
+    /// 写后回读 `?version=active` 源码核对活动版是否与写入内容一致（默认 false）
+    #[serde(default)]
+    verify: bool,
 }
 
 fn default_true() -> bool {
@@ -2553,12 +2559,37 @@ async fn object_write_handler(
     let sys = sap.arc();
     let group = resolve_group_if_needed(&sys, obj_type, &name, body.group.clone()).await?;
     let rfc = body.rfc_enabled.unwrap_or(false);
+    let mut source_to_write = body.source.clone();
+
+    // P0-3：no-op PUT 检测（仅常规主源码写入且非 rfc_enabled 切换时检查）
+    if body.include.is_none() && !rfc {
+        if let Some(adt) = sys.adt.as_ref() {
+            if let Ok(current) =
+                crate::objects::read_current_source(adt, obj_type, &name, &group).await
+            {
+                if crate::objects::sources_equivalent(&current, &source_to_write) {
+                    if !body.force_regen {
+                        return Ok(Json(serde_json::json!({
+                            "type": obj_type.api_name(),
+                            "name": name.trim().to_uppercase(),
+                            "written": false,
+                            "noop": true,
+                            "hint": "源码与当前版本完全一致，已跳过无意义 PUT（SAP 对相同源码不会重新生成 load）；若需强制重新生成，请传 force_regen: true"
+                        })));
+                    }
+                    source_to_write =
+                        crate::objects::inject_regen_marker(&source_to_write, obj_type);
+                }
+            }
+        }
+    }
+
     let outcome = match crate::objects::write_object_source_in(
         &sys,
         obj_type,
         &name,
         &group,
-        &body.source,
+        &source_to_write,
         body.transport.as_deref(),
         body.activate,
         rfc,
@@ -2582,7 +2613,7 @@ async fn object_write_handler(
                 obj_type,
                 &name,
                 &group,
-                &body.source,
+                &source_to_write,
                 body.transport.as_deref(),
                 body.activate,
                 rfc,
@@ -2594,7 +2625,23 @@ async fn object_write_handler(
         Err(e) => return Err(e),
     };
     crate::objects::drain_pool_after_write(&sys, obj_type);
-    Ok(Json(serde_json::to_value(outcome).unwrap_or_default()))
+    let mut val = serde_json::to_value(outcome).unwrap_or_default();
+    if body.verify && body.include.is_none() {
+        if let Some(adt) = sys.adt.as_ref() {
+            let v = crate::objects::verify_active_source(
+                adt,
+                obj_type,
+                &name,
+                &group,
+                &source_to_write,
+            )
+            .await;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("verified".to_string(), v);
+            }
+        }
+    }
+    Ok(Json(val))
 }
 
 /// GET /api/objects/{type}/{name}/source —— 读对象源码（ADT 通道，原文大小写）。
