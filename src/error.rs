@@ -53,15 +53,76 @@ pub struct ErrorBody {
     pub code: u16,
     pub key: String,
     pub message: String,
+    /// 可选的自愈/排查提示（仅高频已知坑位输出，不影响原有契约）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// 根据状态码、错误 key 与消息推导高频 SAP 坑位的自愈提示。
+pub fn derive_hint(status: u16, key: &str, message: &str) -> Option<String> {
+    if key == "DATA_BUFFER_EXCEEDED" || message.contains("DATA_BUFFER_EXCEEDED") {
+        return Some(
+            "单行宽度超过 RFC_READ_TABLE 512 字节上限；改用 POST /api/table/osql（无行宽限制）或减少 fields 列表"
+                .to_string(),
+        );
+    }
+    if key == "RFC_INVALID_PARAMETER" && message.contains("USE_ET_DATA_4_RETURN") {
+        return Some(
+            "该 SAP 系统不支持 ET_DATA 参数；请改用 POST /api/table/osql 或减少字段走传统 DATA 模式"
+                .to_string(),
+        );
+    }
+    if key == "SIGNATURE_STALE" {
+        return Some(
+            "SDK 函数描述符缓存滞后于最新签名；调用 POST /api/admin/reload 刷新缓存（无需重启进程）"
+                .to_string(),
+        );
+    }
+    if status == 413 {
+        return Some(
+            "请求体超出大小上限；大对象可先 POST /api/objects/{type}/{name}/create 建壳，再用 POST .../replace 分块写入"
+                .to_string(),
+        );
+    }
+    if key == "OBJECT_LOCKED" {
+        return Some(
+            "对象正被锁定；确认是否已在另一个传输请求中（传入该 transport 号）或等待锁释放后重试"
+                .to_string(),
+        );
+    }
+    if key == "ETAG_CONFLICT" {
+        return Some("对象在读取后被修改；重新读取最新源码后再写入".to_string());
+    }
+    if key == "ADT_DISABLED" {
+        return Some(
+            "当前系统未启用 ADT；在 sap_systems.toml 的 [systems.<name>.adt] 中配置 base_url"
+                .to_string(),
+        );
+    }
+    if key == "RFC_NOT_AVAILABLE" {
+        return Some(
+            "当前系统为 ADT-only（如 BTP/ABAP Cloud），不支持 RFC 端点；请使用 /api/adt/**、/api/table/osql、/api/abap/run"
+                .to_string(),
+        );
+    }
+    if message.contains("FL 180") || message.contains("72 characters") {
+        return Some(
+            "RPY 通道受 72 字符行宽限制；改用 ADT 端点 GET /api/objects/{type}/{name}/source"
+                .to_string(),
+        );
+    }
+    None
 }
 
 impl IntoResponse for RfcError {
     fn into_response(self) -> Response {
+        let hint = derive_hint(self.status, &self.key, &self.message);
         let body = ErrorResponse {
             error: ErrorBody {
                 code: self.status,
                 key: self.key,
                 message: self.message,
+                hint,
             },
         };
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -245,5 +306,22 @@ mod tests {
         };
         let resp = e.into_response();
         assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn derive_hint_matches_known_sap_pitfalls() {
+        assert!(derive_hint(400, "DATA_BUFFER_EXCEEDED", "")
+            .unwrap()
+            .contains("/api/table/osql"));
+        assert!(derive_hint(409, "SIGNATURE_STALE", "stale")
+            .unwrap()
+            .contains("/api/admin/reload"));
+        assert!(derive_hint(413, "JSON_INVALID", "body too large")
+            .unwrap()
+            .contains("replace"));
+        assert!(derive_hint(400, "RFC_ABAP_MESSAGE", "FL 180 line too long")
+            .unwrap()
+            .contains("/api/objects/"));
+        assert!(derive_hint(404, "FU_NOT_FOUND", "not found").is_none());
     }
 }

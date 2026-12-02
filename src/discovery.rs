@@ -714,6 +714,34 @@ pub fn read_table(
         );
     }
 
+    let call_legacy = |inputs: HashMap<String, ScalarValue>,
+                       table_inputs: HashMap<String, Vec<HashMap<String, ScalarValue>>>|
+     -> Result<Vec<HashMap<String, String>>, RfcError> {
+        let legacy_req = InvokeRequest {
+            func_name: "RFC_READ_TABLE".to_string(),
+            inputs,
+            table_inputs,
+            table_outputs: HashMap::from([(
+                "DATA".to_string(),
+                vec![FieldSpec {
+                    name: "WA".to_string(),
+                    max_len: Some(512),
+                    auto: false,
+                }],
+            )]),
+            ..Default::default()
+        };
+        let resp = execute_collect_with(meta, conn, &legacy_req)?;
+        Ok(parse_delimited_rows(
+            &resp, "DATA", "WA", fields, delimiter, true,
+        ))
+    };
+
+    // 已知该系统不支持 ET_DATA 时直接走传统 DATA.WA，省去一次无效校验
+    if meta.et_data_support() == Some(false) {
+        return call_legacy(base_inputs, table_inputs);
+    }
+
     // 优先用 ET_DATA（STRING，无 512 截断）
     let mut et_inputs = base_inputs.clone();
     et_inputs.insert(
@@ -735,32 +763,19 @@ pub fn read_table(
         ..Default::default()
     };
     match execute_collect_with(meta, conn, &et_req) {
-        Ok(resp) => Ok(parse_delimited_rows(
-            &resp, "ET_DATA", "LINE", fields, delimiter, false,
-        )),
+        Ok(resp) => {
+            meta.set_et_data_support(true);
+            Ok(parse_delimited_rows(
+                &resp, "ET_DATA", "LINE", fields, delimiter, false,
+            ))
+        }
         Err(ref e) if is_missing_et_data_param(e) => {
+            meta.set_et_data_support(false);
             tracing::debug!(
                 table = %table,
-                "RFC_READ_TABLE 缺少 USE_ET_DATA_4_RETURN/ET_DATA，回退到传统 DATA.WA"
+                "RFC_READ_TABLE 缺少 USE_ET_DATA_4_RETURN/ET_DATA，已缓存并回退到传统 DATA.WA"
             );
-            let legacy_req = InvokeRequest {
-                func_name: "RFC_READ_TABLE".to_string(),
-                inputs: base_inputs,
-                table_inputs,
-                table_outputs: HashMap::from([(
-                    "DATA".to_string(),
-                    vec![FieldSpec {
-                        name: "WA".to_string(),
-                        max_len: Some(512),
-                        auto: false,
-                    }],
-                )]),
-                ..Default::default()
-            };
-            let resp = execute_collect_with(meta, conn, &legacy_req)?;
-            Ok(parse_delimited_rows(
-                &resp, "DATA", "WA", fields, delimiter, true,
-            ))
+            call_legacy(base_inputs, table_inputs)
         }
         Err(e) => Err(e),
     }

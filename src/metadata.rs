@@ -17,6 +17,7 @@ use crate::connection::{get_field_infos, RfcConnection};
 use crate::error::RfcError;
 use crate::ffi::{RFCTYPE_STRUCTURE, RFCTYPE_TABLE};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::RwLock;
 
 /// 嵌套结构体递归深度上限，防止 ABAP 深层自引用导致栈溢出。
@@ -65,6 +66,9 @@ pub struct MetadataCache {
     func: RwLock<HashMap<String, FuncMetadata>>,
     /// DDIC 类型字段缓存：类型名 -> 字段列表
     types: RwLock<HashMap<String, Vec<TypeFieldMeta>>>,
+    /// `RFC_READ_TABLE` 是否支持 `USE_ET_DATA_4_RETURN`/`ET_DATA`（0=未知, 1=支持, 2=不支持）。
+    /// 按系统缓存，避免 Basis 752 等老系统每次 `read_table` 都先打一次失败再回退。
+    et_data_support: AtomicU8,
 }
 
 impl Default for MetadataCache {
@@ -98,7 +102,23 @@ impl MetadataCache {
         Self {
             func: RwLock::new(HashMap::new()),
             types: RwLock::new(HashMap::new()),
+            et_data_support: AtomicU8::new(0),
         }
+    }
+
+    /// 查询缓存的 `RFC_READ_TABLE` ET_DATA 能力：`None` = 尚未探测。
+    pub fn et_data_support(&self) -> Option<bool> {
+        match self.et_data_support.load(Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// 记录当前系统 `RFC_READ_TABLE` 是否支持 `ET_DATA`。
+    pub fn set_et_data_support(&self, supported: bool) {
+        self.et_data_support
+            .store(if supported { 1 } else { 2 }, Ordering::Relaxed);
     }
 
     /// 写钩子调用：函数对象写入/删除成功后清除其元数据缓存，
@@ -137,6 +157,7 @@ impl MetadataCache {
             Ok(mut map) => map.drain().map(|(k, _)| k).collect(),
             Err(_) => Vec::new(),
         };
+        self.et_data_support.store(0, Ordering::Relaxed);
         ClearedMetadata {
             func_names,
             type_names,

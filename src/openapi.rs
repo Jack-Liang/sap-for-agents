@@ -924,4 +924,71 @@ mod tests {
         assert_eq!(schema_type_for("CHAR"), "string");
         assert_eq!(schema_type_for("DATE"), "string");
     }
+
+    #[test]
+    fn openapi_paths_exist_in_server_routes() {
+        // 规范化路径参数：{foo} -> {}，保留 {*...} 作为前缀通配符标记
+        fn norm(p: &str) -> String {
+            let mut out = String::new();
+            let mut chars = p.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == '{' {
+                    let is_wild = chars.peek() == Some(&'*');
+                    for c in chars.by_ref() {
+                        if c == '}' {
+                            break;
+                        }
+                    }
+                    out.push_str(if is_wild { "{*}" } else { "{}" });
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        }
+
+        // 扫描 src/*.rs 中所有 `.route("...", ...)` 注册的路径
+        let mut exact_routes = std::collections::HashSet::new();
+        let mut wild_prefixes = Vec::new();
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&src_dir).expect("read src dir") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path).unwrap();
+            let mut rest = content.as_str();
+            while let Some(pos) = rest.find(".route(") {
+                rest = &rest[pos + 7..];
+                let trimmed = rest.trim_start();
+                if let Some(after_quote) = trimmed.strip_prefix('"') {
+                    if let Some(end) = after_quote.find('"') {
+                        let n = norm(&after_quote[..end]);
+                        if let Some(prefix) = n.strip_suffix("{*}") {
+                            wild_prefixes.push(prefix.to_string());
+                        } else {
+                            exact_routes.insert(n);
+                        }
+                        rest = &after_quote[end + 1..];
+                    }
+                }
+            }
+        }
+
+        let spec = build_spec("http://127.0.0.1:3000", false);
+        let paths = spec["paths"].as_object().unwrap();
+        let mut missing = Vec::new();
+        for p in paths.keys() {
+            let n = norm(p);
+            let matched = exact_routes.contains(&n)
+                || wild_prefixes.iter().any(|pref| n.starts_with(pref));
+            if !matched {
+                missing.push(p.clone());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "openapi-base.json 中存在路由表未注册的路径: {missing:?}"
+        );
+    }
 }
