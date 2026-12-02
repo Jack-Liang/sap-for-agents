@@ -610,13 +610,60 @@ fn source_line_spec() -> Vec<FieldSpec> {
     }]
 }
 
-/// 读 SAP 透明表数据（内部调 `RFC_READ_TABLE`，用 `ET_DATA` 返回避免 512 截断）。
+/// 判断 `RFC_READ_TABLE` 错误是否为老版本 SAP（如 Basis 752）缺少 `USE_ET_DATA_4_RETURN` / `ET_DATA` 参数。
+fn is_missing_et_data_param(err: &RfcError) -> bool {
+    err.key == "RFC_INVALID_PARAMETER"
+        && (err.message.contains("USE_ET_DATA_4_RETURN") || err.message.contains("ET_DATA"))
+}
+
+/// 将 `RFC_READ_TABLE` 的单列输出（`ET_DATA.LINE` 或 `DATA.WA`）按分隔符拆成 `{字段名: 值}`。
+///
+/// `trim_trailing_spaces` 用于 `DATA.WA`（定长 CHAR(512) 会用 ASCII 空格右填充到 512 字符）；
+/// 若分隔符本身是空格，则不做裁剪以免吃掉尾部空列。
+fn parse_delimited_rows(
+    resp: &crate::api::InvokeResponse,
+    table_name: &str,
+    field_name: &str,
+    fields: &[String],
+    delimiter: char,
+    trim_trailing_spaces: bool,
+) -> Vec<HashMap<String, String>> {
+    resp.tables
+        .get(table_name)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            let line = row
+                .get(field_name)
+                .map(|v| v.clone().into_chars())
+                .unwrap_or_default();
+            let line = if trim_trailing_spaces && delimiter != ' ' {
+                line.trim_end_matches(' ')
+            } else {
+                line.as_str()
+            };
+            let values: Vec<&str> = line.split(delimiter).collect();
+            let mut m = HashMap::new();
+            for (i, f) in fields.iter().enumerate() {
+                m.insert(
+                    f.clone(),
+                    values.get(i).map(|s| s.to_string()).unwrap_or_default(),
+                );
+            }
+            m
+        })
+        .collect()
+}
+
+/// 读 SAP 透明表数据（内部调 `RFC_READ_TABLE`，优先用 `ET_DATA` 避免 512 截断；
+/// 若目标系统为老版本（如 Basis 752，缺少 `USE_ET_DATA_4_RETURN`），自动回退到传统 `DATA.WA`）。
 ///
 /// - `table`: 表名（如 `T000`、`USR01`）
 /// - `fields`: 要查的字段名（**必须非空**，决定返回列顺序 + 字段名映射）
 /// - `where_clauses`: WHERE 条件（ABAP Open SQL 片段，每段一行；空 = 无过滤）
 /// - `rowcount`: 最多返回行数（防全表）
-/// - `delimiter`: 字段分隔符（解析 `ET_DATA.LINE` 用；建议罕见字符如 `\u0001` 避免值冲突）
+/// - `delimiter`: 字段分隔符（解析 `ET_DATA.LINE` / `DATA.WA` 用；建议罕见字符如 `\u0001` 避免值冲突）
 ///
 /// 返回行列表，每行是 `{字段名: 值}`（按 `fields` 顺序对齐）。
 ///
@@ -631,7 +678,7 @@ pub fn read_table(
     rowcount: u32,
     delimiter: char,
 ) -> Result<Vec<HashMap<String, String>>, RfcError> {
-    let inputs = HashMap::from([
+    let base_inputs = HashMap::from([
         (
             "QUERY_TABLE".to_string(),
             ScalarValue::Chars(table.to_uppercase()),
@@ -641,11 +688,6 @@ pub fn read_table(
             ScalarValue::Chars(delimiter.to_string()),
         ),
         ("ROWCOUNT".to_string(), ScalarValue::Int(rowcount as i32)),
-        // 用 ET_DATA（STRING，无 512 截断）而非传统 DATA（CHAR 512）
-        (
-            "USE_ET_DATA_4_RETURN".to_string(),
-            ScalarValue::Chars("X".to_string()),
-        ),
     ]);
     let mut table_inputs = HashMap::new();
     // FIELDS：字段过滤（每行 FIELDNAME）
@@ -671,10 +713,17 @@ pub fn read_table(
                 .collect::<Vec<_>>(),
         );
     }
-    let req = InvokeRequest {
+
+    // 优先用 ET_DATA（STRING，无 512 截断）
+    let mut et_inputs = base_inputs.clone();
+    et_inputs.insert(
+        "USE_ET_DATA_4_RETURN".to_string(),
+        ScalarValue::Chars("X".to_string()),
+    );
+    let et_req = InvokeRequest {
         func_name: "RFC_READ_TABLE".to_string(),
-        inputs,
-        table_inputs,
+        inputs: et_inputs,
+        table_inputs: table_inputs.clone(),
         table_outputs: HashMap::from([(
             "ET_DATA".to_string(),
             vec![FieldSpec {
@@ -685,31 +734,36 @@ pub fn read_table(
         )]),
         ..Default::default()
     };
-    let resp = execute_collect_with(meta, conn, &req)?;
-    // 解析 ET_DATA.LINE：按 delimiter 分隔 → 按 fields 顺序映射成 {字段名: 值}
-    let rows = resp
-        .tables
-        .get("ET_DATA")
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| {
-            let line = row
-                .get("LINE")
-                .map(|v| v.clone().into_chars())
-                .unwrap_or_default();
-            let values: Vec<&str> = line.split(delimiter).collect();
-            let mut m = HashMap::new();
-            for (i, f) in fields.iter().enumerate() {
-                m.insert(
-                    f.clone(),
-                    values.get(i).map(|s| s.to_string()).unwrap_or_default(),
-                );
-            }
-            m
-        })
-        .collect();
-    Ok(rows)
+    match execute_collect_with(meta, conn, &et_req) {
+        Ok(resp) => Ok(parse_delimited_rows(
+            &resp, "ET_DATA", "LINE", fields, delimiter, false,
+        )),
+        Err(ref e) if is_missing_et_data_param(e) => {
+            tracing::debug!(
+                table = %table,
+                "RFC_READ_TABLE 缺少 USE_ET_DATA_4_RETURN/ET_DATA，回退到传统 DATA.WA"
+            );
+            let legacy_req = InvokeRequest {
+                func_name: "RFC_READ_TABLE".to_string(),
+                inputs: base_inputs,
+                table_inputs,
+                table_outputs: HashMap::from([(
+                    "DATA".to_string(),
+                    vec![FieldSpec {
+                        name: "WA".to_string(),
+                        max_len: Some(512),
+                        auto: false,
+                    }],
+                )]),
+                ..Default::default()
+            };
+            let resp = execute_collect_with(meta, conn, &legacy_req)?;
+            Ok(parse_delimited_rows(
+                &resp, "DATA", "WA", fields, delimiter, true,
+            ))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // ========================================================================
@@ -1542,5 +1596,69 @@ mod tests {
         // 列对齐：方向列 8 字符、名字列 31 字符，两行的类型表达从同一列开始
         let type_col = |l: &str| l.find("CHAR(1)").or_else(|| l.find("STRUCT("));
         assert_eq!(type_col(&out[1]), type_col(&out[2]));
+    }
+
+    #[test]
+    fn missing_et_data_param_detection() {
+        let mk = |key: &str, msg: &str| RfcError {
+            code: 20,
+            status: 400,
+            key: key.into(),
+            message: msg.into(),
+        };
+        assert!(is_missing_et_data_param(&mk(
+            "RFC_INVALID_PARAMETER",
+            "field 'USE_ET_DATA_4_RETURN' not found"
+        )));
+        assert!(is_missing_et_data_param(&mk(
+            "RFC_INVALID_PARAMETER",
+            "field 'ET_DATA' not found"
+        )));
+        assert!(!is_missing_et_data_param(&mk(
+            "RFC_INVALID_PARAMETER",
+            "field 'QUERY_TABLE' not found"
+        )));
+        assert!(!is_missing_et_data_param(&mk(
+            "DATA_BUFFER_EXCEEDED",
+            "USE_ET_DATA_4_RETURN"
+        )));
+    }
+
+    #[test]
+    fn parse_delimited_rows_handles_et_data_and_legacy_wa() {
+        let fields = vec!["MANDT".to_string(), "CCCATEGORY".to_string()];
+        let mk_resp = |table: &str, col: &str, val: &str| crate::api::InvokeResponse {
+            func: "RFC_READ_TABLE".into(),
+            scalars: Default::default(),
+            structs: Default::default(),
+            return_table: None,
+            unknown_fields: Vec::new(),
+            tables: HashMap::from([(
+                table.to_string(),
+                vec![HashMap::from([(
+                    col.to_string(),
+                    ScalarValue::Chars(val.to_string()),
+                )])],
+            )]),
+        };
+
+        // ET_DATA.LINE（不裁剪尾部空格）
+        let et = mk_resp("ET_DATA", "LINE", "001\u{1}C");
+        let rows = parse_delimited_rows(&et, "ET_DATA", "LINE", &fields, '\u{1}', false);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["MANDT"], "001");
+        assert_eq!(rows[0]["CCCATEGORY"], "C");
+
+        // DATA.WA（定长 CHAR(512) 尾部空格填充会被裁剪）
+        let wa = mk_resp("DATA", "WA", "001\u{1}C     ");
+        let rows = parse_delimited_rows(&wa, "DATA", "WA", &fields, '\u{1}', true);
+        assert_eq!(rows[0]["MANDT"], "001");
+        assert_eq!(rows[0]["CCCATEGORY"], "C");
+
+        // 分隔符为空格时不裁剪，避免吃掉空尾列
+        let wa_space = mk_resp("DATA", "WA", "001 ");
+        let rows = parse_delimited_rows(&wa_space, "DATA", "WA", &fields, ' ', true);
+        assert_eq!(rows[0]["MANDT"], "001");
+        assert_eq!(rows[0]["CCCATEGORY"], "");
     }
 }
