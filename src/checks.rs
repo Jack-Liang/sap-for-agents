@@ -70,11 +70,21 @@ struct AunitBody {
     /// 整个 run（建单+轮询+取结果）的超时秒数，默认 120
     #[serde(default)]
     timeout_secs: Option<u64>,
+    /// 是否采集语句/分支/过程覆盖率（默认 false；true 走 abapunit/testruns + coverage/measurements）
+    #[serde(default)]
+    coverage: bool,
+    /// coverage=true 时是否进一步拉取语句级执行/未执行行号明细（默认 false）
+    #[serde(default)]
+    include_statements: bool,
 }
 
 const AUNIT_RUN_CONTENT_TYPE: &str = "application/vnd.sap.adt.api.abapunit.run.v2+xml";
 const ACCEPT_AUNIT_RESULTS: &str = "application/vnd.sap.adt.api.abapunit.run-result.v1+xml";
 const ACCEPT_JUNIT_RESULTS: &str = "application/vnd.sap.adt.api.junit.run-result.v1+xml";
+const AUNIT_TESTRUNS_CONTENT_TYPE: &str =
+    "application/vnd.sap.adt.abapunit.testruns.config.v4+xml";
+const ACCEPT_AUNIT_TESTRUNS: &str =
+    "application/vnd.sap.adt.abapunit.testruns.result.v2+xml, application/xml, */*";
 const AUNIT_DEFAULT_TIMEOUT: u64 = 120;
 
 async fn aunit_run_handler(
@@ -110,9 +120,25 @@ async fn aunit_run_handler(
         });
     }
 
+    let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+
+    // 覆盖率路径：走 abapunit/testruns（同步携带 <external><coverage active="true"/>）
+    // + runtime/traces/coverage/measurements/{id}（A4H 816 真机实证）。
+    // 默认 coverage=false 仍走原 abapunit/runs 异步通道，零回归影响。
+    if body.coverage {
+        if format != "json" {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: "coverage=true 仅支持 format=\"json\"".into(),
+                key: "AUNIT_COVERAGE_FORMAT".into(),
+            });
+        }
+        return run_aunit_with_coverage(adt, &body.objects, body.include_statements).await;
+    }
+
     let deadline = Instant::now()
         + Duration::from_secs(body.timeout_secs.unwrap_or(AUNIT_DEFAULT_TIMEOUT).max(1));
-    let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
 
     // ① 建单 → Location: …/abapunit/runs/{id}
     let xml = build_aunit_run_xml(&body.objects)?;
@@ -490,6 +516,564 @@ fn xml_response(text: &str, content_type: &str) -> Result<axum::response::Respon
     resp.headers_mut()
         .insert(axum::http::header::CONTENT_TYPE, ct);
     Ok(resp)
+}
+
+// ========================================================================
+// ABAP Unit 覆盖率（abapunit/testruns + runtime/traces/coverage）
+// ========================================================================
+
+const REL_COV_BULK_STATEMENTS: &str =
+    "http://www.sap.com/adt/relations/runtime/traces/coverage/results/bulkstatements";
+const REL_COV_STATEMENTS: &str =
+    "http://www.sap.com/adt/relations/runtime/traces/coverage/results/statements";
+const MAX_STATEMENT_URIS: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct CoverageMetric {
+    pub executed: u64,
+    pub total: u64,
+    pub percent: f64,
+}
+
+impl CoverageMetric {
+    fn from_counts(executed: u64, total: u64) -> Self {
+        let percent = if total == 0 {
+            0.0
+        } else {
+            ((executed as f64) * 1000.0 / (total as f64)).round() / 10.0
+        };
+        Self {
+            executed,
+            total,
+            percent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CoverageNode {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typ: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statement: Option<CoverageMetric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<CoverageMetric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<CoverageMetric>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<CoverageNode>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoverageStatementsBlock {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_uri: Option<String>,
+    pub executed_lines: Vec<u32>,
+    pub missed_lines: Vec<u32>,
+}
+
+struct ParsedMeasurements {
+    bulk_result_id: Option<String>,
+    statement_uris: Vec<String>,
+    nodes: Vec<CoverageNode>,
+}
+
+fn aunit_object_uris(objects: &[ObjectRef]) -> Result<Vec<String>, RfcError> {
+    let mut uris = Vec::with_capacity(objects.len());
+    for o in objects {
+        let name = o.name.trim();
+        if name.is_empty() {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: "objects[].name 不能为空".into(),
+                key: "AUNIT_NAME_REQUIRED".into(),
+            });
+        }
+        let lower = crate::adt::encode_path_segment(&name.to_lowercase());
+        let rel = match o.r#type.as_str() {
+            "class" => format!("oo/classes/{lower}"),
+            "interface" => format!("oo/interfaces/{lower}"),
+            "program" => format!("programs/programs/{lower}"),
+            "fugr" | "function-group" => format!("functions/groups/{lower}"),
+            "package" => format!("packages/{lower}"),
+            other => {
+                return Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!(
+                        "coverage=true 暂不支持对象类型 {other:?}——可用 class|interface|program|fugr|package"
+                    ),
+                    key: "AUNIT_COVERAGE_TYPE_UNKNOWN".into(),
+                });
+            }
+        };
+        uris.push(format!("/sap/bc/adt/{rel}"));
+    }
+    Ok(uris)
+}
+
+fn build_aunit_coverage_run_xml(uris: &[String]) -> String {
+    let refs: String = uris
+        .iter()
+        .map(|u| {
+            format!(
+                "<adtcore:objectReference adtcore:uri=\"{}\"/>",
+                crate::objects::xml_attr_escape(u)
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<aunit:runConfiguration xmlns:aunit=\"http://www.sap.com/adt/aunit\">\n\
+  <external><coverage active=\"true\"/></external>\n\
+  <options>\n\
+    <uriType value=\"semantic\"/>\n\
+    <testDeterminationStrategy sameProgram=\"true\" assignedTests=\"false\"/>\n\
+    <users testUser=\"\"/>\n\
+  </options>\n\
+  <adtcore:objectSets xmlns:adtcore=\"http://www.sap.com/adt/core\">\n\
+    <objectSet kind=\"inclusive\">\n\
+      <adtcore:objectReferences>{refs}</adtcore:objectReferences>\n\
+    </objectSet>\n\
+  </adtcore:objectSets>\n\
+</aunit:runConfiguration>"
+    )
+}
+
+fn build_coverage_query_xml(uris: &[String]) -> String {
+    let refs: String = uris
+        .iter()
+        .map(|u| {
+            format!(
+                "<adtcore:objectReference adtcore:uri=\"{}\"/>",
+                crate::objects::xml_attr_escape(u)
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<cov:query xmlns:cov=\"http://www.sap.com/adt/cov\">\n\
+  <adtcore:objectSets xmlns:adtcore=\"http://www.sap.com/adt/core\">\n\
+    <objectSet kind=\"inclusive\">\n\
+      <adtcore:objectReferences>{refs}</adtcore:objectReferences>\n\
+    </objectSet>\n\
+  </adtcore:objectSets>\n\
+</cov:query>"
+    )
+}
+
+fn extract_measurement_id_from_href(val: &str) -> Option<String> {
+    let marker = "/runtime/traces/coverage/measurements/";
+    let idx = val.find(marker)?;
+    let tail = &val[idx + marker.len()..];
+    let id: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+fn extract_coverage_measurement_id(xml: &str) -> Option<String> {
+    for e in walk_xml(xml) {
+        if let Some(uri) = e.attr("uri").and_then(extract_measurement_id_from_href) {
+            return Some(uri);
+        }
+        if let Some(href) = e.attr("href").and_then(extract_measurement_id_from_href) {
+            return Some(href);
+        }
+    }
+    None
+}
+
+fn extract_bulk_result_id_from_href(href: &str) -> Option<String> {
+    let marker = "/runtime/traces/coverage/results/";
+    let idx = href.find(marker)?;
+    let rest = &href[idx + marker.len()..];
+    let (id, suffix) = rest.split_once('/')?;
+    if suffix == "statements" && !id.is_empty() {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_coverage_measurements_xml(xml: &str) -> ParsedMeasurements {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    let mut stack: Vec<CoverageNode> = Vec::new();
+    let mut roots: Vec<CoverageNode> = Vec::new();
+    let mut bulk_result_id: Option<String> = None;
+    let mut statement_uris: Vec<String> = Vec::new();
+    let mut seen_stmt = std::collections::HashSet::new();
+
+    let handle_elem = |e: &quick_xml::events::BytesStart<'_>,
+                       stack: &mut Vec<CoverageNode>,
+                       bulk_result_id: &mut Option<String>,
+                       statement_uris: &mut Vec<String>,
+                       seen_stmt: &mut std::collections::HashSet<String>| {
+        let qn = e.name();
+        let lname = crate::dumps::xml_local_name_of(qn.as_ref());
+        match lname {
+            "objectReference" => {
+                if let Some(cur) = stack.last_mut() {
+                    for a in e.attributes().flatten() {
+                        let k = crate::dumps::xml_local_name_of(a.key.as_ref());
+                        let v = crate::dumps::xml_decode_of(a.value.as_ref());
+                        if v.is_empty() {
+                            continue;
+                        }
+                        match k {
+                            "name" => cur.name = v,
+                            "type" => cur.typ = Some(v),
+                            "uri" => cur.uri = Some(v),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "coverage" => {
+                if let Some(cur) = stack.last_mut() {
+                    let mut ctype = String::new();
+                    let mut total: u64 = 0;
+                    let mut executed: u64 = 0;
+                    for a in e.attributes().flatten() {
+                        let k = crate::dumps::xml_local_name_of(a.key.as_ref());
+                        let v = crate::dumps::xml_decode_of(a.value.as_ref());
+                        match k {
+                            "type" => ctype = v,
+                            "total" => total = v.parse().unwrap_or(0),
+                            "executed" => executed = v.parse().unwrap_or(0),
+                            _ => {}
+                        }
+                    }
+                    let metric = CoverageMetric::from_counts(executed, total);
+                    match ctype.as_str() {
+                        "statement" => cur.statement = Some(metric),
+                        "branch" => cur.branch = Some(metric),
+                        "procedure" => cur.procedure = Some(metric),
+                        _ => {}
+                    }
+                }
+            }
+            "link" => {
+                let mut rel = String::new();
+                let mut href = String::new();
+                for a in e.attributes().flatten() {
+                    let k = crate::dumps::xml_local_name_of(a.key.as_ref());
+                    if k == "rel" {
+                        rel = crate::dumps::xml_decode_of(a.value.as_ref());
+                    } else if k == "href" {
+                        href = crate::dumps::xml_decode_of(a.value.as_ref());
+                    }
+                }
+                if rel == REL_COV_BULK_STATEMENTS {
+                    if let Some(id) = extract_bulk_result_id_from_href(&href) {
+                        *bulk_result_id = Some(id);
+                    }
+                } else if rel == REL_COV_STATEMENTS
+                    && href.starts_with("/sap/bc/adt/")
+                    && seen_stmt.insert(href.clone())
+                {
+                    statement_uris.push(href);
+                }
+            }
+            _ => {}
+        }
+    };
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let qn = e.name();
+                let lname = crate::dumps::xml_local_name_of(qn.as_ref());
+                if lname == "node" {
+                    stack.push(CoverageNode::default());
+                } else {
+                    handle_elem(
+                        &e,
+                        &mut stack,
+                        &mut bulk_result_id,
+                        &mut statement_uris,
+                        &mut seen_stmt,
+                    );
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let qn = e.name();
+                let lname = crate::dumps::xml_local_name_of(qn.as_ref());
+                if lname != "node" {
+                    handle_elem(
+                        &e,
+                        &mut stack,
+                        &mut bulk_result_id,
+                        &mut statement_uris,
+                        &mut seen_stmt,
+                    );
+                }
+            }
+            Ok(Event::End(e)) => {
+                let qn = e.name();
+                let lname = crate::dumps::xml_local_name_of(qn.as_ref());
+                if lname == "node" {
+                    if let Some(done) = stack.pop() {
+                        if let Some(parent) = stack.last_mut() {
+                            parent.children.push(done);
+                        } else {
+                            roots.push(done);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+
+    ParsedMeasurements {
+        bulk_result_id,
+        statement_uris,
+        nodes: roots,
+    }
+}
+
+fn summarize_coverage_nodes(nodes: &[CoverageNode]) -> serde_json::Value {
+    let (mut st_e, mut st_t) = (0u64, 0u64);
+    let (mut br_e, mut br_t) = (0u64, 0u64);
+    let (mut pr_e, mut pr_t) = (0u64, 0u64);
+    for n in nodes {
+        if let Some(m) = &n.statement {
+            st_e += m.executed;
+            st_t += m.total;
+        }
+        if let Some(m) = &n.branch {
+            br_e += m.executed;
+            br_t += m.total;
+        }
+        if let Some(m) = &n.procedure {
+            pr_e += m.executed;
+            pr_t += m.total;
+        }
+    }
+    serde_json::json!({
+        "statement": CoverageMetric::from_counts(st_e, st_t),
+        "branch": CoverageMetric::from_counts(br_e, br_t),
+        "procedure": CoverageMetric::from_counts(pr_e, pr_t),
+    })
+}
+
+fn parse_start_line(uri: &str) -> Option<u32> {
+    let (_, frag) = uri.split_once("#start=")?;
+    let (line, _) = frag.split_once(',')?;
+    line.parse().ok()
+}
+
+fn parse_coverage_statements_xml(xml: &str) -> Vec<CoverageStatementsBlock> {
+    let mut blocks: Vec<CoverageStatementsBlock> = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_src: Option<String> = None;
+    let mut cur_exec: std::collections::BTreeSet<u32> = Default::default();
+    let mut cur_miss: std::collections::BTreeSet<u32> = Default::default();
+    let mut cur_stmt_executed: Option<bool> = None;
+
+    let flush = |blocks: &mut Vec<CoverageStatementsBlock>,
+                 cur_name: &mut Option<String>,
+                 cur_src: &mut Option<String>,
+                 cur_exec: &mut std::collections::BTreeSet<u32>,
+                 cur_miss: &mut std::collections::BTreeSet<u32>| {
+        if let Some(name) = cur_name.take() {
+            blocks.push(CoverageStatementsBlock {
+                name,
+                source_uri: cur_src.take(),
+                executed_lines: std::mem::take(cur_exec).into_iter().collect(),
+                missed_lines: std::mem::take(cur_miss).into_iter().collect(),
+            });
+        }
+    };
+
+    for e in walk_xml(xml) {
+        match e.name.as_str() {
+            "statementsResponse" => {
+                flush(
+                    &mut blocks,
+                    &mut cur_name,
+                    &mut cur_src,
+                    &mut cur_exec,
+                    &mut cur_miss,
+                );
+                cur_name = Some(e.attr("name").unwrap_or("").to_string());
+                cur_stmt_executed = None;
+            }
+            "link" if cur_name.is_some() && e.parent_is("statementsResponse") => {
+                if e.attr("rel") == Some("http://www.sap.com/adt/relations/source") {
+                    if let Some(href) = e.attr("href") {
+                        cur_src = Some(href.to_string());
+                    }
+                }
+            }
+            "statement" if cur_name.is_some() => {
+                let exec = e
+                    .attr("executed")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0)
+                    > 0;
+                cur_stmt_executed = Some(exec);
+            }
+            "objectReference" if cur_name.is_some() && e.parent_is("statement") => {
+                if let (Some(exec), Some(line)) = (
+                    cur_stmt_executed,
+                    e.attr("uri").and_then(parse_start_line),
+                ) {
+                    if exec {
+                        cur_exec.insert(line);
+                    } else {
+                        cur_miss.insert(line);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(
+        &mut blocks,
+        &mut cur_name,
+        &mut cur_src,
+        &mut cur_exec,
+        &mut cur_miss,
+    );
+    blocks
+}
+
+async fn run_aunit_with_coverage(
+    adt: &crate::adt::AdtEndpoint,
+    objects: &[ObjectRef],
+    include_statements: bool,
+) -> Result<axum::response::Response, RfcError> {
+    let uris = aunit_object_uris(objects)?;
+    let run_xml = build_aunit_coverage_run_xml(&uris);
+
+    let resp = adt
+        .request_raw(
+            axum::http::Method::POST,
+            "abapunit/testruns",
+            &[],
+            Some(run_xml.as_bytes()),
+            Some(AUNIT_TESTRUNS_CONTENT_TYPE),
+            ACCEPT_AUNIT_TESTRUNS,
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        return Err(adt_err(
+            resp.status,
+            &text,
+            "执行 ABAP Unit (coverage) 失败",
+        ));
+    }
+
+    let parsed = parse_aunit_results(&text)?;
+    let measurement_id = extract_coverage_measurement_id(&text);
+
+    let coverage_json = if let Some(mid) = measurement_id {
+        let query_xml = build_coverage_query_xml(&uris);
+        let m_resp = adt
+            .request_raw(
+                axum::http::Method::POST,
+                &format!("runtime/traces/coverage/measurements/{mid}"),
+                &[("withAdditionalTypeInfo", "true")],
+                Some(query_xml.as_bytes()),
+                Some("application/xml"),
+                "application/xml",
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        let m_xml = String::from_utf8_lossy(&m_resp.body).to_string();
+        if !(200..300).contains(&m_resp.status) {
+            return Err(adt_err(m_resp.status, &m_xml, "获取覆盖率度量失败"));
+        }
+        let meas = parse_coverage_measurements_xml(&m_xml);
+        let summary = summarize_coverage_nodes(&meas.nodes);
+
+        let statements = if include_statements {
+            if let (Some(rid), false) = (&meas.bulk_result_id, meas.statement_uris.is_empty()) {
+                let req_items: String = meas
+                    .statement_uris
+                    .iter()
+                    .take(MAX_STATEMENT_URIS)
+                    .map(|u| {
+                        format!(
+                            "<statementsRequest get=\"{}\"/>",
+                            crate::objects::xml_attr_escape(u)
+                        )
+                    })
+                    .collect();
+                let bulk_xml = format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                     <cov:statementsBulkRequest xmlns:cov=\"http://www.sap.com/adt/cov\">\n\
+                     {req_items}\n\
+                     </cov:statementsBulkRequest>"
+                );
+                let s_resp = adt
+                    .request_raw(
+                        axum::http::Method::POST,
+                        &format!("runtime/traces/coverage/results/{rid}/statements"),
+                        &[],
+                        Some(bulk_xml.as_bytes()),
+                        Some("application/xml"),
+                        "application/xml",
+                        &[],
+                        None,
+                        None,
+                    )
+                    .await?;
+                let s_xml = String::from_utf8_lossy(&s_resp.body).to_string();
+                if (200..300).contains(&s_resp.status) {
+                    Some(parse_coverage_statements_xml(&s_xml))
+                } else {
+                    None
+                }
+            } else {
+                Some(Vec::new())
+            }
+        } else {
+            None
+        };
+
+        let mut cov = serde_json::json!({
+            "measurement_id": mid,
+            "summary": summary,
+            "objects": meas.nodes,
+        });
+        if let Some(stmts) = statements {
+            cov["statements"] = serde_json::to_value(stmts).unwrap_or_default();
+        }
+        Some(cov)
+    } else {
+        None
+    };
+
+    Ok(axum::Json(serde_json::json!({
+        "summary": parsed.summary,
+        "programs": parsed.programs,
+        "alerts": parsed.alerts_flat,
+        "coverage": coverage_json,
+    }))
+    .into_response())
 }
 
 // ========================================================================
@@ -974,5 +1558,69 @@ mod tests {
             infos[0]["description"],
             "Selection does not contain objects"
         );
+    }
+
+    #[test]
+    fn coverage_extract_and_parse_a4h_fixtures() {
+        let run_result = r#"<?xml version="1.0" encoding="utf-8"?>
+<aunit:runResult xmlns:aunit="http://www.sap.com/adt/aunit">
+  <external>
+    <coverage adtcore:uri="/sap/bc/adt/runtime/traces/coverage/measurements/3279F0991F831FE1BBD7784888FB8069" xmlns:adtcore="http://www.sap.com/adt/core"/>
+  </external>
+</aunit:runResult>"#;
+        assert_eq!(
+            extract_coverage_measurement_id(run_result).as_deref(),
+            Some("3279F0991F831FE1BBD7784888FB8069")
+        );
+
+        let meas_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<cov:result name="ADT_ROOT_NODE" xmlns:cov="http://www.sap.com/adt/cov">
+  <atom:link href="/sap/bc/adt/runtime/traces/coverage/results/RES123/statements" rel="http://www.sap.com/adt/relations/runtime/traces/coverage/results/bulkstatements" xmlns:atom="http://www.w3.org/2005/Atom"/>
+  <nodes>
+    <node>
+      <adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_demo" adtcore:type="CLAS/OCP" adtcore:name="ZCL_DEMO" xmlns:adtcore="http://www.sap.com/adt/core"/>
+      <coverages>
+        <coverage type="branch" total="4" executed="2"/>
+        <coverage type="procedure" total="2" executed="2"/>
+        <coverage type="statement" total="10" executed="8"/>
+      </coverages>
+      <nodes>
+        <node>
+          <adtcore:objectReference adtcore:name="DO_WORK" adtcore:type="CLAS/OM" xmlns:adtcore="http://www.sap.com/adt/core"/>
+          <coverages>
+            <coverage type="statement" total="10" executed="8"/>
+          </coverages>
+          <atom:link href="/sap/bc/adt/runtime/traces/coverage/results/RES123/statements/ADT_ROOT_NODE/ZCL_DEMO/DO_WORK" rel="http://www.sap.com/adt/relations/runtime/traces/coverage/results/statements" xmlns:atom="http://www.w3.org/2005/Atom"/>
+        </node>
+      </nodes>
+    </node>
+  </nodes>
+</cov:result>"#;
+        let parsed = parse_coverage_measurements_xml(meas_xml);
+        assert_eq!(parsed.bulk_result_id.as_deref(), Some("RES123"));
+        assert_eq!(parsed.statement_uris.len(), 1);
+        assert_eq!(parsed.nodes.len(), 1);
+        assert_eq!(parsed.nodes[0].name, "ZCL_DEMO");
+        assert_eq!(parsed.nodes[0].statement.as_ref().unwrap().percent, 80.0);
+        assert_eq!(parsed.nodes[0].children.len(), 1);
+        assert_eq!(parsed.nodes[0].children[0].name, "DO_WORK");
+        let summary = summarize_coverage_nodes(&parsed.nodes);
+        assert_eq!(summary["statement"]["percent"], 80.0);
+        assert_eq!(summary["branch"]["percent"], 50.0);
+        assert_eq!(summary["procedure"]["percent"], 100.0);
+
+        let bulk_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<cov:statementsBulkResponse xmlns:cov="http://www.sap.com/adt/cov">
+  <cov:statementsResponse name="ZCL_DEMO.DO_WORK">
+    <atom:link href="/sap/bc/adt/oo/classes/zcl_demo/source/main#start=32,7" rel="http://www.sap.com/adt/relations/source" xmlns:atom="http://www.w3.org/2005/Atom"/>
+    <statement executed="1"><adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_demo/source/main#start=33,1;end=33,10" xmlns:adtcore="http://www.sap.com/adt/core"/></statement>
+    <statement executed="0"><adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_demo/source/main#start=39,1;end=39,22" xmlns:adtcore="http://www.sap.com/adt/core"/></statement>
+  </cov:statementsResponse>
+</cov:statementsBulkResponse>"#;
+        let stmts = parse_coverage_statements_xml(bulk_xml);
+        assert_eq!(stmts.len(), 1);
+        assert_eq!(stmts[0].name, "ZCL_DEMO.DO_WORK");
+        assert_eq!(stmts[0].executed_lines, vec![33]);
+        assert_eq!(stmts[0].missed_lines, vec![39]);
     }
 }

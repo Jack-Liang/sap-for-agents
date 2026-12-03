@@ -87,6 +87,16 @@ pub enum ObjectType {
     Function,
     FunctionGroup,
     CdsView,
+    /// CDS Access Control（DCLS/DL，acm/dcl/sources）：纯文本源码对象
+    Dcl,
+    /// RAP Behavior Definition（BDEF/BDO，bo/behaviordefinitions）：纯文本源码对象
+    Bdef,
+    /// RAP Service Definition（SRVD/SRV，ddic/srvd/sources）：纯文本源码对象
+    Srvd,
+    /// RAP Service Binding（SRVB/SVB，businessservices/bindings）：元数据对象 + publish/unpublish
+    Srvb,
+    /// Message Class（MSAG/N，messageclass）：结构化消息表对象
+    Msag,
     /// DDIC 透明表（源码化 DDIC「blue 对象」）：无编辑锁，etag 乐观并发
     Table,
     /// DDIC 结构（同为 blue 对象，`define structure` 方言）：与表同一套契约
@@ -106,6 +116,11 @@ impl ObjectType {
             "func" | "function" | "fm" => Some(Self::Function),
             "fugr" | "fgroup" | "group" => Some(Self::FunctionGroup),
             "cds" | "ddls" => Some(Self::CdsView),
+            "dcl" | "dcls" => Some(Self::Dcl),
+            "bdef" => Some(Self::Bdef),
+            "srvd" => Some(Self::Srvd),
+            "srvb" => Some(Self::Srvb),
+            "msag" | "messageclass" => Some(Self::Msag),
             "tabl" | "table" | "dtab" => Some(Self::Table),
             "stru" | "structure" => Some(Self::Structure),
             "package" | "pkg" | "devclass" => Some(Self::Package),
@@ -130,6 +145,11 @@ impl ObjectType {
             Self::Function => "func",
             Self::FunctionGroup => "fugr",
             Self::CdsView => "cds",
+            Self::Dcl => "dcl",
+            Self::Bdef => "bdef",
+            Self::Srvd => "srvd",
+            Self::Srvb => "srvb",
+            Self::Msag => "msag",
             Self::Table => "tabl",
             Self::Structure => "stru",
             Self::Package => "package",
@@ -146,15 +166,20 @@ impl ObjectType {
             Self::Function => "FUGR/FF",
             Self::FunctionGroup => "FUGR/F",
             Self::CdsView => "DDLS/DF",
+            Self::Dcl => "DCLS/DL",
+            Self::Bdef => "BDEF/BDO",
+            Self::Srvd => "SRVD/SRV",
+            Self::Srvb => "SRVB/SVB",
+            Self::Msag => "MSAG/N",
             Self::Table => "TABL/DT",
             Self::Structure => "STRU/DT",
             Self::Package => "DEVC/K",
         }
     }
 
-    /// 是否有源码资源（package 无源码，只有元数据）。
+    /// 是否有文本源码资源（package/srvb/msag 为元数据或结构化对象，无 `/source/main`）。
     pub fn has_source(&self) -> bool {
-        !matches!(self, Self::Package)
+        !matches!(self, Self::Package | Self::Srvb | Self::Msag)
     }
 
     /// 是否需要函数组（仅函数模块：URL 嵌在组下）。
@@ -162,10 +187,13 @@ impl ObjectType {
         matches!(self, Self::Function)
     }
 
-    /// URL 段大小写：CDS 家族用小写（vsp/abapfs 双实证），其余大写。
+    /// URL 段大小写：CDS/RAP/MSAG 家族用小写（A4H 816 真机实证），其余大写。
     fn url_name(&self, name: &str) -> String {
         let n = name.trim();
-        let cased: String = if matches!(self, Self::CdsView) {
+        let cased: String = if matches!(
+            self,
+            Self::CdsView | Self::Dcl | Self::Bdef | Self::Srvd | Self::Srvb | Self::Msag
+        ) {
             n.to_lowercase()
         } else {
             n.to_uppercase()
@@ -188,6 +216,11 @@ impl ObjectType {
             ),
             Self::FunctionGroup => format!("functions/groups/{}", self.url_name(name)),
             Self::CdsView => format!("ddic/ddl/sources/{}", self.url_name(name)),
+            Self::Dcl => format!("acm/dcl/sources/{}", self.url_name(name)),
+            Self::Bdef => format!("bo/behaviordefinitions/{}", self.url_name(name)),
+            Self::Srvd => format!("ddic/srvd/sources/{}", self.url_name(name)),
+            Self::Srvb => format!("businessservices/bindings/{}", self.url_name(name)),
+            Self::Msag => format!("messageclass/{}", self.url_name(name)),
             Self::Table => format!("ddic/tables/{}", self.url_name(name)),
             Self::Structure => format!("ddic/structures/{}", self.url_name(name)),
             Self::Package => format!("packages/{}", self.url_name(name)),
@@ -241,6 +274,31 @@ impl ObjectType {
                 "ddl:ddlSource",
                 "http://www.sap.com/adt/ddic/ddlsources",
             ),
+            Self::Dcl => (
+                "acm/dcl/sources".into(),
+                "dcl:dclSource",
+                "http://www.sap.com/adt/acm/dclsources",
+            ),
+            Self::Bdef => (
+                "bo/behaviordefinitions".into(),
+                "blue:blueSource",
+                "http://www.sap.com/wbobj/blue",
+            ),
+            Self::Srvd => (
+                "ddic/srvd/sources".into(),
+                "srvd:srvdSource",
+                "http://www.sap.com/adt/ddic/srvdsources",
+            ),
+            Self::Srvb => (
+                "businessservices/bindings".into(),
+                "srvb:serviceBinding",
+                "http://www.sap.com/adt/ddic/ServiceBindings",
+            ),
+            Self::Msag => (
+                "messageclass".into(),
+                "mc:messageClass",
+                "http://www.sap.com/adt/MessageClass",
+            ),
             // 表/结构是「源码化 DDIC」（blue 对象）：创建文档的根**就是**
             // blueSource 本身（adtcore 属性 + packageRef 子元素）——发 tbl:table
             // 根会被要求内嵌 blueSource 而内嵌源码又不被接受（A4H 816 真机实证）。
@@ -260,6 +318,16 @@ impl ObjectType {
                 "pack:package",
                 "http://www.sap.com/adt/packages",
             ),
+        }
+    }
+
+    /// 创建 POST 时的 Content-Type（实机验证：仅 Srvb / Msag 需要专属 MIME，
+    /// Dcl / Bdef / Srvd 与常规对象一致使用 `application/*`）。
+    fn creation_content_type(&self) -> &'static str {
+        match self {
+            Self::Srvb => "application/vnd.sap.adt.businessservices.servicebinding.v2+xml",
+            Self::Msag => "application/vnd.sap.adt.mc.messageclass+xml",
+            _ => "application/*",
         }
     }
 }
@@ -773,13 +841,30 @@ pub(crate) async fn activate_object(
     base: &str,
     name: &str,
 ) -> Result<ActivationOutcome, RfcError> {
+    activate_objects_multi(adt, &[(base.to_string(), name.to_string())]).await
+}
+
+/// 一次 ADT activation 请求批量激活多个对象（`<adtcore:objectReferences>` 携带多项）。
+/// 适用于交叉引用对象（如 INTF + CLAS、CDS + BDEF）先 `activate:false` 落盘再一次性激活。
+pub(crate) async fn activate_objects_multi(
+    adt: &AdtEndpoint,
+    targets: &[(String, String)],
+) -> Result<ActivationOutcome, RfcError> {
+    let refs: String = targets
+        .iter()
+        .map(|(base, name)| {
+            format!(
+                "<adtcore:objectReference adtcore:uri=\"{}\" adtcore:name=\"{}\"/>",
+                xml_attr_escape(&format!("/sap/bc/adt/{}", base)),
+                xml_attr_escape(name)
+            )
+        })
+        .collect();
     let body = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
 <adtcore:objectReferences xmlns:adtcore=\"http://www.sap.com/adt/core\">\
-<adtcore:objectReference adtcore:uri=\"{}\" adtcore:name=\"{}\"/>\
-</adtcore:objectReferences>",
-        xml_attr_escape(&format!("/sap/bc/adt/{}", base)),
-        xml_attr_escape(name)
+{refs}\
+</adtcore:objectReferences>"
     );
     let resp = adt
         .request_raw(
@@ -795,10 +880,18 @@ pub(crate) async fn activate_object(
         )
         .await?;
     if !(200..300).contains(&resp.status) {
+        let body_text = String::from_utf8_lossy(&resp.body).to_string();
+        if body_text.contains("exc:exception") {
+            return Err(adt_exception_error(&body_text, "激活请求失败"));
+        }
         return Err(RfcError {
             code: -1,
             status: 502,
-            message: format!("激活请求失败（ADT 返回 {}）", resp.status),
+            message: format!(
+                "激活请求失败（ADT 返回 {}）: {}",
+                resp.status,
+                truncate(&body_text, 300)
+            ),
             key: "ADT_ACTIVATE_FAILED".into(),
         });
     }
@@ -1025,10 +1118,15 @@ fn create_body_simple(
             xml_attr_escape(devclass_or_tmp(spec).as_str())
         )
     };
+    let extra_attrs = if obj_type == ObjectType::Srvd {
+        " srvd:srvdSourceType=\"S\""
+    } else {
+        ""
+    };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
 <{root} xmlns:{prefix}=\"{ns}\" xmlns:adtcore=\"http://www.sap.com/adt/core\" \
-adtcore:description=\"{desc}\" adtcore:name=\"{name}\" adtcore:type=\"{tid}\"{resp}>\
+adtcore:description=\"{desc}\" adtcore:name=\"{name}\" adtcore:type=\"{tid}\"{resp}{extra_attrs}>\
 {parent}\
 </{root}>",
         root = root,
@@ -1038,6 +1136,7 @@ adtcore:description=\"{desc}\" adtcore:name=\"{name}\" adtcore:type=\"{tid}\"{re
         name = xml_attr_escape(name.trim()),
         tid = obj_type.adt_type_id(),
         resp = resp,
+        extra_attrs = extra_attrs,
         parent = parent,
     )
 }
@@ -1094,6 +1193,7 @@ async fn create_post_adt(
     rel: &str,
     body: &str,
     transport: Option<&str>,
+    content_type: &str,
 ) -> Result<(), RfcError> {
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(t) = transport.filter(|t| !t.trim().is_empty()) {
@@ -1105,7 +1205,7 @@ async fn create_post_adt(
             rel,
             &query,
             Some(body.as_bytes()),
-            Some("application/*"),
+            Some(content_type),
             "*/*",
             &[], // 无额外头；CSRF 由网关自动处理
             None,
@@ -1168,7 +1268,7 @@ async fn create_object_adt(
         let mut last: Option<RfcError> = None;
         for swc in &candidates {
             let body = create_package_body(name, spec, swc, responsible);
-            match create_post_adt(adt, "packages", &body, transport).await {
+            match create_post_adt(adt, "packages", &body, transport, "application/*").await {
                 Ok(()) => return Ok(()),
                 Err(e) if is_already_exists(&e.message) => return Err(e),
                 Err(e) => last = Some(e),
@@ -1188,7 +1288,7 @@ async fn create_object_adt(
     if obj_type == ObjectType::Function {
         let (rel, _, _) = obj_type.creation(group);
         let body = create_body_simple(obj_type, name, group, spec, responsible);
-        let first = create_post_adt(adt, &rel, &body, transport).await;
+        let first = create_post_adt(adt, &rel, &body, transport, "application/*").await;
         let group_missing = match &first {
             Err(e) => e.key == "ADT_ExceptionResourceNotFound" || e.message.contains("not exist"),
             Ok(()) => false,
@@ -1206,7 +1306,7 @@ async fn create_object_adt(
             let (grel, _, _) = ObjectType::FunctionGroup.creation("");
             let gbody =
                 create_body_simple(ObjectType::FunctionGroup, group, "", &gspec, responsible);
-            match create_post_adt(adt, &grel, &gbody, transport).await {
+            match create_post_adt(adt, &grel, &gbody, transport, "application/*").await {
                 // 建组成（或组其实已在——并发场景）即跳出；失败换下一个包候选
                 Ok(()) => break,
                 Err(ref e2) if is_already_exists(&e2.message) => break,
@@ -1214,18 +1314,20 @@ async fn create_object_adt(
             }
         }
         // 组就位（或建组失败——FM 重试自己会给准确错误）后重试一次
-        return create_post_adt(adt, &rel, &body, transport).await;
+        return create_post_adt(adt, &rel, &body, transport, "application/*").await;
     }
 
     let (rel, _, _) = obj_type.creation(group);
-    // blueSource 创建契约不含 responsible（服务端自动记创建用户），不带更稳
-    let responsible = if obj_type.is_blue_ddic() {
+    // blueSource/MSAG 创建契约不含 responsible（服务端自动记创建用户），不带更稳
+    let responsible = if obj_type.is_blue_ddic()
+        || matches!(obj_type, ObjectType::Bdef | ObjectType::Msag)
+    {
         None
     } else {
         responsible
     };
     let body = create_body_simple(obj_type, name, group, spec, responsible);
-    create_post_adt(adt, &rel, &body, transport).await
+    create_post_adt(adt, &rel, &body, transport, obj_type.creation_content_type()).await
 }
 
 /// 去重的包候选列表（首项显式给出，后接 fallback）。
@@ -2352,8 +2454,8 @@ pub async fn delete_object(
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let base = obj_type.base_rel(name, group);
     let mut warnings = Vec::new();
-    // 表/结构（blue 对象）删除不需要编辑锁：无状态 DELETE 即可（真机实证 200）
-    if obj_type.is_blue_ddic() {
+    // 表/结构（blue 对象）与 MSAG 删除不需要编辑锁：无状态 DELETE 即可（A4H 816 真机实证 200）
+    if obj_type.is_blue_ddic() || matches!(obj_type, ObjectType::Msag) {
         let transport_used = transport
             .map(str::to_string)
             .filter(|t| !t.trim().is_empty());
@@ -2846,9 +2948,12 @@ pub fn sources_equivalent(a: &str, b: &str) -> bool {
 /// 为 `force_regen: true` 注入（或更新）一行无语义注释标记，迫使 SAP 重新生成 load。
 pub fn inject_regen_marker(source: &str, obj_type: ObjectType) -> String {
     let prefix = match obj_type {
-        ObjectType::CdsView | ObjectType::Table | ObjectType::Structure => {
-            "// regenerated by sap-for-agents "
-        }
+        ObjectType::CdsView
+        | ObjectType::Dcl
+        | ObjectType::Bdef
+        | ObjectType::Srvd
+        | ObjectType::Table
+        | ObjectType::Structure => "// regenerated by sap-for-agents ",
         _ => "*& regenerated by sap-for-agents ",
     };
     let ts = std::time::SystemTime::now()
@@ -2992,7 +3097,7 @@ pub async fn probe_lock_state(
             message: None,
         });
     }
-    if matches!(obj_type, ObjectType::Package) {
+    if matches!(obj_type, ObjectType::Package | ObjectType::Msag) {
         return Ok(LockProbe {
             locked: None,
             mode: "none",
@@ -3049,6 +3154,11 @@ pub fn tadir_key_of(obj_type: ObjectType, name: &str, group: &str) -> (&'static 
         ObjectType::Function => ("FUGR", group.trim().to_uppercase()),
         ObjectType::FunctionGroup => ("FUGR", name.trim().to_uppercase()),
         ObjectType::CdsView => ("DDLS", name.trim().to_uppercase()),
+        ObjectType::Dcl => ("DCLS", name.trim().to_uppercase()),
+        ObjectType::Bdef => ("BDEF", name.trim().to_uppercase()),
+        ObjectType::Srvd => ("SRVD", name.trim().to_uppercase()),
+        ObjectType::Srvb => ("SRVB", name.trim().to_uppercase()),
+        ObjectType::Msag => ("MSAG", name.trim().to_uppercase()),
         ObjectType::Table | ObjectType::Structure => ("TABL", name.trim().to_uppercase()),
         ObjectType::Package => ("DEVC", name.trim().to_uppercase()),
     }
@@ -3076,6 +3186,579 @@ pub fn active_check_supported(obj_type: ObjectType) -> bool {
             | ObjectType::Function
             | ObjectType::FunctionGroup
     )
+}
+
+// ========================================================================
+// RAP Service Binding (SRVB)：创建 + 发布/取消发布（Phase 3）
+// ========================================================================
+
+const CT_SRVB: &str = "application/vnd.sap.adt.businessservices.servicebinding.v2+xml";
+const CT_MSAG: &str = "application/vnd.sap.adt.mc.messageclass+xml";
+
+/// SRVB 创建参数（元数据型对象，无文本源码，必须指定关联的 SRVD）。
+pub struct SrvbCreateSpec {
+    pub description: String,
+    pub devclass: String,
+    pub transport: Option<String>,
+    /// 关联的 Service Definition（SRVD）名称（必填）
+    pub service_definition: String,
+    /// 绑定类型（默认 "ODATA"）
+    pub binding_type: String,
+    /// 绑定版本（默认 "V4"，可选 "V2"）
+    pub binding_version: String,
+    /// 绑定分类（默认 "0" = Web API，"1" = UI）
+    pub binding_category: String,
+}
+
+fn build_srvb_create_xml(name: &str, spec: &SrvbCreateSpec) -> String {
+    let upper = name.trim().to_uppercase();
+    let srvd_upper = spec.service_definition.trim().to_uppercase();
+    let srvd_lower = encode_path_segment(&srvd_upper.to_lowercase());
+    let dev = if spec.devclass.trim().is_empty() {
+        "$TMP".to_string()
+    } else {
+        spec.devclass.trim().to_uppercase()
+    };
+    let btype = if spec.binding_type.trim().is_empty() {
+        "ODATA"
+    } else {
+        spec.binding_type.trim()
+    };
+    let bver = if spec.binding_version.trim().is_empty() {
+        "V4"
+    } else {
+        spec.binding_version.trim()
+    };
+    let bcat = if spec.binding_category.trim().is_empty() {
+        "0"
+    } else {
+        spec.binding_category.trim()
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<srvb:serviceBinding xmlns:srvb=\"http://www.sap.com/adt/ddic/ServiceBindings\" \
+xmlns:adtcore=\"http://www.sap.com/adt/core\" \
+adtcore:description=\"{desc}\" adtcore:name=\"{name}\" adtcore:type=\"SRVB/SVB\">\
+<adtcore:packageRef adtcore:name=\"{dev}\"/>\
+<srvb:services srvb:name=\"{name}\">\
+<srvb:content srvb:version=\"0001\">\
+<srvb:serviceDefinition adtcore:uri=\"/sap/bc/adt/ddic/srvd/sources/{srvd_lower}\" \
+adtcore:type=\"SRVD/SRV\" adtcore:name=\"{srvd_upper}\"/>\
+</srvb:content>\
+</srvb:services>\
+<srvb:binding srvb:type=\"{btype}\" srvb:version=\"{bver}\" srvb:category=\"{bcat}\">\
+<srvb:implementation adtcore:name=\"{name}\"/>\
+</srvb:binding>\
+</srvb:serviceBinding>",
+        desc = xml_attr_escape(spec.description.trim()),
+        name = xml_attr_escape(&upper),
+        dev = xml_attr_escape(&dev),
+        srvd_lower = srvd_lower,
+        srvd_upper = xml_attr_escape(&srvd_upper),
+        btype = xml_attr_escape(&btype.to_uppercase()),
+        bver = xml_attr_escape(&bver.to_uppercase()),
+        bcat = xml_attr_escape(bcat),
+    )
+}
+
+/// 创建 RAP Service Binding（并可选立即激活）。
+pub async fn create_srvb_object(
+    adt: &AdtEndpoint,
+    name: &str,
+    spec: &SrvbCreateSpec,
+    activate: bool,
+) -> Result<serde_json::Value, RfcError> {
+    if spec.service_definition.trim().is_empty() {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "创建 srvb 必须提供 service_definition（关联的 SRVD 名称）".into(),
+            key: "SRVB_DEFINITION_REQUIRED".into(),
+        });
+    }
+    let body = build_srvb_create_xml(name, spec);
+    create_post_adt(
+        adt,
+        "businessservices/bindings",
+        &body,
+        spec.transport.as_deref(),
+        CT_SRVB,
+    )
+    .await?;
+
+    let upper = name.trim().to_uppercase();
+    let base = ObjectType::Srvb.base_rel(&upper, "");
+    let activated = if activate {
+        Some(activate_object(adt, &base, &upper).await?)
+    } else {
+        None
+    };
+
+    Ok(serde_json::json!({
+        "type": "srvb",
+        "name": upper,
+        "service_definition": spec.service_definition.trim().to_uppercase(),
+        "binding_type": if spec.binding_type.trim().is_empty() { "ODATA".to_string() } else { spec.binding_type.trim().to_uppercase() },
+        "binding_version": if spec.binding_version.trim().is_empty() { "V4".to_string() } else { spec.binding_version.trim().to_uppercase() },
+        "created": true,
+        "activated": activated,
+    }))
+}
+
+/// 发布或取消发布 RAP Service Binding。
+///
+/// 先读取 SRVB 元数据判断协议版本（OData V2 / V4）及服务名/版本号：
+/// - **OData V2**（A4H 816 实证）：`POST businessservices/odatav2/{publishjobs|unpublishjobs}?servicename=...&serviceversion=...`
+/// - **OData V4 / 其他**：先尝试 `POST|DELETE businessservices/bindings/{name}/publishedstates`，
+///   404 时回退 `POST businessservices/odatav4/{publishjobs|unpublishjobs}`。
+pub async fn publish_service_binding(
+    adt: &AdtEndpoint,
+    name: &str,
+    publish: bool,
+) -> Result<serde_json::Value, RfcError> {
+    let upper = name.trim().to_uppercase();
+    let base = ObjectType::Srvb.base_rel(&upper, "");
+
+    // ① 读当前 SRVB 元数据提取 binding version、service name 与 service version
+    let meta_resp = adt
+        .request_raw(
+            axum::http::Method::GET,
+            &base,
+            &[],
+            None,
+            None,
+            "*/*",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let meta_xml = String::from_utf8_lossy(&meta_resp.body).to_string();
+    if !(200..300).contains(&meta_resp.status) {
+        if meta_xml.contains("exc:exception") {
+            return Err(adt_exception_error(&meta_xml, "读取 Service Binding 失败"));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: meta_resp.status,
+            message: format!("Service Binding {upper} 读取失败（HTTP {}）", meta_resp.status),
+            key: "SRVB_READ_FAILED".into(),
+        });
+    }
+
+    let mut binding_version = String::from("V2");
+    let mut service_name = upper.clone();
+    let mut service_version = String::from("0001");
+    for e in walk_xml(&meta_xml) {
+        match e.name.as_str() {
+            "binding" => {
+                if let Some(v) = e.attr("version").filter(|s| !s.is_empty()) {
+                    binding_version = v.to_uppercase();
+                }
+            }
+            "services" => {
+                if let Some(n) = e.attr("name").filter(|s| !s.is_empty()) {
+                    service_name = n.to_string();
+                }
+            }
+            "content" if e.parent_is("services") => {
+                if let Some(v) = e.attr("version").filter(|s| !s.is_empty()) {
+                    service_version = v.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let job_body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<adtcore:objectReferences xmlns:adtcore=\"http://www.sap.com/adt/core\">\
+<adtcore:objectReference adtcore:name=\"{}\"/>\
+</adtcore:objectReferences>",
+        xml_attr_escape(&upper)
+    );
+    let job_action = if publish { "publishjobs" } else { "unpublishjobs" };
+
+    // ② 按绑定版本选择发布通道
+    let (resp, via) = if binding_version == "V2" {
+        let rel = format!("businessservices/odatav2/{job_action}");
+        let r = adt
+            .request_raw(
+                axum::http::Method::POST,
+                &rel,
+                &[
+                    ("servicename", service_name.as_str()),
+                    ("serviceversion", service_version.as_str()),
+                ],
+                Some(job_body.as_bytes()),
+                Some("application/xml"),
+                "*/*",
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        (r, format!("odatav2/{job_action}"))
+    } else {
+        // V4 / 其他：先试 publishedstates，404 则回退 odatav4/{publishjobs|unpublishjobs}
+        let rel_ps = format!("{base}/publishedstates");
+        let method = if publish {
+            axum::http::Method::POST
+        } else {
+            axum::http::Method::DELETE
+        };
+        let r = adt
+            .request_raw(
+                method,
+                &rel_ps,
+                &[],
+                None,
+                if publish { Some("application/json") } else { None },
+                "application/json, application/xml, */*",
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        if r.status == 404 {
+            let rel = format!("businessservices/odatav4/{job_action}");
+            let r2 = adt
+                .request_raw(
+                    axum::http::Method::POST,
+                    &rel,
+                    &[
+                        ("servicename", service_name.as_str()),
+                        ("serviceversion", service_version.as_str()),
+                    ],
+                    Some(job_body.as_bytes()),
+                    Some("application/xml"),
+                    "*/*",
+                    &[],
+                    None,
+                    None,
+                )
+                .await?;
+            (r2, format!("odatav4/{job_action}"))
+        } else {
+            (r, "publishedstates".to_string())
+        }
+    };
+
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        let action = if publish {
+            "发布 Service Binding 失败"
+        } else {
+            "取消发布 Service Binding 失败"
+        };
+        if text.contains("exc:exception") {
+            return Err(adt_exception_error(&text, action));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: if resp.status >= 400 { resp.status } else { 502 },
+            message: format!("{action}（ADT 返回 {}）: {}", resp.status, truncate(&text, 400)),
+            key: "SRVB_PUBLISH_FAILED".into(),
+        });
+    }
+    let mut severity: Option<String> = None;
+    let mut message: Option<String> = None;
+    for e in walk_xml(&text) {
+        match e.name.as_str() {
+            "SEVERITY" if !e.text.is_empty() => severity = Some(e.text),
+            "SHORT_TEXT" if !e.text.is_empty() => message = Some(e.text),
+            _ => {}
+        }
+    }
+    let ok = severity
+        .as_deref()
+        .map(|s| s.eq_ignore_ascii_case("OK") || s.eq_ignore_ascii_case("W"))
+        .unwrap_or(true);
+    let detail: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| serde_json::Value::String(text.trim().to_string()));
+    Ok(serde_json::json!({
+        "type": "srvb",
+        "name": upper,
+        "binding_version": binding_version,
+        "service_name": service_name,
+        "service_version": service_version,
+        "published": publish && ok,
+        "severity": severity,
+        "message": message,
+        "via": via,
+        "status": resp.status,
+        "detail": detail,
+    }))
+}
+
+// ========================================================================
+// Message Class (MSAG)：结构化消息表读写（Phase 3）
+// ========================================================================
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct MessageEntry {
+    /// 3 位消息号（如 "001"；传入 "1" 会自动左补零为 "001"）
+    pub number: String,
+    /// 短文本（最多 73 字符）
+    pub text: String,
+    /// 是否自解释（默认 true）
+    #[serde(default = "default_true_msg")]
+    pub self_explanatory: bool,
+}
+
+fn default_true_msg() -> bool {
+    true
+}
+
+struct ParsedMessageClass {
+    name: String,
+    description: Option<String>,
+    package: Option<String>,
+    messages: Vec<MessageEntry>,
+}
+
+fn parse_message_class_xml(xml: &str) -> ParsedMessageClass {
+    let mut name = String::new();
+    let mut description = None;
+    let mut package = None;
+    let mut messages = Vec::new();
+    for e in walk_xml(xml) {
+        match e.name.as_str() {
+            "messageClass" => {
+                if let Some(n) = e.attr("name") {
+                    name = n.to_string();
+                }
+                description = e.attr("description").map(str::to_string);
+            }
+            "packageRef" if package.is_none() => {
+                package = e.attr("name").filter(|s| !s.is_empty()).map(str::to_string);
+            }
+            "messages" => {
+                if let Some(no) = e.attr("msgno").filter(|s| !s.is_empty()) {
+                    messages.push(MessageEntry {
+                        number: no.to_string(),
+                        text: e.attr("msgtext").unwrap_or("").to_string(),
+                        self_explanatory: e.attr("selfexplainatory") != Some("false"),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    ParsedMessageClass {
+        name,
+        description,
+        package,
+        messages,
+    }
+}
+
+fn normalize_msgno(raw: &str) -> Result<String, RfcError> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 3 || !s.chars().all(|c| c.is_ascii_digit()) {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("消息号须为 1~3 位数字（000~999），收到: {raw:?}"),
+            key: "MSAG_MSGNO_INVALID".into(),
+        });
+    }
+    Ok(format!("{:0>3}", s))
+}
+
+fn build_message_class_xml(
+    name: &str,
+    description: &str,
+    package: &str,
+    messages: &[MessageEntry],
+) -> Result<String, RfcError> {
+    let upper = name.trim().to_uppercase();
+    let mut items = String::new();
+    for m in messages {
+        let no = normalize_msgno(&m.number)?;
+        let self_exp = if m.self_explanatory { "true" } else { "false" };
+        items.push_str(&format!(
+            "<mc:messages mc:msgno=\"{no}\" mc:msgtext=\"{}\" mc:selfexplainatory=\"{self_exp}\"/>",
+            xml_attr_escape(&m.text)
+        ));
+    }
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<mc:messageClass xmlns:mc=\"http://www.sap.com/adt/MessageClass\" \
+xmlns:adtcore=\"http://www.sap.com/adt/core\" \
+adtcore:description=\"{}\" adtcore:name=\"{}\" adtcore:type=\"MSAG/N\">\
+<adtcore:packageRef adtcore:name=\"{}\"/>\
+{items}\
+</mc:messageClass>",
+        xml_attr_escape(description),
+        xml_attr_escape(&upper),
+        xml_attr_escape(package),
+    ))
+}
+
+/// `GET /api/objects/msag/{name}/messages` —— 读取消息类短文本列表。
+pub async fn read_message_class(
+    adt: &AdtEndpoint,
+    name: &str,
+) -> Result<serde_json::Value, RfcError> {
+    let base = ObjectType::Msag.base_rel(name, "");
+    let resp = adt
+        .request_raw(
+            axum::http::Method::GET,
+            &base,
+            &[],
+            None,
+            None,
+            "*/*",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let xml = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        if xml.contains("exc:exception") {
+            return Err(adt_exception_error(&xml, "读取消息类失败"));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: resp.status,
+            message: format!("读取消息类失败（HTTP {}）: {}", resp.status, truncate(&xml, 300)),
+            key: "MSAG_READ_FAILED".into(),
+        });
+    }
+    let parsed = parse_message_class_xml(&xml);
+    Ok(serde_json::json!({
+        "type": "msag",
+        "name": if parsed.name.is_empty() { name.trim().to_uppercase() } else { parsed.name },
+        "description": parsed.description,
+        "package": parsed.package,
+        "count": parsed.messages.len(),
+        "messages": parsed.messages,
+    }))
+}
+
+/// `PUT /api/objects/msag/{name}/messages` —— 全量更新消息类条目（先读元信息与锁，再 PUT，解锁）。
+pub async fn write_message_class(
+    adt: &AdtEndpoint,
+    name: &str,
+    messages: &[MessageEntry],
+    description: Option<&str>,
+    transport: Option<&str>,
+) -> Result<serde_json::Value, RfcError> {
+    let upper = name.trim().to_uppercase();
+    let base = ObjectType::Msag.base_rel(&upper, "");
+
+    // ① 读当前文档拿现有 description / package / etag
+    let get_resp = adt
+        .request_raw(
+            axum::http::Method::GET,
+            &base,
+            &[],
+            None,
+            None,
+            "*/*",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let cur_xml = String::from_utf8_lossy(&get_resp.body).to_string();
+    if !(200..300).contains(&get_resp.status) {
+        if cur_xml.contains("exc:exception") {
+            return Err(adt_exception_error(&cur_xml, "读取消息类失败"));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: get_resp.status,
+            message: format!("消息类 {upper} 不存在或不可读（HTTP {}）", get_resp.status),
+            key: "MSAG_READ_FAILED".into(),
+        });
+    }
+    let parsed = parse_message_class_xml(&cur_xml);
+    let desc = description
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(parsed.description.as_deref())
+        .unwrap_or(&upper);
+    let pkg = parsed.package.as_deref().unwrap_or("$TMP");
+    let xml = build_message_class_xml(&upper, desc, pkg, messages)?;
+
+    // ② 建立 stateful 会话并尝试 LOCK；若 SAP 对 MSAG 不走编辑锁则退回无锁 PUT
+    let mut sess = WriteSession::establish(adt, &base).await?;
+    let lock_res = lock_object(adt, &base, &mut sess).await;
+    let put_result = match lock_res {
+        Ok(lock) => {
+            let mut query: Vec<(&str, &str)> = vec![("lockHandle", lock.lock_handle.as_str())];
+            let tr_used = transport
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| (!lock.corrnr.trim().is_empty()).then_some(lock.corrnr.as_str()));
+            if let Some(tr) = tr_used {
+                query.push(("corrNr", tr));
+            }
+            let r = adt
+                .request_raw(
+                    axum::http::Method::PUT,
+                    &base,
+                    &query,
+                    Some(xml.as_bytes()),
+                    Some(CT_MSAG),
+                    "*/*",
+                    STATEFUL,
+                    sess.cookie_header().as_deref(),
+                    Some(sess.token.as_str()),
+                )
+                .await;
+            let _ = unlock_object(adt, &base, &lock.lock_handle, &mut sess).await;
+            r
+        }
+        Err(e) if e.key == "OBJECT_LOCKED" => {
+            drop_session(adt, &base, &sess).await;
+            return Err(e);
+        }
+        Err(_) => {
+            let mut query: Vec<(&str, &str)> = Vec::new();
+            if let Some(tr) = transport.filter(|t| !t.trim().is_empty()) {
+                query.push(("corrNr", tr));
+            }
+            adt.request_raw(
+                axum::http::Method::PUT,
+                &base,
+                &query,
+                Some(xml.as_bytes()),
+                Some(CT_MSAG),
+                "*/*",
+                &[],
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    drop_session(adt, &base, &sess).await;
+
+    let resp = put_result?;
+    let body_text = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        if body_text.contains("exc:exception") {
+            return Err(adt_exception_error(&body_text, "写入消息类失败"));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: if resp.status >= 400 { resp.status } else { 502 },
+            message: format!("写入消息类失败（ADT 返回 {}）: {}", resp.status, truncate(&body_text, 400)),
+            key: "MSAG_WRITE_FAILED".into(),
+        });
+    }
+
+    Ok(serde_json::json!({
+        "type": "msag",
+        "name": upper,
+        "description": desc,
+        "package": pkg,
+        "written": true,
+        "count": messages.len(),
+    }))
 }
 
 // ========================================================================
@@ -3501,5 +4184,70 @@ mod tests {
 
         let ddl = inject_regen_marker("define view entity ZV as select from t000 { key mandt }", ObjectType::CdsView);
         assert!(ddl.contains("// regenerated by sap-for-agents "));
+    }
+
+    #[test]
+    fn phase3_rap_and_msag_types_urls_and_xml() {
+        assert_eq!(ObjectType::parse("dcl"), Some(ObjectType::Dcl));
+        assert_eq!(ObjectType::parse("bdef"), Some(ObjectType::Bdef));
+        assert_eq!(ObjectType::parse("srvd"), Some(ObjectType::Srvd));
+        assert_eq!(ObjectType::parse("srvb"), Some(ObjectType::Srvb));
+        assert_eq!(ObjectType::parse("msag"), Some(ObjectType::Msag));
+
+        assert_eq!(ObjectType::Dcl.base_rel("ZDCL_DEMO", ""), "acm/dcl/sources/zdcl_demo");
+        assert_eq!(ObjectType::Bdef.base_rel("ZBDEF_DEMO", ""), "bo/behaviordefinitions/zbdef_demo");
+        assert_eq!(ObjectType::Srvd.base_rel("ZSRVD_DEMO", ""), "ddic/srvd/sources/zsrvd_demo");
+        assert_eq!(ObjectType::Srvb.base_rel("ZSRVB_DEMO", ""), "businessservices/bindings/zsrvb_demo");
+        assert_eq!(ObjectType::Msag.base_rel("ZMSG_DEMO", ""), "messageclass/zmsg_demo");
+
+        assert!(ObjectType::Dcl.has_source());
+        assert!(ObjectType::Bdef.has_source());
+        assert!(ObjectType::Srvd.has_source());
+        assert!(!ObjectType::Srvb.has_source());
+        assert!(!ObjectType::Msag.has_source());
+
+        let srvb_xml = build_srvb_create_xml(
+            "ZUI_DEMO_V4",
+            &SrvbCreateSpec {
+                description: "Demo V4".into(),
+                devclass: "$TMP".into(),
+                transport: None,
+                service_definition: "ZUI_DEMO_SD".into(),
+                binding_type: "ODATA".into(),
+                binding_version: "V4".into(),
+                binding_category: "0".into(),
+            },
+        );
+        assert!(srvb_xml.contains(r#"adtcore:type="SRVB/SVB""#));
+        assert!(srvb_xml.contains(r#"adtcore:uri="/sap/bc/adt/ddic/srvd/sources/zui_demo_sd""#));
+        assert!(srvb_xml.contains(r#"srvb:type="ODATA" srvb:version="V4" srvb:category="0""#));
+
+        let msag_fixture = r#"<?xml version="1.0" encoding="utf-8"?>
+<mc:messageClass adtcore:name="ZTEST" adtcore:description="Demo msgs" xmlns:mc="http://www.sap.com/adt/MessageClass" xmlns:adtcore="http://www.sap.com/adt/core">
+  <adtcore:packageRef adtcore:name="$TMP"/>
+  <mc:messages mc:msgno="001" mc:msgtext="Hello &amp;1" mc:selfexplainatory="true"/>
+  <mc:messages mc:msgno="002" mc:msgtext="Invalid value" mc:selfexplainatory="false"/>
+</mc:messageClass>"#;
+        let parsed = parse_message_class_xml(msag_fixture);
+        assert_eq!(parsed.name, "ZTEST");
+        assert_eq!(parsed.package.as_deref(), Some("$TMP"));
+        assert_eq!(parsed.messages.len(), 2);
+        assert_eq!(parsed.messages[0].number, "001");
+        assert_eq!(parsed.messages[0].text, "Hello &1");
+        assert!(!parsed.messages[1].self_explanatory);
+
+        let built = build_message_class_xml(
+            "ZTEST",
+            "Demo",
+            "$TMP",
+            &[MessageEntry {
+                number: "7".into(),
+                text: "Not found: &1".into(),
+                self_explanatory: true,
+            }],
+        )
+        .unwrap();
+        assert!(built.contains(r#"mc:msgno="007""#));
+        assert!(built.contains(r#"mc:msgtext="Not found: &amp;1""#));
     }
 }

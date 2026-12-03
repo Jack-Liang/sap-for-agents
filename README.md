@@ -7,7 +7,7 @@ Wraps the SAP NWRFC SDK into a long-running HTTP service that exposes any SAP RF
 - **Stack**: Rust (standard-library FFI linking directly to `sapnwrfc.dll`) + axum + tokio + serde
 - **Zero-SDK clients**: callers only need to send an HTTP POST
 - **Generic interface**: one endpoint, `/api/rfc`, describes any BAPI — no per-BAPI glue code
-- **AI-friendly**: 40+ metadata & action endpoints — self-description, function/object search, interface/doc/source/where-used, transparent tables + OpenSQL, DDIC semantics, short-dump triage, **ABAP code-edit orchestration** (create/replace/syntax/meta), abap/run, tests/ATC, CTS transports, package export+import, and remote debugging (breakpoints/stack/variables/step) — let agents explore and act self-service. The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md)
+- **AI-friendly**: 60+ metadata & action endpoints — self-description, function/object search, interface/doc/source, all-object navigation (where-used/outline/hierarchy/versions/context/grep), transparent tables + OpenSQL, DDIC semantics, short-dump triage, **ABAP/RAP/MSAG code-edit orchestration** (create/replace/syntax/meta/batch-activate/format), abap/run, AUnit (+ coverage)/ATC, CTS transports, package export+import, and remote debugging (breakpoints/stack/variables/step) — let agents explore and act self-service. The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md)
 
 ![Web UI of the gateway: the agents.md link to paste into your AI, a connectivity check, and the endpoint lists](docs/images/demo.jpg)
 
@@ -425,24 +425,26 @@ AI/agent self-service surface: discover functions, understand parameters, query 
 | `GET /api/dumps` | Structured short-dump list (parsed from the ADT Atom feed) | `/api/dumps?limit=50` |
 | `GET /api/dumps/grouped` | Dumps grouped by (error type, terminated program) — what keeps failing | `/api/dumps/grouped` |
 | `GET /api/dumps/:key/detail` | One dump's parsed detail: header, termination point, call stack | `/api/dumps/<key>/detail` |
-| `POST /api/objects/:type/:name/create` | Create an ABAP object (optional first `source` written + activated in the same call; `create:true` also available on PUT/replace for auto-create) | `{"description":"...","source":"REPORT z..."}` |
+| `POST /api/objects/:type/:name/create` | Create an ABAP/RAP/DDIC/MSAG object (`prog`/`incl`/`class`/`intf`/`func`/`fugr`/`cds`/`dcl`/`bdef`/`srvd`/`srvb`/`msag`/`tabl`/`stru`/`package`; optional first `source` written + activated in one call) | `{"description":"...","source":"REPORT z..."}` |
 | `PUT /api/objects/:type/:name/source` | Write full source (lock→put→unlock→activate orchestrated in one request; supports `create:true` auto-creation) | `{"source":"REPORT z..."}` |
 | `POST /api/objects/:type/:name/replace` | AI-style unique find-and-replace + activate | `{"old_string":"...","new_string":"..."}` |
 | `POST /api/objects/:type/:name/syntax` | Syntax-check source without writing it | `{"source":"REPORT z..."}` |
 | `GET /api/objects/:type/:name/meta` | exists / locked / active / author of an object **before writing** (one round trip) | `/api/objects/prog/ZFOO/meta` |
+| `POST`·`DELETE /api/objects/srvb/:name/publish` | Publish or unpublish a RAP Service Binding (OData V2 / V4 auto-detected) | `/api/objects/srvb/ZUI_DEMO_B/publish` |
+| `GET`·`PUT /api/objects/msag/:name/messages` | Read or replace structured Message Class (`MSAG`) entries | `/api/objects/msag/ZMSG/messages` |
+| `GET /api/objects/:type/:name/where-used` · `outline` · `hierarchy` · `versions` · `context` | Read-only ADT code navigation: all-object where-used, structural outline, class/interface inheritance tree, source version history, and target source + stripped Public API of its dependencies | `/api/objects/class/ZCL_MINE/context` |
+| `POST /api/objects/grep` · `POST /api/objects/activate` · `POST /api/abap/format` | Pure-ADT cross-object/package source grep; stateless dependency-ordered batch activation; SAP Pretty-Printer formatting | `{"package":"ZPKG","pattern":"SELECT"}` |
 | `ANY /api/adt/:path` | Generic ADT REST proxy (`/sap/bc/adt/**` 1:1): dumps, class sources, anything Eclipse ADT exposes; CSRF handled for write methods | `/api/adt/runtime/dumps` |
 | `POST /api/functions/:name/invoke` | Typed invocation: function name comes from the path, body is structurally identical to `/api/rfc` (no `func_name` needed) | `{"inputs":{"REQUTEXT":"hi"}}` |
 | `POST /api/abap/run` | Run an ABAP snippet (temp classrun class → activate → execute → auto-delete) | `{"source":"out->write( 'hi' )."}` |
-| `POST /api/tests/aunit` | Run ABAP Unit tests (json / junit4 / raw — CI-ready) | `{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json"}` |
+| `POST /api/tests/aunit` | Run ABAP Unit tests (json / junit4 / raw — CI-ready; optional `coverage:true` + `include_statements:true`) | `{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json","coverage":true}` |
 | `POST /api/atc/run` | Run ATC checks (findings as JSON) | `{"objects":[{"type":"class","name":"ZCL_MINE"}]}` |
-| `POST`·`GET`·`DELETE /api/cts/requests…` | Create / read / release / delete CTS transport requests | `/api/cts/requests/A4HK900123` |
+| `GET`·`POST`·`PUT`·`DELETE /api/cts/requests…` | List / create / read / rename / release / delete CTS transport requests | `/api/cts/requests?status=D` |
 | `GET /api/export/package/:devclass` · `POST /api/import/package/:devclass` | Snapshot a package as an abapGit-style zip / install it back (dependency-ordered, two-phase activation) | `/api/export/package/ZAGT_TEST?manifest=true` |
-| `/api/debug/**` | Remote ABAP debugger: breakpoints / session listen / call stack / **variable read+write** / step-resume (observe-only on read-only systems) — see AGENTS.md §14 | `POST /api/debug/breakpoints` |
-| `GET /openapi.json` | Full OpenAPI 3.0.3 spec of the gateway (public, unauthenticated): 43 paths + 36 schemas + auth scheme — feed it to code generators, Postman, or an AI agent's tool registry | `/openapi.json` |
+| `POST`·`GET`·`PUT`·`DELETE /api/debug/**` | Remote ABAP debugger: breakpoints / session listen / call stack / **variable read+write** / step-resume (observe-only on read-only systems) — see AGENTS.md §14 | `POST /api/debug/breakpoints` |
+| `GET /openapi.json` | Full OpenAPI 3.0.3 spec of the gateway (public, unauthenticated): 62 paths + 36 schemas + auth scheme — feed it to code generators, Postman, or an AI agent's tool registry | `/openapi.json` |
 | `GET /api/openapi?functions=A,B` | Dynamic spec: generates a typed operation per BAPI from DDIC metadata (params/types/nested fields expanded, targeting `{name}/invoke`; ≤50 per call) | `/api/openapi?functions=BAPI_USER_GETLIST` |
-| `GET /api/functions/:name/where-used` | Where-used list of a function module (REPOSITORY_ENVIRONMENT_SET_RFC; needs the SAP usage index — empty + note on trial systems) | `/api/functions/BAPI_TRANSACTION_COMMIT/where-used` |
-| `POST /mcp` | MCP server (Model Context Protocol): 21 tools for Claude & friends — gateway-info/search/inspect/docs/invoke/source/DDIC/dumps/syntax/where-used/writes/debug. JSON-RPC over stateless Streamable HTTP | `POST /mcp` with `{"method":"tools/list"}` |
-| `POST`·`GET`·`DELETE /api/debug/**` | Remote ABAP debugger (v0.22): breakpoints / session listen / call stack / **variable read+write** / step-over / resume — no Eclipse needed; observe-only on read-only systems. See AGENTS.md §14 | `POST /api/debug/breakpoints` |
+| `POST /mcp` | MCP server (Model Context Protocol): 24 tools for Claude & friends — gateway-info/search/inspect/docs/invoke/source/DDIC/dumps/syntax/where-used/navigation/batch-activate/format/writes/debug. JSON-RPC over stateless Streamable HTTP | `POST /mcp` with `{"method":"tools/list"}` |
 | `GET /docs` | Interactive API docs (Redoc rendering of `/openapi.json`) | `/docs` |
 
 End-to-end example (list users):
@@ -459,7 +461,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc -H "Content-Type: application/json" \
 > - `fixed_values` is especially useful for understanding the legal values of status-code / enum fields.
 > - The `/api/dumps*` endpoints need ADT enabled (`SAP_ADT_BASE_URL`); like the ADT proxy they return 503 `ADT_DISABLED` otherwise. Detail parsing matches English labels — on a non-English logon, fields come back empty rather than wrong (fall back to the raw `/api/adt/runtime/dump/{key}/formatted`). The list/grouped endpoints parse only the structured Atom feed and cost zero detail requests.
 > - Source endpoints (`/api/functions/:name/source`, `/api/programs/:name/source`) read via RPY RFCs first and automatically fall back to ADT on failure (except NOT_FOUND); the response's `source_via` field (`rfc`/`adt`) says which channel served it. Sources with lines wider than 72 chars fail the RPY path on some systems — the fallback covers that (since v0.5.1).
-> - Write endpoints (`/api/objects/**`) orchestrate the full ADT sequence (stateful session → lock → put → unlock → activate) inside one request; activation failure is a logical result (HTTP 200 + `activated.problems[]`), not a transport error. For function modules the parameter block in the source is metadata-owned — anchor edits in the function body. Object creation is not built yet (since v0.6.0).
+> - Write endpoints (`/api/objects/**`) orchestrate the full ADT sequence (stateful session → lock → put → unlock → activate) inside one request; activation failure is a logical result (HTTP 200 + `activated.problems[]`), not a transport error. Object creation, deletion, RAP/CDS/MSAG types, and stateless batch activation are all supported (see [`AGENTS.md`](./AGENTS.md) §9 & §15).
 
 ---
 
@@ -795,6 +797,7 @@ Parts of this gateway absorb design and contracts from great open-source ABAP to
 - [abapGit](https://github.com/larshp/abapGit) (MIT) — the package export/import model: file-naming + FULL folder logic, serialization conventions, dependency-ordered creation and two-phase activation (§10/§11 in AGENTS.md)
 - [jfilak/sapcli](https://github.com/jfilak/sapcli) (Apache-2.0) — inspiration for the agent runtime surface: `abap run`, ABAP Unit, ATC, CTS, data preview and quick search endpoints (§12)
 - [oisee/vibing-steampunk](https://github.com/oisee/vibing-steampunk) (MIT) — the remote debugger surface ports the ADT debugger contract it proved end-to-end, and the object-creation XML contract is cross-checked against it (§9/§14 in AGENTS.md; contract notes in `docs/DEBUGGER-CONTRACT.zh-CN.md`)
+- [abapify/adt-cli](https://github.com/abapify/adt-cli) (MIT) — inspiration for the code navigation, context packing, source version history, AUnit coverage, stateless batch activation, Pretty-Printer, CTS listing/rename, and RAP/MSAG object endpoints (§9/§12/§15 in AGENTS.md; every ADT endpoint verified live against SAP A4H 816 and implemented from scratch in Rust)
 
 ## License
 

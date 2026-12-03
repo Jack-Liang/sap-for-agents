@@ -54,7 +54,9 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 想知道**什么在反复失败**（按错误类型 + 终止程序聚合） | `GET /api/dumps/grouped` |
 | 想看某个转储的调用栈/出错行/组件（免拉 45KB–1MB 的 ST22 正文） | `GET /api/dumps/{key}/detail` |
 | 想要原始的完整 ST22 正文（发生了什么/错误分析） | `GET /api/adt/runtime/dump/{key}/formatted` |
-| 想**创建** ABAP 对象（prog / incl / class / intf / func / fugr / cds / tabl / stru / package），可顺带首版源码 | `POST /api/objects/{type}/{name}/create` |
+| 想**创建** ABAP 对象（prog / incl / class / intf / func / fugr / cds / dcl / bdef / srvd / srvb / msag / tabl / stru / package），可顺带首版源码 | `POST /api/objects/{type}/{name}/create` |
+| 想**发布 / 取消发布** RAP Service Binding（OData V2/V4） | `POST`·`DELETE /api/objects/srvb/{name}/publish` |
+| 想**结构化读写**消息类条目（`MSAG`） | `GET`·`PUT /api/objects/msag/{name}/messages` |
 | 想**修改** ABAP 代码（上列所有带源码的类型） | `PUT /api/objects/{type}/{name}/source` |
 | AI 式编辑（唯一匹配查找替换 + 自动激活） | `POST /api/objects/{type}/{name}/replace` |
 | 语法检查（**不写库**，源码内嵌提交） | `POST /api/objects/{type}/{name}/syntax` |
@@ -70,10 +72,18 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 想要**按 BAPI 生成类型化 operation** 的规范（参数/类型/字段全展开） | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
 | 改函数前想知道**谁在调用它**（where-used 引用查询） | `GET /api/functions/{name}/where-used` |
 | 你是 MCP 客户端（Claude 等）——把网关挂载为 MCP 工具服务器 | `POST /mcp`（Streamable HTTP 无状态） |
+| 想知道**任意对象被谁引用**（class / intf / prog / tabl / stru / cds / func，ADT where-used） | `GET /api/objects/{type}/{name}/where-used` |
+| 想看对象**结构大纲**（方法/类型/起止行号，免拉整文件） | `GET /api/objects/{type}/{name}/outline` |
+| 想看类/接口的**继承树**（父类/接口与子类/实现类） | `GET /api/objects/{type}/{name}/hierarchy` |
+| 想看对象的**历史源码版本**（列表或按版本号读源） | `GET /api/objects/{type}/{name}/versions[/{id}]` |
+| 想一次打包目标源码 + **裁剪后的依赖 Public API** | `GET /api/objects/{type}/{name}/context` |
+| 在包或指定对象集合内**搜索源码文本**（纯 ADT，兼容 BTP） | `POST /api/objects/grep` |
+| **无状态批量激活**一组交叉依赖对象（配合 `activate:false` 写入） | `POST /api/objects/activate` |
+| 用 SAP Pretty-Printer 格式化 ABAP 源码（只读安全，不落库） | `POST /api/abap/format` |
 | 跑一段 ABAP 代码（临时 classrun 类，自动删除） | `POST /api/abap/run` |
-| 跑 ABAP Unit 测试（json / junit4 / raw 输出） | `POST /api/tests/aunit` |
+| 跑 ABAP Unit 测试（json / junit4 / raw；可选 `coverage:true` + `include_statements:true`） | `POST /api/tests/aunit` |
 | 跑 ATC 代码检查（发现项 JSON） | `POST /api/atc/run` |
-| 创建 / 读取 / 释放 / 删除 CTS 传输请求 | `POST`·`GET` `/api/cts/requests…` |
+| 列出 / 创建 / 读取 / 改描述 / 释放 / 删除 CTS 传输请求 | `GET`·`POST`·`PUT`·`DELETE` `/api/cts/requests…` |
 | 按名称搜索**所有**对象类型（ADT quick search） | `GET /api/objects/search?q=` |
 | OpenSQL SELECT 走 ADT 数据预览（池表、JOIN） | `POST /api/table/osql` |
 | 远程调试 ABAP（断点 / 监听 / 调用栈 / **变量写** / 单步放行；只读系统可观察） | `POST`·`GET`·`DELETE /api/debug/**` |
@@ -400,7 +410,7 @@ curl http://127.0.0.1:3000/api/dumps/20260824012009%20a4h/detail
 
 修改函数 / 类 / 程序 / 接口 / include / 函数组 / CDS 视图。网关在一次 HTTP 请求内跑完 ADT 写序列：**建立 stateful 会话 → LOCK → PUT 源码 → UNLOCK → 激活**；lockHandle 绝不跨请求（ADT 锁绑定 ABAP 会话，跨请求的柄必然失效）。
 
-`{type}` 取 `prog`（程序/报表）、`incl`（include）、`class`、`intf`（接口）、`func`（函数模块，组名自动经 RFC 搜索反解，也可显式传 `"group"`）、`fugr`（函数组）、`cds`（CDS/DDLS 视图，source 即 DDL 文本）、`tabl`（DDIC 透明表，source 为 `define table` DDL）/ `stru`（DDIC 结构，source 为 `define structure` DDL）——两者均无锁，见下方说明、`package`（仅创建/删除——包没有源码）。
+`{type}` 取 `prog`（程序/报表）、`incl`（include）、`class`、`intf`（接口）、`func`（函数模块，组名自动经 RFC 搜索反解，也可显式传 `"group"`）、`fugr`（函数组）、`cds`（CDS/DDLS 视图，source 即 DDL 文本）、`dcl`（CDS 访问控制，source 为 DCL 文本）、`bdef`（RAP 行为定义，source 为 BDL 文本）、`srvd`（RAP 服务定义，source 为 SRVD 文本）、`srvb`（RAP 服务绑定——无源码元数据对象，创建时传 `service_definition` 与可选 `binding_type`/`binding_version`/`binding_category`，再用 `POST`/`DELETE /api/objects/srvb/{name}/publish` 发布/取消发布）、`msag`（消息类——通过 `GET`/`PUT /api/objects/msag/{name}/messages` 结构化读写，也可在创建时直接附 `messages[]`）、`tabl`（DDIC 透明表，source 为 `define table` DDL）/ `stru`（DDIC 结构，source 为 `define structure` DDL）——两者均无锁，见下方说明、`package`（仅创建/删除——包没有源码）。
 
 ```bash
 # AI 式编辑（推荐）：唯一匹配查找替换 + 激活
@@ -650,12 +660,14 @@ curl -X POST http://127.0.0.1:3000/api/abap/run -H "Content-Type: application/js
 #   业务失败 = HTTP 200 + ok:false + step（"syntax_check"|"activate"|"execute"）+ issues/problems。
 #   包默认 $TMP；类名 <prefix>_<user>_<random> 预算 30 字符。
 
-# ② 跑 ABAP Unit 测试（异步三步：建单 → 轮询 → 取结果）
+# ② 跑 ABAP Unit 测试（异步三步；传 coverage:true 走 testruns + coverage/measurements 采集覆盖率）
 curl -X POST http://127.0.0.1:3000/api/tests/aunit -H "Content-Type: application/json" \
-  -d '{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json"}'
-# → {"run_id":"…","summary":{"tests":5,"alerts":1,…},"programs":[…],"alerts":[…]}
+  -d '{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json","coverage":true,"include_statements":true}'
+# → {"run_id":"…","summary":{"tests":5,"alerts":1,…},"programs":[…],"alerts":[…],
+#    "coverage":{"measurement_id":"…","summary":{"statement":{"executed":…,"total":…,"percent":…},…},"objects":[…],"statements":[…]}}
 #   format: "json"（解析）| "junit4" | "raw"（结果 XML 原样透传——CI 直连）。
 #   objects[].type: class|program|interface|fugr|func|package（package 不与普通类型混用）。
+#   coverage=true 仅支持 format="json"，支持 class|interface|program|fugr|package。
 
 # ③ 跑 ATC 检查（写码后的质量门禁）
 curl -X POST http://127.0.0.1:3000/api/atc/run -H "Content-Type: application/json" \
@@ -855,6 +867,50 @@ curl -X DELETE http://127.0.0.1:3000/api/debug/sessions/{sid}
 - **优雅停机会善后**：SIGTERM/排空时网关在退出前 ~20s 内 teardown 全部调试会话（detach + 摘 listener + 清断点）——残留 listener 行会静默吞掉该用户的下一个 debuggee。
 - 能力开关：`GET /api/version` → `capabilities.debug`。多系统作用域照常（`/api/s/{system}/debug/**`）；作用域形式的关会话仍校验 sid 归属。
 - MCP 镜像工具已随版发布：`debug_manage` + `debug_inspect`（`tools/list` 可见）。
+
+### 15. 代码导航、历史版本与格式化（ADT 只读面）
+
+面向存量大型代码库的只读 ADT 能力——免拉整文件即可看清结构与继承链、追溯历史版本，以及调用 SAP Pretty-Printer 格式化代码。全部在 `read_only` 部署放行，自动支持多系统作用域（`/api/s/{system}/...`）：
+
+```bash
+# ① 全对象 Where-Used（ADT usageReferences 两步 POST；支持 class/intf/prog/tabl/stru/cds/func 等）
+curl 'http://127.0.0.1:3000/api/objects/stru/BAPIRET2/where-used?max=50'
+
+# ② 对象结构大纲（嵌套方法/类型/属性 + 定义/实现起止行号）
+curl 'http://127.0.0.1:3000/api/objects/class/CX_SY_ZERODIVIDE/outline?version=active'
+
+# ③ 类/接口继承树（direction=both|supertypes|subtypes）
+curl 'http://127.0.0.1:3000/api/objects/class/CX_SY_ARITHMETIC_ERROR/hierarchy?direction=both'
+
+# ④ 源码历史版本：先列版本清单，再按版本号读源
+#    （类支持可选 ?include=main|definitions|implementations|testclasses|macros）
+curl 'http://127.0.0.1:3000/api/objects/class/CL_RUNTIME_ERROR/versions'
+curl 'http://127.0.0.1:3000/api/objects/class/CL_RUNTIME_ERROR/versions/00000'
+
+# ⑤ SAP Pretty-Printer（原位格式化，不改库）
+curl -X POST http://127.0.0.1:3000/api/abap/format -H "Content-Type: application/json" \
+  -d '{"source":"report ztest.\ndata lv_x type i."}'
+# → {"source":"REPORT ztest.\nDATA lv_x TYPE i.","changed":true}
+
+# ⑥ 对象级上下文打包器：主源码 + 裁剪后的依赖 Public API 骨架
+curl 'http://127.0.0.1:3000/api/objects/class/ZCL_MINE/context?max_deps=12&include_standard=false'
+
+# ⑦ 跨对象 / 包级源码搜索（纯 ADT——on-prem 与 BTP 通用）
+curl -X POST http://127.0.0.1:3000/api/objects/grep -H "Content-Type: application/json" \
+  -d '{"package":"SABP_REGEX","pattern":"create_pcre","max_objects":50,"context_lines":1}'
+
+# ⑧ 无状态批量激活（交叉依赖对象先 activate:false 写入，再一次性依赖序激活）
+curl -X POST http://127.0.0.1:3000/api/objects/activate -H "Content-Type: application/json" \
+  -d '{"objects":[{"type":"intf","name":"ZIF_FOO"},{"type":"class","name":"ZCL_FOO"}]}'
+
+# ⑨ CTS 传输单列表与改描述（补全 §12 的建/读/放/删）
+curl 'http://127.0.0.1:3000/api/cts/requests?status=D&max=20'
+curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: application/json" \
+  -d '{"description":"updated title"}'
+```
+
+- MCP 镜像工具已随版发布：`navigate_object`（`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`）、`batch_activate` 与 `format_abap`。
+- 只读分级：`where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` 与 `GET /api/cts/requests` 在 `read_only` 部署放行；`POST /api/objects/activate` 与 `PUT /api/cts/requests/{tr}` 返回 `403 READ_ONLY`。
 
 ## 关键约束（避坑）
 

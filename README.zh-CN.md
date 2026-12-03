@@ -8,7 +8,7 @@
 - **技术栈**：Rust（标准库 FFI 直连 `sapnwrfc.dll`）+ axum + tokio + serde
 - **零 SDK 依赖客户端**：调用方只要会发 HTTP POST
 - **通用接口**：一个端点 `/api/rfc` 描述任意 BAPI，无需为每个 BAPI 写代码
-- **面向 AI**：40+ 元数据与操作端点——自描述、函数/全对象搜索、接口/文档/源码/where-used、透明表+OpenSQL、数据字典语义、短转储排查、**ABAP 代码编辑编排**（create/replace/syntax/meta）、abap/run、测试/ATC、CTS 传输、包导出/导入、远程调试（断点/栈/变量读写/单步）——Agent 能自服务探索与操作。给 AI 的操作指南见 [`AGENTS.md`](./AGENTS.md)
+- **面向 AI**：60+ 元数据与操作端点——自描述、函数/全对象搜索、接口/文档/源码、全对象代码导航（where-used/大纲/继承树/历史版本/上下文打包/源码 grep）、透明表+OpenSQL、数据字典语义、短转储排查、**ABAP/RAP/MSAG 代码编辑编排**（create/replace/syntax/meta/批量激活/格式化）、abap/run、AUnit（含覆盖率）/ATC、CTS 传输、包导出/导入、远程调试（断点/栈/变量读写/单步）——Agent 能自服务探索与操作。给 AI 的操作指南见 [`AGENTS.md`](./AGENTS.md)
 
 ![网关 Web 首页：粘贴给 AI 的 agents.md 链接、连通性测试与端点列表](docs/images/demo.jpg)
 
@@ -425,24 +425,26 @@ AI/Agent 自服务面：发现函数、理解参数、查数据字典、读文�
 | `GET /api/dumps` | 短转储结构化列表（解析自 ADT Atom feed） | `/api/dumps?limit=50` |
 | `GET /api/dumps/grouped` | 按（错误类型、终止程序）聚合——什么在反复失败 | `/api/dumps/grouped` |
 | `GET /api/dumps/:key/detail` | 单个转储的解析详情：头表/终止点/调用栈 | `/api/dumps/<key>/detail` |
-| `POST /api/objects/:type/:name/create` | 创建 ABAP 对象（可带首版 `source` 一步写入+激活；PUT/replace 也支持 `create:true` 自动建壳——on-prem 默认包 `$TMP`，ABAP Cloud Trial 建议传 `devclass=ZLOCAL`） | `{"description":"...","source":"REPORT z..."}` |
+| `POST /api/objects/:type/:name/create` | 创建 ABAP/RAP/DDIC/MSAG 对象（`prog`/`incl`/`class`/`intf`/`func`/`fugr`/`cds`/`dcl`/`bdef`/`srvd`/`srvb`/`msag`/`tabl`/`stru`/`package`；可带首版 `source` 一步写入+激活——on-prem 默认包 `$TMP`，ABAP Cloud Trial 建议传 `devclass=ZLOCAL`） | `{"description":"...","source":"REPORT z..."}` |
 | `PUT /api/objects/:type/:name/source` | 全量写源码（锁→写→解锁→激活一体；支持 `create:true` 自动创建） | `{"source":"REPORT z..."}` |
 | `POST /api/objects/:type/:name/replace` | AI 式唯一匹配查找替换 + 激活（匹配容忍阶梯：精确 → CRLF 归一 → 末行 \n 修剪 → 大小写不敏感唯一匹配） | `{"old_string":"...","new_string":"..."}` |
 | `POST /api/objects/:type/:name/syntax` | 语法检查（不写库，源码内嵌提交） | `{"source":"REPORT z..."}` |
 | `GET /api/objects/:type/:name/meta` | 写入前探查 exists / locked / active / author（一次往返） | `/api/objects/prog/ZFOO/meta` |
+| `POST`·`DELETE /api/objects/srvb/:name/publish` | 发布 / 取消发布 RAP Service Binding（自动识别 OData V2 / V4） | `/api/objects/srvb/ZUI_DEMO_B/publish` |
+| `GET`·`PUT /api/objects/msag/:name/messages` | 结构化读写 Message Class（`MSAG`）消息条目 | `/api/objects/msag/ZMSG/messages` |
+| `GET /api/objects/:type/:name/where-used` · `outline` · `hierarchy` · `versions` · `context` | 只读 ADT 代码导航：全对象类型引用查询、结构大纲、类/接口继承树、历史版本、以及目标源码 + 依赖裁剪 Public API 打包 | `/api/objects/class/ZCL_MINE/context` |
+| `POST /api/objects/grep` · `POST /api/objects/activate` · `POST /api/abap/format` | 纯 ADT 跨对象/按包源码 grep；无状态跨依赖批量激活；SAP Pretty-Printer 格式化 | `{"package":"ZPKG","pattern":"SELECT"}` |
 | `ANY /api/adt/:path` | ADT REST 通用代理（1:1 透传 `/sap/bc/adt/**`）：dump 正文、类源码等 Eclipse ADT 暴露的一切资源；写方法 CSRF 自动处理 | `/api/adt/runtime/dumps` |
 | `POST /api/functions/:name/invoke` | 类型化调用：函数名来自路径，请求体与 `/api/rfc` 同构（免填 `func_name`） | `{"inputs":{"REQUTEXT":"hi"}}` |
 | `POST /api/abap/run` | 跑一段 ABAP（临时 classrun 类 → 激活 → 执行 → 自动删除） | `{"source":"out->write( 'hi' )."}` |
-| `POST /api/tests/aunit` | 跑 ABAP Unit 测试（json / junit4 / raw——可直接接 CI） | `{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json"}` |
+| `POST /api/tests/aunit` | 跑 ABAP Unit 测试（json / junit4 / raw——可直接接 CI；可选 `coverage:true` + `include_statements:true` 采集覆盖率） | `{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json","coverage":true}` |
 | `POST /api/atc/run` | 跑 ATC 检查（发现项 JSON） | `{"objects":[{"type":"class","name":"ZCL_MINE"}]}` |
-| `POST`·`GET`·`DELETE /api/cts/requests…` | 创建 / 读取 / 释放 / 删除 CTS 传输请求 | `/api/cts/requests/A4HK900123` |
+| `GET`·`POST`·`PUT`·`DELETE /api/cts/requests…` | 列出 / 创建 / 读取 / 改名 / 释放 / 删除 CTS 传输请求 | `/api/cts/requests?status=D` |
 | `GET /api/export/package/:devclass` · `POST /api/import/package/:devclass` | 包快照为 abapGit 风格 zip / 装回系统（依赖有序、两阶段激活） | `/api/export/package/ZAGT_TEST?manifest=true` |
-| `/api/debug/**` | 远程 ABAP 调试器：断点 / 会话监听 / 调用栈 / **变量读写** / 单步放行（只读系统可观察）——详见 AGENTS.zh-CN.md §14 | `POST /api/debug/breakpoints` |
-| `GET /openapi.json` | 全网关 OpenAPI 3.0.3 规范（免鉴权公开页）：43 路径 + 36 schema + 认证方案，喂给代码生成器 / Postman / Agent 工具注册表 | `/openapi.json` |
+| `POST`·`GET`·`PUT`·`DELETE /api/debug/**` | 远程 ABAP 调试器：断点 / 会话监听 / 调用栈 / **变量读写** / 单步放行（只读系统可观察）——详见 AGENTS.zh-CN.md §14 | `POST /api/debug/breakpoints` |
+| `GET /openapi.json` | 全网关 OpenAPI 3.0.3 规范（免鉴权公开页）：62 路径 + 36 schema + 认证方案，喂给代码生成器 / Postman / Agent 工具注册表 | `/openapi.json` |
 | `GET /api/openapi?functions=A,B` | 动态规范：按 `functions` 列表从 DDIC 元数据为每个 BAPI 生成类型化 operation（参数/类型/嵌套字段全展开，指向 `{name}/invoke`；一次 ≤50 个） | `/api/openapi?functions=BAPI_USER_GETLIST` |
-| `GET /api/functions/:name/where-used` | 函数被谁使用（REPOSITORY_ENVIRONMENT_SET_RFC；依赖 SAP 使用索引——trial 系统返回空 + note） | `/api/functions/BAPI_TRANSACTION_COMMIT/where-used` |
-| `POST /mcp` | MCP 服务器（Model Context Protocol）：21 个工具面向 Claude 等 Agent——网关自描述/搜索/接口/文档/调用/源码/DDIC/转储/语法/引用/写入/调试。无状态 Streamable HTTP 上的 JSON-RPC | `POST /mcp`，body `{"method":"tools/list"}` |
-| `POST`·`GET`·`DELETE /api/debug/**` | 远程 ABAP 调试器（v0.22）：断点 / 会话监听 / 调用栈 / **变量读写** / 单步 / 放行——无需 Eclipse；只读系统可观察。详见 AGENTS.zh-CN.md §14 | `POST /api/debug/breakpoints` |
+| `POST /mcp` | MCP 服务器（Model Context Protocol）：24 个工具面向 Claude 等 Agent——网关自描述/搜索/接口/文档/调用/源码/DDIC/转储/语法/引用/代码导航/批量激活/格式化/写入/调试。无状态 Streamable HTTP 上的 JSON-RPC | `POST /mcp`，body `{"method":"tools/list"}` |
 | `GET /docs` | 交互式 API 文档（Redoc 渲染 `/openapi.json`） | `/docs` |
 
 端到端示例（列出用户）：
@@ -796,6 +798,7 @@ src/
 - [abapGit](https://github.com/larshp/abapGit)（MIT）——包导出/导入模型：文件命名 + FULL 目录逻辑、序列化约定、依赖有序创建与两阶段激活（AGENTS.md §10/§11）
 - [jfilak/sapcli](https://github.com/jfilak/sapcli)（Apache-2.0）——Agent 运行面的灵感来源：`abap run`、ABAP Unit、ATC、CTS、数据预览与快速搜索端点（§12）
 - [oisee/vibing-steampunk](https://github.com/oisee/vibing-steampunk)（MIT）——远程调试面移植了它端到端验证过的 ADT 调试器契约；对象创建 XML 契约也以其为交叉参照（AGENTS.md §9/§14；契约笔记见 `docs/DEBUGGER-CONTRACT.zh-CN.md`）
+- [abapify/adt-cli](https://github.com/abapify/adt-cli)（MIT）——代码导航、上下文打包、源码历史版本、AUnit 覆盖率、无状态批量激活、Pretty-Printer、CTS 列表/改名与 RAP/MSAG 对象端点的设计灵感来源（AGENTS.zh-CN.md §9/§12/§15；全部 ADT 端点均在 SAP A4H 816 上实测验证并以 Rust 原创实现）
 
 ## License
 

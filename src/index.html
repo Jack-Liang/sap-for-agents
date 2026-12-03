@@ -175,7 +175,7 @@ tailwind.config = {
             <h1 class="font-display-lg text-display-lg text-on-surface mb-sm">sap-for-agents</h1>
             <p class="font-headline-md text-headline-md text-primary mb-md">SAP NWRFC → REST Gateway</p>
             <p class="font-body-lg text-body-lg text-on-surface-variant max-w-2xl">
-                One endpoint invokes any BAPI; <span id="endpoint-count">45+</span> endpoints (incl. self-description, ST22 dumps &amp; code editing) let AI explore autonomously
+                One endpoint invokes any BAPI; <span id="endpoint-count">60+</span> endpoints (incl. self-description, code navigation, ST22 dumps, RAP/ABAP editing &amp; debugging) let AI explore autonomously
             </p>
         </div>
 
@@ -309,7 +309,7 @@ tailwind.config = {
                     <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps/{key}/detail</code>
                     <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Dump stack / failing line</span>
                 </li>
-                            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-put w-16 text-center">PUT</span>
                     <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/source</code>
                     <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Write source (lock→activate)</span>
@@ -352,7 +352,7 @@ tailwind.config = {
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
                     <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/tests/aunit</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Run ABAP Unit tests (json / junit4)</span>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Run ABAP Unit tests (json / junit4 + coverage)</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
@@ -360,9 +360,9 @@ tailwind.config = {
                     <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Run ATC checks, findings as JSON</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">CRUD</span>
                     <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/cts/requests</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Create / release / delete CTS requests</span>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">List / create / rename / release / delete CTS</span>
                 </li>
             </ul>
         </div>
@@ -414,6 +414,65 @@ tailwind.config = {
                     Supports per-request timeout override via <code class="font-code-sm">timeout_secs</code> in the body
                 </p>
             </div>
+            <!-- Code Navigation, RAP & Debugging -->
+            <div class="bento-card">
+                <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
+                    <span class="material-symbols-outlined text-secondary" aria-hidden="true">account_tree</span>
+                    Code Navigation, RAP &amp; Debugging
+                </h3>
+                <ul class="space-y-sm">
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/where-used</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Where-used (all object types)</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/outline</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Structural outline &amp; line ranges</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/hierarchy</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Class &amp; interface hierarchy</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/context</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Source + stripped dependency APIs</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/versions</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Source version history</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/grep</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Cross-object / package source grep</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/activate</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Stateless batch activation</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/abap/format</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">SAP Pretty-Printer formatting</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/srvb/{name}/publish</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">RAP binding publish · MSAG messages</span>
+                    </li>
+                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">ANY</span>
+                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/debug/**</code>
+                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">Remote debugger (breakpoints / step)</span>
+                    </li>
+                </ul>
+            </div>
             <!-- Other Endpoints -->
             <div class="bento-card flex-grow">
                 <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
@@ -423,8 +482,10 @@ tailwind.config = {
                 <div class="flex flex-wrap gap-sm">
                     <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/</code>
                     <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/agents.md</code>
+                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/setup</code>
                     <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/health</code>
                     <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/ready</code>
+                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/metrics</code>
                 </div>
                 <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
                     /health is a liveness probe (doesn't touch SAP); /ready is a readiness probe (calls RFC_PING)
@@ -537,7 +598,7 @@ async function refreshStatus() {
 refreshStatus();
 setInterval(refreshStatus, 30000);
 
-// Endpoint count: injected live from openapi.json so the copy never rots (static fallback 30+)
+// Endpoint count: injected live from openapi.json so the copy never rots (static fallback 60+)
 fetch('/openapi.json').then(r => r.json()).then(spec => {
     const n = spec && spec.paths ? Object.keys(spec.paths).length : 0;
     if (n > 0) {

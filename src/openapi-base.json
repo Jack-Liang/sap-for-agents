@@ -1370,6 +1370,9 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
                 "tabl",
                 "stru"
               ]
@@ -1453,6 +1456,9 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
                 "tabl",
                 "stru"
               ]
@@ -1525,6 +1531,9 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
                 "tabl",
                 "stru"
               ]
@@ -1597,6 +1606,9 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
                 "tabl",
                 "stru"
               ]
@@ -1684,7 +1696,7 @@
           "objects"
         ],
         "summary": "Create an object shell (ADT-first; prog/func fall back to RFC)",
-        "description": "type ∈ prog|incl|class|intf|func|fugr|cds|tabl|stru|package. Creates the object via the standard ADT objectcreation XML (Eclipse/vsp/abapfs contract); prog/func fall back to the RFC RPY insert path when ADT fails. func auto-creates its function group when missing. package: devclass = parent package, software_component optional (candidates ZLOCAL→LOCAL→HOME). Optional `source` writes+activates the first version in one call; rfc_enabled marks a func remote-enabled.",
+        "description": "type ∈ prog|incl|class|intf|func|fugr|cds|dcl|bdef|srvd|srvb|msag|tabl|stru|package. Creates the object via the standard ADT objectcreation XML (Eclipse/vsp/abapfs contract); prog/func fall back to the RFC RPY insert path when ADT fails. func auto-creates its function group when missing. srvb requires service_definition (optional binding_type/binding_version/binding_category). msag accepts optional initial messages array. package: devclass = parent package, software_component optional (candidates ZLOCAL→LOCAL→HOME). Optional `source` writes+activates the first version in one call; rfc_enabled marks a func remote-enabled.",
         "parameters": [
           {
             "name": "type",
@@ -1700,6 +1712,11 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
+                "srvb",
+                "msag",
                 "tabl",
                 "stru",
                 "package"
@@ -1751,6 +1768,44 @@
                   "rfc_enabled": {
                     "type": "boolean",
                     "description": "func only: mark remote-enabled after the first write"
+                  },
+                  "service_definition": {
+                    "type": "string",
+                    "description": "srvb only: referenced RAP Service Definition name (required)"
+                  },
+                  "binding_type": {
+                    "type": "string",
+                    "default": "ODATA",
+                    "description": "srvb only: binding type (default ODATA)"
+                  },
+                  "binding_version": {
+                    "type": "string",
+                    "default": "V4",
+                    "description": "srvb only: V2 or V4 (default V4)"
+                  },
+                  "binding_category": {
+                    "type": "string",
+                    "default": "0",
+                    "description": "srvb only: 0 = Web API (default), 1 = UI"
+                  },
+                  "messages": {
+                    "type": "array",
+                    "description": "msag only: optional initial message entries [{number, text}]",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "number",
+                        "text"
+                      ],
+                      "properties": {
+                        "number": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1803,7 +1858,7 @@
           "objects"
         ],
         "summary": "Delete an object (lock → DELETE → done)",
-        "description": "type ∈ prog|incl|class|intf|func|fugr|cds|tabl|stru|package. Deleting a fugr removes its function modules too. Query params: group (func only), transport. Irreversible.",
+        "description": "type ∈ prog|incl|class|intf|func|fugr|cds|dcl|bdef|srvd|srvb|msag|tabl|stru|package. Deleting a fugr removes its function modules too. Query params: group (func only), transport. Irreversible.",
         "parameters": [
           {
             "name": "type",
@@ -1819,6 +1874,11 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
+                "srvb",
+                "msag",
                 "tabl",
                 "stru",
                 "package"
@@ -1910,6 +1970,11 @@
                 "func",
                 "fugr",
                 "cds",
+                "dcl",
+                "bdef",
+                "srvd",
+                "srvb",
+                "msag",
                 "tabl",
                 "stru",
                 "package"
@@ -2029,6 +2094,753 @@
             "$ref": "#/components/responses/Error"
           },
           "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/where-used": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "All-object where-used list via ADT usageReferences (2-step POST)",
+        "description": "Finds references to any ABAP object (class, interface, program, include, function, function group, CDS, table, structure, package) using the 2-step ADT usageReferences/scope -> usageReferences flow. Read-only safe. Scoped form: /api/s/{system}/objects/{type}/{name}/where-used.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "prog",
+                "incl",
+                "class",
+                "intf",
+                "func",
+                "fugr",
+                "cds",
+                "dcl",
+                "bdef",
+                "srvd",
+                "srvb",
+                "msag",
+                "tabl",
+                "stru",
+                "package"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, uri, description, total, count, truncated, references[]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/outline": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Object structural outline (objectstructure tree with line ranges)",
+        "description": "Returns the nested ADT objectstructure tree (methods, types, attributes, visibility, definition/implementation line numbers) without downloading full source. Read-only safe.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "inactive"
+              ],
+              "default": "active"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, version, outline}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/hierarchy": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Class / interface inheritance hierarchy (supertypes & subtypes)",
+        "description": "Resolves superclasses/implemented interfaces (supertypes) and subclasses/implementors (subtypes) via ADT abapsource/typehierarchy. Supports type=class or intf. Read-only safe.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "class",
+                "intf"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "both",
+                "supertypes",
+                "subtypes"
+              ],
+              "default": "both"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, origin, supertypes?, subtypes?}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/versions": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "List historical source versions of an ABAP object",
+        "description": "Follows the object's ADT relations/versions link (e.g. includes/main/versions for classes, source/main/versions for programs) and returns the version history entries. Read-only safe.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "Class include selector (main|definitions|implementations|testclasses|macros)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, versions_uri, count, versions[]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/versions/{id}": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Read source code of one historical version by id",
+        "description": "Fetches a specific historical version listed by GET /api/objects/{type}/{name}/versions. Read-only safe.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, version_id, updated, author, count, lines, source}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/context": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Pack target object source + stripped Public API signatures of its dependencies",
+        "description": "Reads the target object source, scans referenced dependencies (Z*/Y* by default; optional include_standard=true), resolves them via ADT quickSearch, strips dependent ABAP classes down to their PUBLIC SECTION skeleton, and returns both structured dependencies[] and a ready-to-feed context_text. Read-only safe.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_deps",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 12
+            }
+          },
+          {
+            "name": "include_standard",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, dependencies_count, dependencies[], source, context_text}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/activate": {
+      "post": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Stateless batch activation for multiple cross-dependent ABAP objects",
+        "description": "Activates a batch of inactive objects (written via activate:false) in one dependency-ordered ADT activation request, with optional dependency-ordered individual retries when the batch fails. Blocked on read-only deployments.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "objects"
+                ],
+                "properties": {
+                  "objects": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "type",
+                        "name"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "group": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "retry_individually": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{activated, mode, count, outcome|batch_outcome, objects|results}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/grep": {
+      "post": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Cross-object or package-wide ABAP source grep (pure ADT)",
+        "description": "Searches source text across an explicit list of objects and/or all source-bearing objects in a package (enumerated via ADT quickSearch packageName; works on both on-prem and BTP ADT-only systems). Read-only safe.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pattern"
+                ],
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "case_sensitive": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "package": {
+                    "type": "string"
+                  },
+                  "object_pattern": {
+                    "type": "string",
+                    "default": "*"
+                  },
+                  "objects": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "max_objects": {
+                    "type": "integer",
+                    "default": 50
+                  },
+                  "max_matches": {
+                    "type": "integer",
+                    "default": 200
+                  },
+                  "context_lines": {
+                    "type": "integer",
+                    "default": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{pattern, searched_objects, matched_objects, total_matches, truncated, matches[]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/srvb/{name}/publish": {
+      "post": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Publish a RAP Service Binding (OData V2/V4)",
+        "description": "Activates the local service endpoint of a RAP Service Binding via POST /sap/bc/adt/businessservices/bindings/{name}/publishedstates. Blocked on read-only deployments.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, published:true, status, detail}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Unpublish a RAP Service Binding",
+        "description": "Unpublishes a RAP Service Binding via DELETE /sap/bc/adt/businessservices/bindings/{name}/publishedstates without deleting the binding object. Blocked on read-only deployments.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, published:false, status, detail}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/objects/msag/{name}/messages": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Read structured messages of an ABAP Message Class (MSAG)",
+        "description": "Reads message numbers, short texts, and self-explanatory flags from /sap/bc/adt/messageclass/{name}. Read-only safe.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, name, description, package, count, messages:[{number, text, self_explanatory}]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Update structured messages of an ABAP Message Class (MSAG)",
+        "description": "Replaces the message entries of an existing Message Class (lock -> PUT -> unlock, with lockless fallback). Blocked on read-only deployments.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "messages"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "transport": {
+                    "type": "string"
+                  },
+                  "messages": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "number",
+                        "text"
+                      ],
+                      "properties": {
+                        "number": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "self_explanatory": {
+                          "type": "boolean",
+                          "default": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{type, name, description, package, written:true, count}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -2381,6 +3193,51 @@
         }
       }
     },
+    "/api/abap/format": {
+      "post": {
+        "tags": [
+          "agentops"
+        ],
+        "summary": "Format ABAP source code via SAP ADT Pretty-Printer",
+        "description": "Sends ABAP source to SAP's ADT Pretty-Printer (`abapsource/prettyprinter`) and returns the formatted text without modifying any repository object. Allowed on read-only deployments. Requires ADT.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{source, changed}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/abap/run": {
       "post": {
         "tags": [
@@ -2487,6 +3344,16 @@
                   "timeout_secs": {
                     "type": "integer",
                     "default": 120
+                  },
+                  "coverage": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Collect statement/branch/procedure coverage via abapunit/testruns + runtime/traces/coverage (requires format=json)"
+                  },
+                  "include_statements": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "When coverage=true, also fetch per-method executed/missed source line numbers"
                   }
                 }
               }
@@ -2495,7 +3362,7 @@
         },
         "responses": {
           "200": {
-            "description": "json: {run_id, summary, programs, alerts} — junit4/raw: result XML",
+            "description": "json: {run_id?, summary, programs, alerts, coverage?} — junit4/raw: result XML",
             "content": {
               "application/json": {
                 "schema": {
@@ -2580,6 +3447,64 @@
       }
     },
     "/api/cts/requests": {
+      "get": {
+        "tags": [
+          "agentops"
+        ],
+        "summary": "List CTS transport requests",
+        "description": "Lists CTS transport requests via the user's ADT organizer search configuration (with optional user/status/type/max filters). Allowed on read-only deployments. Requires ADT.",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "D (modifiable) or R (released)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{count, total, truncated, requests[]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
       "post": {
         "tags": [
           "agentops"
@@ -2636,6 +3561,62 @@
       }
     },
     "/api/cts/requests/{number}": {
+      "put": {
+        "tags": [
+          "agentops"
+        ],
+        "summary": "Update a CTS transport request description",
+        "description": "Modifies the short description of an open CTS transport request. Blocked on read-only. Requires ADT.",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "description"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{updated, number, description}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
       "get": {
         "tags": [
           "agentops"

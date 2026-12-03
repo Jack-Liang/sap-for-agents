@@ -141,9 +141,9 @@ pub fn tools_manifest() -> Vec<Value> {
         }),
         json!({
             "name": "write_source",
-            "description": "Write FULL source of an ABAP object (prog/incl/class/intf/func/fugr/cds/tabl; tabl = DDIC table DDL 'define table ...'; stru = DDIC structure DDL 'define structure ...') and activate. Destructive: overwrites everything. Pass create:true + description to create the object when missing. For func: FM parameter signatures are part of the source (write them inline in the FUNCTION statement: 'FUNCTION zfm IMPORTING VALUE(iv) TYPE string EXPORTING VALUE(ev) TYPE string. ... ENDFUNCTION.'); classic *\" comment blocks are converted automatically. rfc_enabled:true additionally marks the function module remote-enabled. For surgical edits prefer edit_code.",
+            "description": "Write FULL source of an ABAP object (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/tabl/stru; tabl = DDIC table DDL 'define table ...'; stru = DDIC structure DDL 'define structure ...') and activate. Destructive: overwrites everything. Pass create:true + description to create the object when missing. For func: FM parameter signatures are part of the source (write them inline in the FUNCTION statement: 'FUNCTION zfm IMPORTING VALUE(iv) TYPE string EXPORTING VALUE(ev) TYPE string. ... ENDFUNCTION.'); classic *\" comment blocks are converted automatically. rfc_enabled:true additionally marks the function module remote-enabled. For surgical edits prefer edit_code.",
             "inputSchema": { "type": "object", "properties": {
-                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "tabl", "stru"], "description": "Object type" },
+                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "tabl", "stru"], "description": "Object type" },
                 "name": str_param("Object name (uppercase)"),
                 "source": str_param("Full ABAP source"),
                 "group": { "type": "string", "description": "Function group (func only; auto-resolved when omitted)" },
@@ -159,7 +159,7 @@ pub fn tools_manifest() -> Vec<Value> {
             "name": "edit_code",
             "description": "Surgical edit of an existing ABAP object: unique find-and-replace + activate. old_string must match exactly one place; CRLF differences are normalized and a case-insensitive unique fallback applies (SAP stores original case). Empty old_string only works on an empty/new object (with create:true it initializes a new object with new_string). rfc_enabled:true (func only) marks the module remote-enabled after the edit.",
             "inputSchema": { "type": "object", "properties": {
-                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "tabl", "stru"], "description": "Object type" },
+                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "tabl", "stru"], "description": "Object type" },
                 "name": str_param("Object name"),
                 "old_string": str_param("Text to replace (match exactly one place; empty only for empty/new objects)"),
                 "new_string": str_param("Replacement text"),
@@ -173,9 +173,9 @@ pub fn tools_manifest() -> Vec<Value> {
         }),
         json!({
             "name": "create_object",
-            "description": "Create an ABAP object shell (prog/incl/class/intf/func/fugr/cds/tabl/stru/package) via ADT. Optional 'source' writes+activates the first version in one call. package: devclass = parent package, software_component optional (candidates ZLOCAL/LOCAL/HOME tried in order).",
+            "description": "Create an ABAP object shell (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package) via ADT. Optional 'source' writes+activates the first version in one call. srvb requires service_definition (optional binding_type/binding_version/binding_category). msag accepts optional initial messages array [{number, text}]. package: devclass = parent package, software_component optional (candidates ZLOCAL/LOCAL/HOME tried in order).",
             "inputSchema": { "type": "object", "properties": {
-                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "tabl", "stru", "package"], "description": "Object type" },
+                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "srvb", "msag", "tabl", "stru", "package"], "description": "Object type" },
                 "name": str_param("Object name (uppercase)"),
                 "description": str_param("Object title / short text (required)"),
                 "devclass": { "type": "string", "description": "Package (default $TMP); for package type: parent package" },
@@ -184,14 +184,19 @@ pub fn tools_manifest() -> Vec<Value> {
                 "software_component": { "type": "string", "description": "package only: software component" },
                 "source": str_param("Optional first source (written + activated in one call)"),
                 "rfc_enabled": { "type": "boolean", "description": "func only: mark remote-enabled" },
-                "doc": { "type": "string", "description": "func only: API documentation (Markdown) stored on the registry entry and shown in the OpenAPI catalog" }
+                "doc": { "type": "string", "description": "func only: API documentation (Markdown) stored on the registry entry and shown in the OpenAPI catalog" },
+                "service_definition": { "type": "string", "description": "srvb only: referenced RAP Service Definition name (required)" },
+                "binding_type": { "type": "string", "description": "srvb only: binding type (default ODATA)" },
+                "binding_version": { "type": "string", "description": "srvb only: V2 or V4 (default V4)" },
+                "binding_category": { "type": "string", "description": "srvb only: 0 = Web API (default), 1 = UI" },
+                "messages": { "type": "array", "description": "msag only: optional initial message entries [{number, text}]", "items": { "type": "object", "properties": { "number": { "type": "string" }, "text": { "type": "string" } }, "required": ["number", "text"] } }
             }, "required": ["type", "name", "description"] }
         }),
         json!({
             "name": "delete_object",
             "description": "Delete an ABAP object (lock → DELETE → done). Deleting a fugr removes its function modules too. Use for cleanup of scratch objects; irreversible.",
             "inputSchema": { "type": "object", "properties": {
-                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "tabl", "stru", "package"], "description": "Object type" },
+                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "srvb", "msag", "tabl", "stru", "package"], "description": "Object type" },
                 "name": str_param("Object name"),
                 "group": { "type": "string", "description": "Function group (func only)" },
                 "transport": { "type": "string", "description": "Transport request (optional)" }
@@ -214,7 +219,7 @@ pub fn tools_manifest() -> Vec<Value> {
             "name": "syntax_check",
             "description": "Syntax-check ABAP source WITHOUT storing it (object name anchors the check; use a Z name for scratch checks)",
             "inputSchema": { "type": "object", "properties": {
-                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "tabl", "stru"], "description": "Object type" },
+                "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "tabl", "stru"], "description": "Object type" },
                 "name": str_param("Object name (a Z name works for scratch checks)"),
                 "source": str_param("Full ABAP source to check")
             }, "required": ["type", "name", "source"] }
@@ -258,6 +263,65 @@ pub fn tools_manifest() -> Vec<Value> {
                     "system": { "type": "string", "description": "Target system (default = default system)" }
                 },
                 "required": ["action", "sid"]
+            }
+        }),
+        json!({
+            "name": "navigate_object",
+            "description": "Read-only ABAP object navigation, context packing & history (ADT): where_used (all object types) / outline (objectstructure tree with line ranges) / hierarchy (class/interface superTypes & subTypes) / context (target source + stripped Public API signatures of its dependencies in one call) / versions (source version history list) / version_source (read one historical version by version_id).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["where_used", "outline", "hierarchy", "context", "versions", "version_source"], "description": "Navigation action" },
+                    "type": str_param("Object type: prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package (hierarchy supports class/intf)"),
+                    "name": str_param("Object name (uppercase)"),
+                    "group": { "type": "string", "description": "Function group (optional for func; auto-resolved if omitted)" },
+                    "max": { "type": "integer", "description": "where_used: max entries (default 200, max 2000)" },
+                    "version": { "type": "string", "enum": ["active", "inactive"], "description": "outline: active (default) or inactive" },
+                    "direction": { "type": "string", "enum": ["both", "supertypes", "subtypes"], "description": "hierarchy: both (default), supertypes, or subtypes" },
+                    "max_deps": { "type": "integer", "description": "context: max dependencies to resolve (default 12, max 30)" },
+                    "include_standard": { "type": "boolean", "description": "context: also include standard CL_/IF_/CX_/BAPI* deps (default false)" },
+                    "include": { "type": "string", "description": "versions/version_source: class include (main|definitions|implementations|testclasses|macros)" },
+                    "version_id": { "type": "string", "description": "version_source: version id from action=versions" },
+                    "system": { "type": "string", "description": "Target system (default = default system)" }
+                },
+                "required": ["action", "type", "name"]
+            }
+        }),
+        json!({
+            "name": "batch_activate",
+            "description": "Stateless batch activation for multiple cross-dependent ABAP objects written with activate:false (dependency-ordered multi-object ADT activation with optional individual retry). Blocked on read-only systems.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objects": {
+                        "type": "array",
+                        "description": "Objects to activate: [{type, name, group?}]",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": str_param("prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru"),
+                                "name": str_param("Object name"),
+                                "group": { "type": "string", "description": "Function group (optional for func)" }
+                            },
+                            "required": ["type", "name"]
+                        }
+                    },
+                    "retry_individually": { "type": "boolean", "description": "Fallback to dependency-ordered individual retries if batch fails (default true)" },
+                    "system": { "type": "string", "description": "Target system (default = default system)" }
+                },
+                "required": ["objects"]
+            }
+        }),
+        json!({
+            "name": "format_abap",
+            "description": "Format ABAP source code using SAP's ADT Pretty-Printer without modifying any object (read-only safe).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": str_param("ABAP source code to format"),
+                    "system": { "type": "string", "description": "Target system (default = default system)" }
+                },
+                "required": ["source"]
             }
         }),
     ]
@@ -654,7 +718,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 code: -1,
                 status: 400,
                 message: format!(
-                    "type 必须是 prog/incl/class/intf/func/fugr/cds/tabl/stru/package，收到: {otype}"
+                    "type 必须是 prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package，收到: {otype}"
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
@@ -663,6 +727,41 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 crate::server::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
 
             if tool == "create_object" {
+                // SRVB 专用创建路径（元数据型对象，需 service_definition）
+                if obj_type == ObjectType::Srvb {
+                    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+                    let srvb_spec = crate::objects::SrvbCreateSpec {
+                        description: description.clone(),
+                        devclass,
+                        transport: transport.clone(),
+                        service_definition: args
+                            .get("service_definition")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        binding_type: args
+                            .get("binding_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("ODATA")
+                            .to_string(),
+                        binding_version: args
+                            .get("binding_version")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("V4")
+                            .to_string(),
+                        binding_category: args
+                            .get("binding_category")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("0")
+                            .to_string(),
+                    };
+                    let activate = args
+                        .get("activate")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    return crate::objects::create_srvb_object(adt, &name, &srvb_spec, activate)
+                        .await;
+                }
                 // 显式创建壳（可选首版源码一并写入激活）
                 let spec = crate::objects::CreateSpec {
                     description: description.clone(),
@@ -675,6 +774,28 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 };
                 crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
                 let mut out = json!({ "created": true, "type": obj_type.api_name(), "name": name });
+                if obj_type == ObjectType::Msag {
+                    if let Some(msgs_val) = args.get("messages") {
+                        let msgs: Vec<crate::objects::MessageEntry> =
+                            serde_json::from_value(msgs_val.clone()).map_err(|e| RfcError {
+                                code: -1,
+                                status: 400,
+                                message: format!("messages 字段非法: {e}"),
+                                key: "JSON_INVALID".into(),
+                            })?;
+                        let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+                        let w = crate::objects::write_message_class(
+                            adt,
+                            &name,
+                            &msgs,
+                            Some(&description),
+                            transport.as_deref(),
+                        )
+                        .await?;
+                        out["write"] = w;
+                    }
+                    return Ok(out);
+                }
                 if let Some(src) = args
                     .get("source")
                     .and_then(|v| v.as_str())
@@ -752,7 +873,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 code: -1,
                 status: 400,
                 message: format!(
-                    "type 必须是 prog/incl/class/intf/func/fugr/cds/tabl/stru/package，收到: {otype}"
+                    "type 必须是 prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package，收到: {otype}"
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
@@ -812,7 +933,9 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             let obj_type = ObjectType::parse(&otype).ok_or_else(|| RfcError {
                 code: -1,
                 status: 400,
-                message: format!("type 必须是 prog/incl/class/intf/func/fugr/cds，收到: {otype}"),
+                message: format!(
+                    "type 必须是 prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/tabl/stru，收到: {otype}"
+                ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
             crate::server::validate_object_name(&name)?;
@@ -919,6 +1042,132 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 }),
             };
             debug_resp_json(resp).await
+        }
+        "navigate_object" => {
+            use crate::objects::ObjectType;
+            let sys = tool_system(&state, &args)?;
+            let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let action = req_str(&args, "action")?;
+            let otype = req_str(&args, "type")?;
+            let obj_name = req_str(&args, "name")?.to_uppercase();
+            let group_hint = args.get("group").and_then(|v| v.as_str()).map(String::from);
+            let obj_type = ObjectType::parse(&otype).ok_or_else(|| RfcError {
+                code: -1,
+                status: 400,
+                message: format!(
+                    "type 必须是 prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package，收到: {otype}"
+                ),
+                key: "OBJECT_TYPE_INVALID".into(),
+            })?;
+            crate::server::validate_object_name(&obj_name)?;
+            match action.as_str() {
+                "where_used" => {
+                    let group =
+                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                            .await?;
+                    let max = args.get("max").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    crate::navigate::object_where_used(adt, obj_type, &obj_name, &group, max).await
+                }
+                "outline" => {
+                    let group =
+                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                            .await?;
+                    let version = args.get("version").and_then(|v| v.as_str());
+                    crate::navigate::object_outline(adt, obj_type, &obj_name, &group, version).await
+                }
+                "hierarchy" => {
+                    let direction = args.get("direction").and_then(|v| v.as_str());
+                    crate::navigate::object_hierarchy(adt, obj_type, &obj_name, direction).await
+                }
+                "context" => {
+                    let group =
+                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                            .await?;
+                    let max_deps = args
+                        .get("max_deps")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize);
+                    let include_std = args
+                        .get("include_standard")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    crate::navigate::object_context(
+                        adt,
+                        obj_type,
+                        &obj_name,
+                        &group,
+                        max_deps,
+                        include_std,
+                    )
+                    .await
+                }
+                "versions" => {
+                    let group =
+                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                            .await?;
+                    let include = args.get("include").and_then(|v| v.as_str());
+                    crate::navigate::object_versions_list(adt, obj_type, &obj_name, &group, include)
+                        .await
+                }
+                "version_source" => {
+                    let group =
+                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                            .await?;
+                    let ver_id = req_str(&args, "version_id")?;
+                    let include = args.get("include").and_then(|v| v.as_str());
+                    crate::navigate::object_version_source(
+                        adt, obj_type, &obj_name, &group, &ver_id, include,
+                    )
+                    .await
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!(
+                        "未知 navigate_object action: {other}（where_used/outline/hierarchy/versions/version_source）"
+                    ),
+                    key: "MCP_ARG_INVALID".into(),
+                }),
+            }
+        }
+        "batch_activate" => {
+            let sys = tool_system(&state, &args)?;
+            if sys.read_only || crate::settings::current().read_only {
+                return Err(RfcError {
+                    code: -1,
+                    status: 403,
+                    message: "只读模式已启用（read_only），批量激活被禁用".into(),
+                    key: "READ_ONLY".into(),
+                });
+            }
+            let items: Vec<crate::navigate::BatchObjectItem> = args
+                .get("objects")
+                .cloned()
+                .ok_or_else(|| RfcError {
+                    code: -1,
+                    status: 400,
+                    message: "missing required array argument: objects".into(),
+                    key: "ARG_MISSING".into(),
+                })
+                .and_then(|v| {
+                    serde_json::from_value(v).map_err(|e| RfcError {
+                        code: -1,
+                        status: 400,
+                        message: format!("invalid objects array: {e}"),
+                        key: "JSON_INVALID".into(),
+                    })
+                })?;
+            let retry = args
+                .get("retry_individually")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            crate::navigate::activate_objects_batch(&sys, &items, retry).await
+        }
+        "format_abap" => {
+            let sys = tool_system(&state, &args)?;
+            let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let source = req_str(&args, "source")?;
+            crate::navigate::format_abap_source(adt, &source).await
         }
         _ => Err(RfcError {
             code: -1,

@@ -19,6 +19,7 @@ mod import;
 mod invoke;
 mod mcp;
 mod metadata;
+mod navigate;
 mod objects;
 mod oauth_state;
 mod openapi;

@@ -185,11 +185,15 @@ fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> b
         if *method == axum::http::Method::PUT || *method == axum::http::Method::DELETE {
             return true; // 全量写 source / 删除对象
         }
-        // POST 分发 replace/syntax/create：replace 与 create 落库要拦；
-        // syntax 只检查不落库，放行
+        // POST 分发 replace/syntax/create/activate/grep/publish：
+        // replace、create、publish 与批量 activate 落库/改活动态要拦；
+        // syntax 与 grep 只读不落库，放行
         if *method == axum::http::Method::POST {
             let last = path.rsplit('/').next();
-            return last == Some("replace") || last == Some("create");
+            return matches!(
+                last,
+                Some("replace") | Some("create") | Some("activate") | Some("publish")
+            );
         }
     }
     // 导入是整批写操作；唯一例外 dry_run=true（零写入预检，handler 内有
@@ -506,6 +510,8 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::cts::router())
         .merge(crate::run::router())
         .merge(crate::checks::router())
+        // adt-cli 借鉴批次 Phase 1：代码导航/版本历史/Pretty-Printer（POST /api/abap/format）
+        .merge(crate::navigate::router())
         // 远程 ABAP 调试面（v0.22）：断点/listen/栈/变量读写/步进。
         // read_only 分级：观察类放行，仅变量写被只读守卫拦（见 is_read_only_blocked）
         .merge(crate::debug::router())
@@ -2416,7 +2422,9 @@ fn split_object_path_opts(
             "replace" => "replace",
             "syntax" => "syntax",
             "create" => "create",
-            _ => return Err(bad("动作须为 source/meta/replace/syntax/create")),
+            "messages" => "messages",
+            "publish" => "publish",
+            _ => return Err(bad("动作须为 source/meta/replace/syntax/create/messages/publish")),
         };
         (n, act)
     };
@@ -2524,28 +2532,68 @@ fn default_true() -> bool {
     true
 }
 
-/// ⑫ `PUT /api/objects/{type}/{name}/source` —— 全量写源码。
+/// ⑫ `PUT /api/objects/{type}/{name}/source` 或 `PUT /api/objects/msag/{name}/messages`。
 /// 网关内编排「锁 → PUT → 解锁 → 激活」，lockHandle 不出请求；
 /// 激活失败是逻辑结果（HTTP 200 + activation.messages），不是传输错误。
 async fn object_write_handler(
     sap: Sap,
     axum::extract::Path(path): axum::extract::Path<String>,
-    req: Result<Json<ObjectWriteBody>, axum::extract::rejection::JsonRejection>,
+    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<serde_json::Value>, RfcError> {
     let (obj_type, name, action) = split_object_path(&path)?;
+    validate_object_name(&name)?;
+    let Json(raw) = req.map_err(|r| RfcError {
+        code: -1,
+        status: r.status().as_u16(),
+        message: r.body_text(),
+        key: "JSON_INVALID".into(),
+    })?;
+    if action == "messages" {
+        if obj_type != crate::objects::ObjectType::Msag {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: "/messages 仅支持 msag（消息类）".into(),
+                key: "METHOD_ACTION_MISMATCH".into(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        struct MsagWriteBody {
+            messages: Vec<crate::objects::MessageEntry>,
+            #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
+            transport: Option<String>,
+        }
+        let body: MsagWriteBody = serde_json::from_value(raw).map_err(|e| RfcError {
+            code: -1,
+            status: 400,
+            message: format!("messages 字段非法（需为 [{{number, text, self_explanatory?}}]）: {e}"),
+            key: "JSON_INVALID".into(),
+        })?;
+        let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+        let out = crate::objects::write_message_class(
+            adt,
+            &name,
+            &body.messages,
+            body.description.as_deref(),
+            body.transport.as_deref(),
+        )
+        .await?;
+        return Ok(Json(out));
+    }
     if action != "source" {
         return Err(RfcError {
             code: -1,
             status: 400,
-            message: format!("PUT 仅支持 /source；/{} 请用 POST", action),
+            message: format!("PUT 仅支持 /source 与 msag 的 /messages；/{} 请用 POST", action),
             key: "METHOD_ACTION_MISMATCH".into(),
         });
     }
-    validate_object_name(&name)?;
-    let Json(body) = req.map_err(|r| RfcError {
+    let body: ObjectWriteBody = serde_json::from_value(raw).map_err(|e| RfcError {
         code: -1,
-        status: r.status().as_u16(),
-        message: r.body_text(),
+        status: 400,
+        message: format!("请求体字段非法（source 必填）: {e}"),
         key: "JSON_INVALID".into(),
     })?;
     if body.source.trim().is_empty() {
@@ -2644,14 +2692,80 @@ async fn object_write_handler(
     Ok(Json(val))
 }
 
-/// GET /api/objects/{type}/{name}/source —— 读对象源码（ADT 通道，原文大小写）。
-/// 新类型（intf/incl/cds/fugr）的读取入口；prog/func 也可用（等价既有端点）。
+/// 解析 GET /api/objects/{type}/{name}/{action}[/{sub}]：
+/// 支持 `source` / `meta` / `where-used` / `outline` / `hierarchy` / `versions`
+/// 以及两段式 `versions/{id}`（兼容带 `/NS/` 命名空间的对象名）。
+fn split_object_get_path(
+    path: &str,
+) -> Result<(crate::objects::ObjectType, String, &'static str, Option<String>), RfcError> {
+    let bad = |msg: &str| RfcError {
+        code: -1,
+        status: 400,
+        message: format!("对象路径格式错误（期望 {{type}}/{{name}}/{{action}}）: {msg}"),
+        key: "OBJECT_PATH_INVALID".into(),
+    };
+    let (type_seg, rest) = path.split_once('/').ok_or_else(|| bad("缺少类型段"))?;
+    let obj_type = crate::objects::ObjectType::parse(type_seg)
+        .ok_or_else(|| bad("类型须为 prog/incl/class/intf/func/fugr/cds/tabl/stru/package"))?;
+
+    let (name, action, sub) = if let Some((prefix, last)) = rest.rsplit_once('/') {
+        match last {
+            "source" => (prefix, "source", None),
+            "meta" => (prefix, "meta", None),
+            "where-used" => (prefix, "where-used", None),
+            "outline" => (prefix, "outline", None),
+            "hierarchy" => (prefix, "hierarchy", None),
+            "context" => (prefix, "context", None),
+            "messages" => (prefix, "messages", None),
+            "versions" => (prefix, "versions", None),
+            ver_id => {
+                // 两段式 versions/{id}：剥离倒数第二段 "versions"
+                if let Some((obj_name, "versions")) = prefix.rsplit_once('/') {
+                    if ver_id.is_empty() || ver_id.contains("..") || ver_id.chars().any(|c| c.is_control()) {
+                        return Err(bad("版本号非法"));
+                    }
+                    (obj_name, "version_source", Some(ver_id.to_string()))
+                } else {
+                    return Err(bad(
+                        "GET 动作须为 source/meta/where-used/outline/hierarchy/versions[/id]",
+                    ));
+                }
+            }
+        }
+    } else {
+        return Err(bad("缺少动作段"));
+    };
+
+    if name.is_empty() || name.len() > 60 {
+        return Err(bad("对象名为空/超长"));
+    }
+    let has_empty_inner = name
+        .strip_prefix('/')
+        .map(|r| r.split('/').any(|s| s.is_empty()))
+        .unwrap_or_else(|| name.split('/').any(|s| s.is_empty()));
+    if name.is_empty() || has_empty_inner {
+        return Err(bad("对象名含空段"));
+    }
+    if name.chars().any(|c| c.is_control()) || name.contains("..") {
+        return Err(bad("对象名含控制字符或 .."));
+    }
+    Ok((obj_type, name.to_string(), action, sub))
+}
+
+/// GET /api/objects/{type}/{name}/{action}[/{id}] —— 只读动词统一分发：
+/// - `/source`      —— 读对象源码（ADT 通道，原文大小写）
+/// - `/meta`        —— 存在性/锁/active/changed_by 一次往返
+/// - `/where-used`  —— 全对象 Where-Used（ADT usageReferences 两步 POST）
+/// - `/outline`     —— 对象结构大纲（objectstructure 嵌套树 + 行号）
+/// - `/hierarchy`   —— 类/接口继承树（supertypes/subtypes）
+/// - `/versions`    —— 源码版本历史列表
+/// - `/versions/{id}` —— 读取指定历史版本源码
 async fn object_get_handler(
     sap: Sap,
     axum::extract::Path(path): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<ObjectMetaQuery>,
 ) -> Result<Json<serde_json::Value>, RfcError> {
-    let (obj_type, name, action) = split_object_path(&path)?;
+    let (obj_type, name, action, sub) = split_object_get_path(&path)?;
     validate_object_name(&name)?;
     match action {
         // 元数据动词：存在性/锁/active/changed_by 一次往返（package 也开放）
@@ -2669,7 +2783,7 @@ async fn object_get_handler(
                 });
             }
             let sys = sap.arc();
-            let group = resolve_group_if_needed(&sys, obj_type, &name, None).await?;
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
             let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let source = crate::objects::read_current_source(adt, obj_type, &name, &group).await?;
             Ok(Json(serde_json::json!({
@@ -2682,21 +2796,130 @@ async fn object_get_handler(
                 "source_via": "adt",
             })))
         }
+        "where-used" => {
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_where_used(adt, obj_type, &name, &group, q.max).await?;
+            Ok(Json(v))
+        }
+        "outline" => {
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_outline(
+                adt,
+                obj_type,
+                &name,
+                &group,
+                q.version.as_deref(),
+            )
+            .await?;
+            Ok(Json(v))
+        }
+        "hierarchy" => {
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_hierarchy(
+                adt,
+                obj_type,
+                &name,
+                q.direction.as_deref(),
+            )
+            .await?;
+            Ok(Json(v))
+        }
+        "context" => {
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_context(
+                adt,
+                obj_type,
+                &name,
+                &group,
+                q.max_deps,
+                q.include_standard.unwrap_or(false),
+            )
+            .await?;
+            Ok(Json(v))
+        }
+        "messages" => {
+            if obj_type != crate::objects::ObjectType::Msag {
+                return Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: "/messages 仅支持 msag（消息类）".into(),
+                    key: "METHOD_ACTION_MISMATCH".into(),
+                });
+            }
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::objects::read_message_class(adt, &name).await?;
+            Ok(Json(v))
+        }
+        "versions" => {
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_versions_list(
+                adt,
+                obj_type,
+                &name,
+                &group,
+                q.include.as_deref(),
+            )
+            .await?;
+            Ok(Json(v))
+        }
+        "version_source" => {
+            let ver_id = sub.as_deref().unwrap_or("");
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_version_source(
+                adt,
+                obj_type,
+                &name,
+                &group,
+                ver_id,
+                q.include.as_deref(),
+            )
+            .await?;
+            Ok(Json(v))
+        }
         _ => Err(RfcError {
             code: -1,
             status: 400,
-            message: "GET 仅支持 /source 与 /meta".into(),
+            message: "GET 仅支持 /source /meta /where-used /outline /hierarchy /versions[/{id}]"
+                .into(),
             key: "METHOD_ACTION_MISMATCH".into(),
         }),
     }
 }
 
-/// GET /api/objects/{type}/{name}/meta 的查询参数。
+/// GET /api/objects/{type}/{name}/... 的查询参数。
 #[derive(serde::Deserialize, Default)]
 struct ObjectMetaQuery {
     /// func 的组名提示（缺省自动反解）
     #[serde(default)]
     group: Option<String>,
+    /// /where-used 条数上限（默认 200，上限 2000）
+    #[serde(default)]
+    max: Option<usize>,
+    /// /outline 版本：active(默认) | inactive
+    #[serde(default)]
+    version: Option<String>,
+    /// /hierarchy 方向：both(默认) | supertypes | subtypes
+    #[serde(default)]
+    direction: Option<String>,
+    /// /versions 类的 include 选择：main(默认) | definitions | implementations | testclasses | macros
+    #[serde(default)]
+    include: Option<String>,
+    /// /context 最多拉取依赖数（默认 12，上限 30）
+    #[serde(default)]
+    max_deps: Option<usize>,
+    /// /context 是否包含标准对象（CL_/IF_/CX_/BAPI*，默认 false 只聚焦 Z*/Y*）
+    #[serde(default)]
+    include_standard: Option<bool>,
 }
 
 /// DELETE /api/objects/{type}/{name}[?group=&transport=] —— 删除对象。
@@ -2706,6 +2929,13 @@ async fn object_delete_handler(
     axum::extract::Path(path): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<ObjectDeleteQuery>,
 ) -> Result<Json<serde_json::Value>, RfcError> {
+    // 特判 DELETE /api/objects/srvb/{name}/publish —— 取消发布 Service Binding（不删除对象本身）
+    if let Ok((crate::objects::ObjectType::Srvb, srvb_name, "publish")) = split_object_path(&path) {
+        validate_object_name(&srvb_name)?;
+        let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+        let out = crate::objects::publish_service_binding(adt, &srvb_name, false).await?;
+        return Ok(Json(out));
+    }
     let (obj_type, name, _action) = split_object_path_opts(&path, true)?;
     validate_object_name(&name)?;
     let sys = sap.arc();
@@ -2726,18 +2956,31 @@ struct ObjectDeleteQuery {
     transport: Option<String>,
 }
 
-/// POST /api/objects/{type}/{name}/replace 与 /syntax 的分发。
+/// POST /api/objects/{type}/{name}/replace、/syntax、/create、/publish 的分发。
 async fn object_post_handler(
     sap: Sap,
     axum::extract::Path(path): axum::extract::Path<String>,
-    req: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+    body_bytes: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, RfcError> {
     let (obj_type, name, action) = split_object_path(&path)?;
     validate_object_name(&name)?;
-    let Json(raw) = req.map_err(|r| RfcError {
+    if action == "publish" {
+        if obj_type != crate::objects::ObjectType::Srvb {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: "/publish 仅支持 srvb（RAP Service Binding）".into(),
+                key: "METHOD_ACTION_MISMATCH".into(),
+            });
+        }
+        let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+        let out = crate::objects::publish_service_binding(adt, &name, true).await?;
+        return Ok(Json(out));
+    }
+    let raw: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| RfcError {
         code: -1,
-        status: r.status().as_u16(),
-        message: r.body_text(),
+        status: 400,
+        message: format!("请求体不是合法 JSON: {e}"),
         key: "JSON_INVALID".into(),
     })?;
     let group_hint = raw
@@ -2834,13 +3077,72 @@ async fn object_post_handler(
                 .get("activate")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
+            // SRVB（RAP Service Binding）走专用元数据创建契约（必填 service_definition）
+            if obj_type == crate::objects::ObjectType::Srvb {
+                let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+                let srvb_spec = crate::objects::SrvbCreateSpec {
+                    description,
+                    devclass,
+                    transport,
+                    service_definition: raw
+                        .get("service_definition")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    binding_type: raw
+                        .get("binding_type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ODATA")
+                        .to_string(),
+                    binding_version: raw
+                        .get("binding_version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("V4")
+                        .to_string(),
+                    binding_category: raw
+                        .get("binding_category")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("0")
+                        .to_string(),
+                };
+                let out = crate::objects::create_srvb_object(adt, &name, &srvb_spec, activate).await?;
+                return Ok(Json(out));
+            }
             let spec = crate::objects::CreateSpec {
-                description,
+                description: description.clone(),
                 devclass,
                 transport: transport.clone(),
                 software_component,
             };
             crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
+            // MSAG：若同时传入 messages 数组，一步到位写入初始消息条目
+            if obj_type == crate::objects::ObjectType::Msag {
+                let mut v = serde_json::json!({
+                    "created": true,
+                    "type": "msag",
+                    "name": name.trim().to_uppercase(),
+                });
+                if let Some(msgs_val) = raw.get("messages") {
+                    let msgs: Vec<crate::objects::MessageEntry> =
+                        serde_json::from_value(msgs_val.clone()).map_err(|e| RfcError {
+                            code: -1,
+                            status: 400,
+                            message: format!("messages 字段非法: {e}"),
+                            key: "JSON_INVALID".into(),
+                        })?;
+                    let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+                    let w = crate::objects::write_message_class(
+                        adt,
+                        &name,
+                        &msgs,
+                        Some(&description),
+                        transport.as_deref(),
+                    )
+                    .await?;
+                    v["write"] = w;
+                }
+                return Ok(Json(v));
+            }
             // 可选首版源码：有则直接走写入编排（一步到位）
             let first_source = raw.get("source").and_then(|v| v.as_str());
             let rfc = raw
@@ -3282,6 +3584,63 @@ mod tests {
             &Method::POST,
             &uri("/api/s/prd/abap/run")
         ));
+        // 放行：abap/format（Pretty-Printer 无落盘）与所有 GET 导航/版本历史/context/grep 动词
+        assert!(!is_read_only_blocked(
+            &Method::POST,
+            &uri("/api/abap/format")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::POST,
+            &uri("/api/objects/grep")
+        ));
+        assert!(is_read_only_blocked(
+            &Method::POST,
+            &uri("/api/objects/activate")
+        ));
+        assert!(is_read_only_blocked(
+            &Method::POST,
+            &uri("/api/objects/srvb/ZUI_DEMO/publish")
+        ));
+        assert!(is_read_only_blocked(
+            &Method::DELETE,
+            &uri("/api/objects/srvb/ZUI_DEMO/publish")
+        ));
+        assert!(is_read_only_blocked(
+            &Method::PUT,
+            &uri("/api/objects/msag/ZMSG/messages")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/msag/ZMSG/messages")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/cts/requests")
+        ));
+        assert!(is_read_only_blocked(
+            &Method::PUT,
+            &uri("/api/cts/requests/A4HK900123")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/class/ZCL_FOO/where-used")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/class/ZCL_FOO/outline")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/class/ZCL_FOO/hierarchy")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/class/ZCL_FOO/context")
+        ));
+        assert!(!is_read_only_blocked(
+            &Method::GET,
+            &uri("/api/objects/class/ZCL_FOO/versions/00000")
+        ));
         assert!(is_read_only_blocked(
             &Method::POST,
             &uri("/api/cts/requests")
@@ -3444,6 +3803,37 @@ mod tests {
         // 核心端点在规范里
         assert!(spec["paths"]["/api/rfc"].is_object());
         assert!(spec["paths"]["/api/functions/search"].is_object());
+    }
+
+    #[test]
+    fn split_object_get_path_handles_nav_actions_and_namespaces() {
+        use crate::objects::ObjectType;
+        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/where-used").unwrap();
+        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "where-used", None));
+
+        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/outline").unwrap();
+        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "outline", None));
+
+        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/hierarchy").unwrap();
+        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "hierarchy", None));
+
+        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/versions").unwrap();
+        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "versions", None));
+
+        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/versions/00000").unwrap();
+        assert_eq!(
+            (t, n.as_str(), a, sub.as_deref()),
+            (ObjectType::Class, "CL_RUNTIME_ERROR", "version_source", Some("00000"))
+        );
+
+        // 命名空间对象 + 两段式 versions/{id}
+        let (t, n, a, sub) = split_object_get_path("class//NS/CL_DEMO/versions/00001").unwrap();
+        assert_eq!(
+            (t, n.as_str(), a, sub.as_deref()),
+            (ObjectType::Class, "/NS/CL_DEMO", "version_source", Some("00001"))
+        );
+
+        assert!(split_object_get_path("class/CL_FOO/unknown").is_err());
     }
 
     #[tokio::test]

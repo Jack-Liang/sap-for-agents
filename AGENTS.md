@@ -54,7 +54,9 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Want to know **what keeps failing** (dumps grouped by error type + program) | `GET /api/dumps/grouped` |
 | Want one dump's call stack / failing line / component (without the 45KB–1MB ST22 text) | `GET /api/dumps/{key}/detail` |
 | Want the raw full ST22 text (What happened/Error analysis) | `GET /api/adt/runtime/dump/{key}/formatted` |
-| Want to **create** an ABAP object (prog / incl / class / intf / func / fugr / cds / tabl / stru / package), optionally with first source | `POST /api/objects/{type}/{name}/create` |
+| Want to **create** an ABAP object (prog / incl / class / intf / func / fugr / cds / dcl / bdef / srvd / srvb / msag / tabl / stru / package), optionally with first source | `POST /api/objects/{type}/{name}/create` |
+| Want to **publish / unpublish** a RAP Service Binding (OData V2/V4) | `POST`·`DELETE /api/objects/srvb/{name}/publish` |
+| Want to **read / write** structured Message Class entries (`MSAG`) | `GET`·`PUT /api/objects/msag/{name}/messages` |
 | Want to **modify** ABAP code (any source-bearing type above) | `PUT /api/objects/{type}/{name}/source` |
 | Want AI-style editing (unique find-and-replace, verified) | `POST /api/objects/{type}/{name}/replace` |
 | Want to syntax-check source **without** writing it | `POST /api/objects/{type}/{name}/syntax` |
@@ -70,10 +72,18 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Want a spec with **typed operations per BAPI** (params/types/fields expanded) | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
 | Want to know **who calls a function** before editing it (where-used) | `GET /api/functions/{name}/where-used` |
 | You are an MCP client (Claude etc.) — mount the gateway as an MCP tool server | `POST /mcp` (Streamable HTTP, stateless) |
+| Want to know **who uses ANY object** (class / intf / prog / table / stru / CDS / func) | `GET /api/objects/{type}/{name}/where-used` |
+| Want an object's **structural outline** (methods / types / line ranges, without full source) | `GET /api/objects/{type}/{name}/outline` |
+| Want a class/interface **inheritance hierarchy** (supertypes & subtypes) | `GET /api/objects/{type}/{name}/hierarchy` |
+| Want **historical source versions** of an object (list or fetch one version) | `GET /api/objects/{type}/{name}/versions[/{id}]` |
+| Want target source + **stripped Public API** of its dependencies in one call | `GET /api/objects/{type}/{name}/context` |
+| **Grep ABAP source** across a package or explicit object list (pure ADT) | `POST /api/objects/grep` |
+| **Batch-activate** cross-dependent objects written with `activate:false` | `POST /api/objects/activate` |
+| Format ABAP source code via SAP Pretty-Printer (read-only safe) | `POST /api/abap/format` |
 | Run an ABAP snippet (temp classrun class, auto-delete) | `POST /api/abap/run` |
-| Run ABAP Unit tests (json / junit4 / raw output) | `POST /api/tests/aunit` |
+| Run ABAP Unit tests (json / junit4 / raw; optional `coverage:true` + `include_statements:true`) | `POST /api/tests/aunit` |
 | Run ATC code checks (findings as JSON) | `POST /api/atc/run` |
-| Create / read / release / delete CTS transport requests | `POST`·`GET` `/api/cts/requests…` |
+| List / create / read / rename / release / delete CTS transport requests | `GET`·`POST`·`PUT`·`DELETE` `/api/cts/requests…` |
 | Search ALL object types by name (ADT quick search) | `GET /api/objects/search?q=` |
 | OpenSQL SELECT via ADT data preview (pooled tables, joins) | `POST /api/table/osql` |
 | Debug ABAP remotely (breakpoints / listen / stack / **variable write** / step-resume; observe-only on read-only systems) | `POST`·`GET`·`DELETE /api/debug/**` |
@@ -400,7 +410,7 @@ curl http://127.0.0.1:3000/api/dumps/20260824012009%20a4h/detail
 
 Edit functions / classes / programs / interfaces / includes / function groups / CDS views. The gateway runs the full ADT write sequence — **establish stateful session → LOCK → PUT source → UNLOCK → activate** — inside one HTTP request; the lock handle never crosses requests (ADT locks are bound to the ABAP session, so a cross-request handle is dead on arrival).
 
-`{type}` is one of `prog` (program/report), `incl` (include), `class`, `intf` (interface), `func` (function module; the group is resolved automatically via RFC search, or pass `"group"` explicitly), `fugr` (function group), `cds` (CDS/DDLS view; source = DDL text), `tabl` (DDIC transparent table; source = `define table` DDL) / `stru` (DDIC structure; source = `define structure` DDL) — both lock-free, see the note below, `package` (create/delete only — packages have no source).
+`{type}` is one of `prog` (program/report), `incl` (include), `class`, `intf` (interface), `func` (function module; the group is resolved automatically via RFC search, or pass `"group"` explicitly), `fugr` (function group), `cds` (CDS/DDLS view; source = DDL text), `dcl` (CDS Access Control; source = DCL text), `bdef` (RAP Behavior Definition; source = BDL text), `srvd` (RAP Service Definition; source = SRVD text), `srvb` (RAP Service Binding — metadata-only; create with `service_definition`, optional `binding_type`/`binding_version`/`binding_category`, then `POST`/`DELETE /api/objects/srvb/{name}/publish`), `msag` (Message Class — structured entries via `GET`/`PUT /api/objects/msag/{name}/messages`, or initial `messages[]` on create), `tabl` (DDIC transparent table; source = `define table` DDL) / `stru` (DDIC structure; source = `define structure` DDL) — both lock-free, see the note below, `package` (create/delete only — packages have no source).
 
 ```bash
 # AI-style editing (recommended): unique find-and-replace + activate
@@ -651,12 +661,14 @@ curl -X POST http://127.0.0.1:3000/api/abap/run -H "Content-Type: application/js
 #   Business failure = HTTP 200 + ok:false + step ("syntax_check"|"activate"|"execute") + issues/problems.
 #   Package defaults to $TMP; class name is <prefix>_<user>_<random> within 30 chars.
 
-# ② Run ABAP Unit tests (async 3-step: start → poll → fetch)
+# ② Run ABAP Unit tests (async 3-step: start → poll → fetch; or coverage=true via testruns + coverage/measurements)
 curl -X POST http://127.0.0.1:3000/api/tests/aunit -H "Content-Type: application/json" \
-  -d '{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json"}'
-# → {"run_id":"…","summary":{"tests":5,"alerts":1,…},"programs":[…],"alerts":[…]}
+  -d '{"objects":[{"type":"class","name":"ZCL_MINE"}],"format":"json","coverage":true,"include_statements":true}'
+# → {"run_id":"…","summary":{"tests":5,"alerts":1,…},"programs":[…],"alerts":[…],
+#    "coverage":{"measurement_id":"…","summary":{"statement":{"executed":…,"total":…,"percent":…},…},"objects":[…],"statements":[…]}}
 #   format: "json" (parsed) | "junit4" | "raw" (result XML verbatim — CI-ready).
 #   objects[].type: class|program|interface|fugr|func|package (package can't mix with others).
+#   coverage=true requires format="json" and supports class|interface|program|fugr|package.
 
 # ③ Run ATC checks (quality gate after writing code)
 curl -X POST http://127.0.0.1:3000/api/atc/run -H "Content-Type: application/json" \
@@ -860,6 +872,50 @@ Key behaviors (all verified on A4H/816, see `docs/DEBUGGER-CONTRACT.zh-CN.md`):
 - **Graceful shutdown cleans up**: on SIGTERM/drain the gateway tears down every debug session (detach + listener removal + breakpoint wipe) within ~20s before exiting — a stale listener row would silently swallow the user's next debuggee.
 - Capability flag: `GET /api/version` → `capabilities.debug`. Multi-system scope applies (`/api/s/{system}/debug/**`); the scoped `DELETE …/sessions/{sid}` still verifies sid ownership.
 - MCP mirrors ship as `debug_manage` + `debug_inspect` (`tools/list`).
+
+### 15. Code navigation, version history & formatting (ADT read-only surface)
+
+Read-only ADT verbs for exploring large codebases without pulling entire files, inspecting historical changes, and formatting ABAP source. All endpoints are allowed on `read_only` deployments and support multi-system scoping (`/api/s/{system}/...`):
+
+```bash
+# ① All-object where-used (2-step ADT usageReferences; works for class/intf/prog/tabl/stru/cds/func/…)
+curl 'http://127.0.0.1:3000/api/objects/stru/BAPIRET2/where-used?max=50'
+
+# ② Structural outline (nested methods/types/attributes + def/impl line ranges)
+curl 'http://127.0.0.1:3000/api/objects/class/CX_SY_ZERODIVIDE/outline?version=active'
+
+# ③ Class / interface inheritance hierarchy (direction=both|supertypes|subtypes)
+curl 'http://127.0.0.1:3000/api/objects/class/CX_SY_ARITHMETIC_ERROR/hierarchy?direction=both'
+
+# ④ Source version history: list versions, then read one historical version by id
+#    (for classes, optional ?include=main|definitions|implementations|testclasses|macros)
+curl 'http://127.0.0.1:3000/api/objects/class/CL_RUNTIME_ERROR/versions'
+curl 'http://127.0.0.1:3000/api/objects/class/CL_RUNTIME_ERROR/versions/00000'
+
+# ⑤ SAP Pretty-Printer (formats inline without modifying any object)
+curl -X POST http://127.0.0.1:3000/api/abap/format -H "Content-Type: application/json" \
+  -d '{"source":"report ztest.\ndata lv_x type i."}'
+# → {"source":"REPORT ztest.\nDATA lv_x TYPE i.","changed":true}
+
+# ⑥ Object context packer: target source + stripped Public API of its dependencies
+curl 'http://127.0.0.1:3000/api/objects/class/ZCL_MINE/context?max_deps=12&include_standard=false'
+
+# ⑦ Cross-object / package source grep (pure ADT — works on both on-prem & BTP)
+curl -X POST http://127.0.0.1:3000/api/objects/grep -H "Content-Type: application/json" \
+  -d '{"package":"SABP_REGEX","pattern":"create_pcre","max_objects":50,"context_lines":1}'
+
+# ⑧ Stateless batch activation (write cross-dependent objects with activate:false, then activate together)
+curl -X POST http://127.0.0.1:3000/api/objects/activate -H "Content-Type: application/json" \
+  -d '{"objects":[{"type":"intf","name":"ZIF_FOO"},{"type":"class","name":"ZCL_FOO"}]}'
+
+# ⑨ CTS list & description update (complements §12 create/read/release/delete)
+curl 'http://127.0.0.1:3000/api/cts/requests?status=D&max=20'
+curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: application/json" \
+  -d '{"description":"updated title"}'
+```
+
+- MCP mirrors ship as `navigate_object` (`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`), `batch_activate`, and `format_abap`.
+- Read-only rules: `where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` and `GET /api/cts/requests` are allowed on `read_only` deployments; `POST /api/objects/activate` and `PUT /api/cts/requests/{tr}` return `403 READ_ONLY`.
 
 ## Key constraints (pitfalls to avoid)
 
