@@ -64,56 +64,77 @@ async fn runtime_mode_guard(
 }
 
 /// 只读模式下该请求是否应被拦截（纯函数，便于单测）。
+///
+/// 语义是 **SAP 对象面默认拒绝**：对象面（下列前缀）上一切非 GET/HEAD 请求
+/// 默认拦截，只有显式归入"只读安全"的才放行。此前是 deny-list（枚举写端点），
+/// 缺陷是新增写端点/动作忘了归类时**静默绕过**守卫；现在漏归类 = 被拦
+/// （fail-closed），加路由必须对照本函数 consciously 归类。
+///
+/// 对象面（默认拒绝域）：
+/// - `/api/adt/**` 通用代理——写方法全拦（GET/HEAD 放行）；
+/// - `/api/objects/**`——PUT/DELETE 全拦；POST 按动作放行清单（`syntax`/
+///   `grep` 不落库），**未知动作默认拦**；
+/// - `/api/import/**`——整批写；唯一例外 `dry_run=true`（零写入预检）；
+/// - `/api/cts/**`——传输域写；GET 放行；
+/// - `*/abap/run`——创建临时对象（创建即写）；
+/// - `/api/debug/**`——观察面放行（断点集/清、listen、栈、变量读、步进、
+///   会话清理，v0.22 文档语义），仅变量写拦。
+///
+/// 刻意**不在**本守卫范围（与 SAP_READ_ONLY 的文档语义一致）：
+/// - **配置面**（/api/setup、/api/settings、/api/registry、/api/admin/**）：
+///   网关自身状态由 admin_write_gate（回环/鉴权）单独把守——且 PUT /api/settings
+///   正是运行期只读开关本身，不能被它锁死；
+/// - **执行面**（/api/rfc、/api/invokes、/mcp、/api/tests/aunit、/api/atc/run、
+///   /api/table/*、/api/functions/search、/api/abap/format）：SAP 侧授权是
+///   执行边界（AGENTS.md「read_only 部署」节）。
+///
+/// 路径匹配对作用域形态宽容（`/api/s/{sys}/cts/...` 等旧前缀也会命中）——
+/// 正常请求到本守卫时已被 [`ScopeService`] 改写为无前缀形态，这里只是防御。
 fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> bool {
+    use axum::http::Method as M;
+    if matches!(*method, M::GET | M::HEAD) {
+        return false; // 对象面读端点只挂 GET/HEAD，一律放行
+    }
     let path = uri.path();
+    // ① ADT 通用代理：任何方法透传——写方法一律拦
     if path.starts_with("/api/adt/") {
         return crate::adt::is_write_method(method);
     }
+    // ② ABAP 对象写编排
     if path.starts_with("/api/objects/") {
-        if *method == axum::http::Method::PUT || *method == axum::http::Method::DELETE {
-            return true; // 全量写 source / 删除对象
+        if matches!(*method, M::PUT | M::DELETE) {
+            return true; // 全量写 source / 删除对象 / unpublish
         }
-        // POST 分发 replace/syntax/create/activate/grep/publish：
-        // replace、create、publish 与批量 activate 落库/改活动态要拦；
-        // syntax 与 grep 只读不落库，放行
-        if *method == axum::http::Method::POST {
-            let last = path.rsplit('/').next();
-            return matches!(
-                last,
-                Some("replace") | Some("create") | Some("activate") | Some("publish")
-            );
+        if *method == M::POST {
+            let last = path.rsplit('/').next().unwrap_or("");
+            // 只读安全动作显式放行；replace/create/activate/publish 与
+            // 一切未知动作默认拦（fail-closed）
+            return !matches!(last, "syntax" | "grep");
         }
+        return false;
     }
-    // 导入是整批写操作；唯一例外 dry_run=true（零写入预检，handler 内有
-    // 二次校验兜底：dry_run 时绝不触碰写管线）
-    if path.starts_with("/api/import/") && *method == axum::http::Method::POST {
-        return !uri
-            .query()
-            .map(|q| {
-                q.split('&')
-                    .any(|kv| kv == "dry_run=true" || kv.starts_with("dry_run=true&"))
-            })
-            .unwrap_or(false);
+    // ③ 包导入：整批写；dry_run 预检零写入放行（handler 内有二次校验兜底）
+    if path.starts_with("/api/import/") {
+        return !uri.query().map(is_dry_run_query).unwrap_or(false);
     }
-    // sapcli 借鉴批次（v0.21）：abap run 创建临时对象（随后删掉——但创建
-    // 本身就是写，只读系统一个对象都不该生出来）；CTS create/release/delete
-    // 是传输域写操作。aunit/atc/osql/search 是执行或只读，不拦（同 /api/rfc 哲学）。
-    // 注：path 可能带作用域前缀（/api/s/{sys}/…），用后缀匹配两种形态。
-    if *method == axum::http::Method::POST && path.ends_with("/abap/run") {
+    // ④ CTS 传输域写
+    if path.contains("/cts/") {
         return true;
     }
-    if path.contains("/cts/") && *method != axum::http::Method::GET {
+    // ⑤ 临时 ABAP 执行（classrun 类的创建本身就是写）
+    if path.ends_with("/abap/run") {
         return true;
     }
-    // 调试面（v0.22）read_only 分级：观察类（listen/栈/变量读/步进）放行——只读
-    // 系统也能排障；仅变量写拦（改值会改变真实执行走向）
-    if *method == axum::http::Method::PUT
-        && path.contains("/debug/sessions/")
-        && path.contains("/variables/")
-    {
-        return true;
+    // ⑥ 调试面分级：观察类放行，仅变量写拦
+    if path.contains("/debug/") {
+        return *method == M::PUT && path.contains("/variables/");
     }
-    false
+    false // 对象面之外（配置面/执行面）不属本守卫
+}
+
+/// query 串里是否带 `dry_run=true`（导入预检的唯一放行形态）。
+fn is_dry_run_query(q: &str) -> bool {
+    q.split('&').any(|kv| kv == "dry_run=true")
 }
 
 /// 只读守卫中间件：拦截写端点（403 READ_ONLY），其余照常放行。
@@ -1228,6 +1249,92 @@ mod tests {
             &Method::POST,
             &uri("/api/table/read")
         ));
+    }
+
+    /// 默认拒绝语义的**全量路由清单**测试：对象面每条非 GET 路由 × 方法 ×
+    /// 期望结果。新端点接入时把新行加进这里——漏归类会先在这里暴露期望值，
+    /// 再决定是放行清单加项还是接受默认拦截（fail-closed 的 conscious 时刻）。
+    #[test]
+    fn read_only_default_deny_inventory() {
+        use axum::http::Method;
+        fn uri(s: &str) -> axum::http::Uri {
+            s.parse().unwrap()
+        }
+        // (期望拦截, 方法, 路径, 说明)
+        let cases: &[(bool, Method, &str, &str)] = &[
+            // —— /api/adt/**（代理：写方法全拦，读放行）——
+            (true, Method::POST, "/api/adt/oo/classes/zcl_x/source/main", "adt POST 写"),
+            (true, Method::PUT, "/api/adt/oo/classes/zcl_x", "adt PUT"),
+            (true, Method::DELETE, "/api/adt/oo/classes/zcl_x", "adt DELETE"),
+            (true, Method::PATCH, "/api/adt/ddic/domains/zdom", "adt PATCH"),
+            (true, Method::POST, "/api/adt/activation", "adt POST 无例外（编排走内部通道不经此路由）"),
+            // —— /api/objects/**（PUT/DELETE 全拦；POST 白名单外默认拦）——
+            (true, Method::PUT, "/api/objects/prog/Z/source", "objects 全量写"),
+            (true, Method::DELETE, "/api/objects/func/Z_FM?group=ZG", "objects 删除"),
+            (true, Method::POST, "/api/objects/prog/Z/replace", "objects replace"),
+            (true, Method::POST, "/api/objects/prog/Z/create", "objects create"),
+            (true, Method::POST, "/api/objects/activate", "objects 批量激活"),
+            (true, Method::POST, "/api/objects/srvb/ZUI/publish", "srvb publish"),
+            (true, Method::POST, "/api/objects/prog/Z/rename", "未知动作默认拦（fail-closed）"),
+            (false, Method::POST, "/api/objects/prog/Z/syntax", "syntax 不落库"),
+            (false, Method::POST, "/api/objects/grep", "grep 只读"),
+            (false, Method::GET, "/api/objects/class/Z/meta", "objects 读"),
+            // —— /api/import/**（POST 全拦；dry_run 预检放行）——
+            (true, Method::POST, "/api/import/package/ZP", "导入整批写"),
+            (false, Method::POST, "/api/import/package/ZP?dry_run=true", "导入预检零写入"),
+            (true, Method::POST, "/api/import/package/ZP?activate=false", "非 dry_run 仍拦"),
+            // —— /api/cts/**（非 GET 全拦）——
+            (true, Method::POST, "/api/cts/requests", "CTS 建"),
+            (true, Method::PUT, "/api/cts/requests/A4HK900123", "CTS 改"),
+            (true, Method::DELETE, "/api/cts/requests/A4HK900123", "CTS 删"),
+            (true, Method::POST, "/api/cts/requests/A4HK900123/release", "CTS release"),
+            (true, Method::POST, "/api/s/prd/cts/requests", "作用域形态同拦"),
+            (false, Method::GET, "/api/cts/requests", "CTS 读放行"),
+            // —— */abap/run（创建即写）——
+            (true, Method::POST, "/api/abap/run", "临时执行创建对象"),
+            (true, Method::POST, "/api/s/prd/abap/run", "作用域形态同拦"),
+            (false, Method::POST, "/api/abap/format", "Pretty-Printer 无落盘"),
+            // —— /api/debug/**（观察放行，变量写拦）——
+            (true, Method::PUT, "/api/debug/sessions/dbg-1/variables/LV_X", "调试变量写"),
+            (true, Method::PUT, "/api/s/a4h/debug/sessions/dbg-1/variables/LV_X", "作用域变量写"),
+            (false, Method::POST, "/api/debug/sessions", "listen 观察"),
+            (false, Method::POST, "/api/debug/sessions/dbg-1/control", "步进观察"),
+            (false, Method::POST, "/api/debug/breakpoints", "断点集（观察面）"),
+            (false, Method::DELETE, "/api/debug/breakpoints?all=true", "断点清（清理）"),
+            (false, Method::DELETE, "/api/debug/sessions/dbg-1", "会话清理"),
+            (false, Method::GET, "/api/debug/sessions/dbg-1/stack", "栈读"),
+            // —— 执行面：不受 read_only 守卫（SAP 授权是边界）——
+            (false, Method::POST, "/api/rfc", "RFC 调用"),
+            (false, Method::POST, "/api/invokes/z_calc", "交付端口"),
+            (false, Method::POST, "/mcp", "MCP 工具面"),
+            (false, Method::POST, "/api/tests/aunit", "ABAP Unit"),
+            (false, Method::POST, "/api/atc/run", "ATC"),
+            (false, Method::POST, "/api/table/osql", "OpenSQL 预览"),
+            (false, Method::POST, "/api/table/read", "RFC 读表"),
+            (false, Method::POST, "/api/functions/search", "函数搜索"),
+            // —— 配置面：不受 read_only 守卫（admin 门把守；settings 是开关本身）——
+            (false, Method::PUT, "/api/settings", "热设置（含只读开关）"),
+            (false, Method::POST, "/api/setup/system", "引导配置"),
+            (false, Method::PUT, "/api/setup/system/a4h", "系统编辑"),
+            (false, Method::PUT, "/api/setup/default", "切默认系统"),
+            (false, Method::POST, "/api/setup/system/btp/authorize", "OAuth 授权"),
+            (false, Method::POST, "/api/admin/reload", "运行时重载"),
+            (false, Method::PUT, "/api/registry/z_calc", "注册表记忆"),
+            (false, Method::DELETE, "/api/registry/z_calc", "注册表删除"),
+            (false, Method::POST, "/api/admin/restart", "进程重启"),
+            // —— 无关路径不拦 ——
+            (false, Method::POST, "/health", "探针"),
+        ];
+        for (blocked, method, path, why) in cases {
+            assert_eq!(
+                is_read_only_blocked(method, &uri(path)),
+                *blocked,
+                "{} {} —— {}",
+                method,
+                path,
+                if why.is_empty() { "期望不符" } else { why }
+            );
+        }
     }
 
 
