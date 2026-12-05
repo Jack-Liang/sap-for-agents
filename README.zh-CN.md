@@ -695,7 +695,9 @@ RFC调用错误(代码: 2)：...
 
 ```
 src/
-├── main.rs           启动入口：.env → 按角色(client/server/both)启动对应模式
+├── main.rs           薄可执行入口：tokio 运行时 → sap_for_agents::run()
+├── lib.rs            库根：模块树 + 公开入口再导出
+├── bootstrap.rs      组合根：.env → 按角色(client/server/both)启动对应模式
 │
 │   ── FFI / 协议层 ─────────────────────────────────────────────
 ├── ffi.rs            底层 C FFI 最小绑定（sapnwrfc 函数签名 + RFCTYPE/方向常量）
@@ -760,6 +762,8 @@ src/
 > 依赖方向（v0.25 结构调整后）：`业务域层 → runtime.rs → FFI/连接层`，
 > `HTTP 面层` 只做路由与中间件装配。反向依赖（业务域回头依赖 HTTP 层拿
 > `run_blocking`/`SharedState`）已拆除——那是"层级倒置"。
+> lib/bin 拆分后，单元测试随库编译，进程内 mock ADT 夹具（`test_support.rs`，
+> `#[cfg(test)]`）对全部模块的测试可用。
 
 ### 8.2 并发模型
 

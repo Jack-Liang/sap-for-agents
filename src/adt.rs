@@ -71,8 +71,11 @@ pub(crate) enum AdtAuthSpec {
 
 /// OAuth grant 形态：直取族（password / client_credentials，按 user/passwd
 /// 有无派生——旧行为）vs authorization_code 种子族（依赖 refresh_token）。
+///
+/// pub：出现在 [`crate::systems::AuthPrimary::OAuth`] 的公开字段里（lib/bin
+/// 拆分后 private_interfaces 要求公开条目引用的类型同样公开）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OAuthGrant {
+pub enum OAuthGrant {
     /// 完整 grant 直取：配了 user/passwd 走 password，否则 client_credentials。
     ClientCredentials,
     /// authorization_code 种子流：refresh_token 由浏览器授权注入，无完整
@@ -130,8 +133,11 @@ pub(crate) fn oauth_token_endpoint(token_url: &str) -> String {
 /// stdout 回 `{"message":str,"content":{...},"cache_secs":num?}`。
 /// `content.type ∈ cookie | http_authorization_header`（certificates 形态
 /// 网关不支持——用 adt_cert/adt_key 静态配置替代）。
+///
+/// pub：出现在 [`crate::systems::AuthPrimary::Plugin`] 的公开变体里（lib/bin
+/// 拆分后 private_interfaces 要求公开条目引用的类型同样公开）。
 #[derive(Debug, Clone)]
-pub(crate) struct AuthPluginSpec {
+pub struct AuthPluginSpec {
     /// 插件可执行文件**绝对路径**（常驻服务防 PATH 劫持）
     pub command: String,
     /// 透传参数（原样进请求 JSON 的 parameters）

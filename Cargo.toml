@@ -6,6 +6,10 @@ edition = "2021"
 rust-version = "1.85"
 repository = "https://github.com/Jack-Liang/sap-for-agents"
 
+[lib]
+name = "sap_for_agents"
+path = "src/lib.rs"
+
 [[bin]]
 name = "sap_for_agents"
 path = "src/main.rs"

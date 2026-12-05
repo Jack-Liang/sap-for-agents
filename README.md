@@ -695,7 +695,9 @@ This service does **no** authentication on its own. Anyone who can reach the lis
 
 ```
 src/
-├── main.rs           Entry point: .env → start the right mode per role (client/server/both)
+├── main.rs           Thin executable shim: tokio runtime → sap_for_agents::run()
+├── lib.rs            Library root: module tree + public entry re-export
+├── bootstrap.rs      Composition root: .env → start the right mode per role (client/server/both)
 │
 │   ── FFI / protocol layer ────────────────────────────────────
 ├── ffi.rs            Minimal low-level C FFI bindings (sapnwrfc signatures + RFCTYPE/direction constants)
@@ -760,6 +762,8 @@ src/
 > Dependency direction (after the v0.25 restructure): `business domain layer → runtime.rs → FFI/connection layer`;
 > the `HTTP face layer` only assembles routes and middleware. The reverse dependency (business modules reaching
 > back into the HTTP layer for `run_blocking`/`SharedState`) is gone — that was an inverted hierarchy.
+> Since the lib/bin split, unit tests compile with the library, and the in-process mock ADT fixture
+> (`test_support.rs`, `#[cfg(test)]`) is available to every module's tests.
 
 ### 8.2 Concurrency model
 
