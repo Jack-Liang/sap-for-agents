@@ -461,6 +461,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc -H "Content-Type: application/json" \
 > - `fixed_values` 对理解状态码/枚举字段的合法取值特别有用。
 > - `/api/dumps*` 端点需要启用 ADT（`SAP_ADT_BASE_URL`），否则与 ADT 代理一样返回 503 `ADT_DISABLED`。详情解析按英文标签匹配——非英文 logon 系统上字段返回空而非错值（需要原文走 `/api/adt/runtime/dump/{key}/formatted`）。列表/聚合端点只解析结构化 Atom feed，零详情请求。
 > - 源码端点（`/api/functions/:name/source`、`/api/programs/:name/source`）先走 RPY 系 RFC，失败（NOT_FOUND 除外）自动降级 ADT 重读；响应的 `source_via` 字段（`rfc`/`adt`）标明来源。行宽超 72 字符的源码在部分系统上会让 RPY 路径失败——降级即为此而设（v0.5.1 起）。
+> - 写端点（`/api/objects/**`）在单次请求内编排完整 ADT 序列（有状态会话 → 锁 → 写 → 解锁 → 激活）；激活失败是逻辑结果（HTTP 200 + `activated.problems[]`），不是传输错误。对象创建、删除、RAP/CDS/MSAG 类型与无状态批量激活均已支持（见 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md) §9 与 §15）。
 
 ---
 

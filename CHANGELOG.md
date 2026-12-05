@@ -1,0 +1,919 @@
+# Changelog
+
+所有显著变更记录于此。本文件由 GitHub Releases 回填生成（2026-12-05）；
+新版本发布时在对应位置追加一节，格式与既有条目保持一致。
+历史版本（v0.4.x–v0.9.x）的发布说明较简短，原文照录。
+
+## [v0.24.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.24.0) — 全对象代码导航、上下文打包、AUnit 覆盖率、跨对象源码 Grep、批量激活与现代 RAP/MSAG 对象支持（2026-12-03）
+
+本版本新增 14 个面向 AI Agent 研发闭环的 ADT 端点与 3 个 MCP 工具（OpenAPI 扩展至 **62 条路径**，MCP 扩展至 **24 个工具**），全部经过 SAP A4H 816 端到端实测验证。
+
+## 新能力
+
+### 1. 只读代码导航、上下文打包与格式化（`src/navigate.rs`）
+- **全对象类型引用查询** `GET /api/objects/{type}/{name}/where-used`：两步 ADT `usageReferences` 协议，支持类、接口、程序、表/结构、CDS、函数、RAP/MSAG 等全对象类型（不再局限于函数模块）。
+- **结构大纲** `GET /api/objects/{type}/{name}/outline`：解析 `objectstructure` 嵌套树，直接返回方法/类型/属性及定义与实现行号区间（支持 `?version=active|inactive`）。
+- **类 / 接口继承树** `GET /api/objects/{type}/{name}/hierarchy`：经 `abapsource/typehierarchy` 查询父类与子类/实现类（`?direction=both|supertypes|subtypes`）。
+- **源码历史版本** `GET /api/objects/{type}/{name}/versions` · `GET /api/objects/{type}/{name}/versions/{id}`：列出历史版本并按版本 ID 拉取快照（类支持 `?include=main|definitions|implementations|testclasses|macros`）。
+- **上下文打包** `GET /api/objects/{type}/{name}/context`：单次调用返回目标对象源码 + 自动扫描其外部依赖并裁剪后的 Public API 签名（支持 `max_deps`、`include_standard`），大幅降低 Agent 上下文消耗。
+- **跨对象 / 按包源码 Grep** `POST /api/objects/grep`：纯 ADT `quickSearch` 枚举 + 有界并发（6 路）拉取源码与本地行匹配（支持 `package` / `objects`、`case_sensitive`、`context_lines`），兼顾 on-prem 与 BTP。
+- **SAP Pretty-Printer 格式化** `POST /api/abap/format`：通过 `abapsource/prettyprinter` 内联格式化 ABAP 源码，只读安全、不落库。
+
+### 2. 测试覆盖率、批量激活与 CTS 补齐
+- **AUnit 代码覆盖率** `POST /api/tests/aunit`：新增 `coverage: true` 与 `include_statements: true`，走 `abapunit/testruns` + `runtime/traces/coverage/measurements`（及可选语句级详情），返回分支/过程/语句覆盖率统计与逐行执行情况。
+- **无状态跨依赖批量激活** `POST /api/objects/activate`：对以 `activate: false` 写入的多个交叉依赖对象，按 `tabl/stru → cds → dcl → bdef → intf → class → srvd → srvb → prog/incl → fugr → func → msag` 依赖顺序单次多对象激活，并支持失败后按序逐个重试（`retry_individually`）。
+- **CTS 列表与改名** `GET /api/cts/requests` · `PUT /api/cts/requests/{number}`：补齐传输请求列表查询（支持 `?user=` / `?status=` / `?type=` / `?max=`）与描述修改。
+
+### 3. 现代 RAP 对象与消息类（`MSAG`）完整支持
+- **RAP 源码型对象**（`dcl` / `bdef` / `srvd`）：纳入 `/api/objects/{type}/{name}` 全生命周期（创建、读/写源码、查找替换、语法检查、元数据探查、激活、删除），支持 `force_regen` 与 `//` 注释风格。
+- **RAP Service Binding（`srvb`）**：支持 `POST /api/objects/srvb/{name}/create`（指定 `service_definition` / `binding_type` / `binding_version` / `binding_category`），并新增 `POST`·`DELETE /api/objects/srvb/{name}/publish` 发布与取消发布（自动识别 OData V2 / V4）。
+- **Message Class（`msag`）**：支持创建（可选初始 `messages` 数组）、无锁删除及 `GET`·`PUT /api/objects/msag/{name}/messages` 结构化读写消息条目。
+
+### 4. MCP、文档与首页同步
+- **MCP 新增 3 个工具**（总计 24 个）：`navigate_object`、`batch_activate`、`format_abap`，并同步补齐 `write_source` / `edit_code` / `create_object` / `delete_object` / `syntax_check` 的 Phase 3 对象类型枚举与参数 schema。
+- **Web 首页更新**：`src/index.html` / `src/index.zh.html` 新增「代码导航、RAP 与远程调试」卡片，静态兜底计数更新至 `60+`。
+- **文档与 OpenAPI 同步**：更新 `AGENTS.md` / `AGENTS.zh-CN.md`（新增 §15）、`README.md` / `README.zh-CN.md`（修正历史重复条目与统计口径）及 `src/openapi-base.json`（62 paths + 36 schemas）。
+
+## 依赖与工程
+
+- `zip` 依赖更新（`4efb102`）。
+- 全量单元测试 + OpenAPI 路由契约测试 314 项通过，`cargo clippy --all-targets -- -D warnings` 零警告。
+
+## [v0.23.1](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.23.1) — Basis 752 表读取兼容、写后校验与高频错误自愈提示（2026-12-02）
+
+## 新能力
+
+- **高频错误自愈 `hint`**（`src/error.rs`）：`RfcError` 响应按需自动附带 `hint` 字段（不影响无 hint 的既有契约），覆盖 `DATA_BUFFER_EXCEEDED`、`USE_ET_DATA_4_RETURN`、`SIGNATURE_STALE`、`413` 请求体过大、`OBJECT_LOCKED`、`ETAG_CONFLICT`、`ADT_DISABLED`、`RFC_NOT_AVAILABLE`、`FL 180`（72 字符行宽限制）等高频坑位，直接给出下一步恢复动作。
+- **`PUT /api/objects/{type}/{name}/source` no-op 检测与 `force_regen`**：写入前比对当前源码（忽略 `\r\n`/`\n` 差异）；完全一致时默认返回 `200` + `{"written": false, "noop": true, "hint": "..."}` 跳过无意义 PUT（SAP 对相同源码不会重建 load）；传 `"force_regen": true` 时自动追加/更新注释标记并写入，强制触发重新生成 load。
+- **写后可选 `verify: true`**：`PUT /api/objects/{type}/{name}/source` 支持传 `"verify": true`，写后自动回读 `?version=active` 源码核对一致性，在响应中返回 `verified: { checked, active_source_matches }`。
+- **`start.sh` 守护循环防重启风暴**：增加单实例锁、端口占用让位、崩溃上限退避及残留锁自愈。
+
+## 修复与稳定性
+
+- **Basis 752 `RFC_READ_TABLE` 自动回退与能力缓存**：`read_table` 在缺少 `USE_ET_DATA_4_RETURN`/`ET_DATA` 的老版本系统上自动回退到传统 `DATA.WA`（并裁剪定长 `CHAR(512)` 尾部填充空格），同时在每系统 `MetadataCache` 中缓存该能力，后续调用直接走 `DATA.WA` 不再重复报错；依赖 `read_table` 的 `/api/table/read`、包导出与对象 `meta` 均同步修复。
+- **构建版本自报修复**：`build.rs` 监听整个 `.git`，修复新提交后 `/api/version` 的 `commit` 字段停留在旧值的问题。
+- **AGENTS.md §9 增补写后激活检查清单**：明确 `200 ≠ 激活成功`、源码写入禁走裸 ADT、`meta.active` 验证及收尾清扫 `inactiveobjects`。
+
+## 依赖与工程
+
+- 新增 `openapi_paths_exist_in_server_routes` 契约测试，校验 `openapi-base.json` 路径与全量路由表一致。
+- `url` 升级至 `2.5.9`（修复 `RUSTSEC-2026-0592`）；`toml` 升级至 `1.2.3`，`zip` 升级至 `9.8.2`。
+- `auth_tests` 环境变量读写加 `ENV_LOCK` 互斥，消除并发测试抖动。
+
+## [v0.23.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.23.0) — BTP / ABAP Cloud（ADT-only）与 OAuth 浏览器授权（2026-11-21）
+
+## 新能力
+
+- **OAuth authorization_code 流（v0.23 主打）**：BTP trial 的 XSUAA `binding-secret` 客户端只放 `client_credentials`，而 trial ABAP 系统拒收无用户身份的 token（401 "Anmeldung fehlgeschlagen"）。现在可以走浏览器授权：`POST /api/setup/system/{name}/authorize` 拿 authorize_url → 浏览器登录 → 自动回调换 token → refresh token 落盘 `sap_oauth_state.json`（0600）+ 热注入。运行期靠 refresh_token 静默续期，重启自动水合，无需重新登录。
+- **ADT-only 系统形态**：无 `ashost`/`conn` + `adt.base_url` + `adt.auth` 即 ADT-only（BTP/ABAP Cloud）——不需要占位的系统级 `auth`。就绪探针/配置台「测试」改打轻量 ADT 请求（卡片显示真实健康度）；RFC 调用入口干净拒绝 `400 RFC_NOT_AVAILABLE`；`/api/systems` 报 `auth: "adt-only"`。
+- **password grant 选项**：oauth 块配 `user` + `passwd`（成对）走 XSUAA password grant（sapcli 同款）——实测部分 trial 客户端放行此 grant，是浏览器授权之外的简路。
+
+## 修复
+
+- **toml 写入丢 oauth 块**：API 写入系统配置时 oauth 块被静默丢弃（此前必须手工编辑 `sap_systems.toml` 才能配 BTP）；GET 回显同样丢失（编辑预填会丢块）——两处已修。
+- **token_url 双重拼接**：`token_url` 按文档带 `/oauth/token` 后缀时，token 端点被拼成 `…/oauth/token/oauth/token`；已归一化兼容两种写法。
+- **refresh 失败分类**：refresh 请求的网络失败不再被误标为「token 已失效，请重新授权」——只有 XSUAA 明确拒收（401 + 错误体留痕）才指引重授权，网络/限流类失败标记为可重试（探测循环自动自愈）。
+
+## 升级说明
+
+- 新文件 `sap_oauth_state.json`（OAuth refresh token，0600）由网关在首次授权后自动生成，已加入 `.gitignore`；路径可用 `SAP_OAUTH_STATE_FILE` 覆盖。
+- 配置 BTP 系统：`sap_systems.toml` 里 `[systems.x.adt]` + `[systems.x.adt.auth.oauth]`（`grant = "authorization_code"`），配置后跑一次 authorize 流（见 AGENTS.md §13）。原来放在系统级 `auth.basic` 的占位凭据可以删掉。
+- 版本一致性：tag `v0.23.0` = `Cargo.toml 0.23.0`；`GET /api/version` 自报 0.23.0。
+
+## [v0.22.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.22.0) — 远程 ABAP 调试面（断点/单步/变量读写，完整吸收 vibing-steampunk）（2026-11-19）
+
+Agent 无需 Eclipse 即可对 SAP 做远程断点调试：**设断点 → 建会话（listen）→ 触发同用户代码 → 轮询 → 看栈/变量 → 改值 → 单步 → 放行**，全程 REST/MCP。移植自 [oisee/vibing-steampunk](https://github.com/oisee/vibing-steampunk)（MIT）已验证的 ADT debugger 通道，适配网关形态（多系统作用域 / auth / read_only 分级 / MCP）。
+
+## 新能力：`/api/debug/**`（10 端点）+ MCP 两工具
+
+```bash
+curl -X POST .../api/debug/breakpoints -d '{"targets":[{"kind":"class","name":"ZCL_MINE","line":42}]}'   # 设断点（无需会话）
+curl -X POST .../api/debug/sessions -d '{"listen_secs":60}'                                              # 建会话，服务端阻塞 listen
+curl .../api/debug/sessions/{sid}                                # 轮询：listening → stopped（含命中位置）
+curl .../api/debug/sessions/{sid}/stack                          # 调用栈（含 ?frame=N 切帧读调用者变量）
+curl .../api/debug/sessions/{sid}/variables                      # 变量树（@ROOT 自动下探；?parent=ID 展开结构/内表）
+curl -X PUT .../api/debug/sessions/{sid}/variables/LV_X -d '{"value":"99"}'   # 写变量（改变真实执行！）
+curl -X POST .../api/debug/sessions/{sid}/control -d '{"action":"step_over"}' # step_into/over/out/resume
+curl -X DELETE .../api/debug/sessions/{sid}                      # 关会话（detach + 摘 listener + 清断点）
+```
+
+MCP：`debug_manage` + `debug_inspect` 两工具（`tools/list` 可见）。能力开关：`GET /api/version` → `capabilities.debug`。
+
+## 设计要点（全部 A4H/816 实测，契约笔记见 `docs/DEBUGGER-CONTRACT.zh-CN.md`）
+
+- **有状态 ADT 通道**：调试走独立会话（`X-sap-adt-sessiontype: stateful` + `sap-contextid` 保持 + 会话内 CSRF 403 自愈）——RFC 隧道不需要，纯 HTTPS 全链路可用
+- **调试器与 debuggee 分属两会话**：触发走 `/api/abap/run`（每次强制新会话）或 `/api/rfc`
+- **状态轮询纯读内存**：listen→attach→栈由网关后台原子 catch，agent 轮询零 SAP 往返
+- **断点不绑会话**（用户态身份）：先设断点再建会话成立；断点 URI 小写敏感（网关自动小写化）
+- **`DELETE /api/debug/sessions/{sid}` 连带清该用户全部外部断点**（SAP 语义）——也是清场利器
+- **优雅停机善后**：SIGTERM 排空时 ~20s 内 teardown 全部调试会话，无残留 listener
+- **read_only 分级**：观察类放行（只读系统可排障），仅变量写 403
+- 每系统至多 1 会话（调试独占工作进程）；闲置 30min 自动拆除；`system_debug` 旗标开启标准码断点
+
+## 修复
+
+- **DDIC 激活假成功反核**：SAP 激活可返回 200 无消息而对象仍 inactive（append 结构实证）——写后用全量未激活清单交叉校验，假成功改判失败并给问题行
+- **bp_channel 快速路径 tokio Mutex 自死锁**（移交楔死 bug，`docs/DEBUG-WEDGE-REPRO.zh-CN.md` §8）：首个 bp 操作后的所有断点操作永久楔死——单锁设计修复
+- **remove_slot SLOTS 自死锁**：持守卫再刷 gauge → 网关整体假死——先释放再刷
+- **listener 登记竞态**：建会话后 ~1s 内触发，debuggee 撞在登记完成前会被跳过（文档已注明等 1s）
+
+## 验证
+
+单测 273 绿（clippy `-D warnings` 清零）；集成 `debug_session_full_loop` 全闭环 PASS；A4H 端到端实证：断点命中→写 LV_X=99→步过→读回 100→变量写入真实改变程序最终输出。64/64 集成测试今日全绿（分批串行策略）。
+
+## 其他
+
+- `POST /api/abap/run`、aunit 等沿用 v0.21；`docs/DEBUGGER.zh-CN.md`（设计稿）与 `docs/DEBUGGER-CONTRACT.zh-CN.md`（逐条实测契约）随库交付
+- 已知边界：AMDP/HANA 调试、DAP 协议适配器、Web/ICF 请求捕获不在本版（规划 v0.23+）
+
+## [v0.21.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.21.0) — 运行期配置全热化 + abapGit 吸收/ADT 执行编排 + auth 块化（破坏性）（2026-11-18）
+
+两个批次合并发版：**v0.20 运行期配置三期** + **v0.21 abapGit 吸收与 ADT 执行编排**，外加期间的三路审计修复与依赖安全加固。跨度 v0.19.0 → v0.21.0。
+
+## ⚠️ 破坏性变更：auth/adt 配置块化
+
+平铺鉴权字段全部移除，改 per-system 块结构（通道互斥由 TOML 结构性强制，不再靠装载报错）：
+
+- 鉴权进 `[systems.{name}.auth]`：`basic` / `sso2` / `plugin` / `oauth` 主通道**四选一**，可选 `[systems.{name}.auth.snc]` 叠加
+- ADT 通道独立 `[systems.{name}.adt]`：`base_url` / `tls`（mTLS：cert/key/ca）/ `auth` **整体覆盖**（缺省继承系统 auth）；BTP/ABAP Cloud 的 OAuth2 放 `adt.auth.oauth`（系统级 oauth 只服务 `/api/adt/**`）
+- `${VAR}` 环境插值不变；`conn` 透传拒收鉴权键（`USER`/`PASSWD`/`MYSAPSSO2`/`SNC_*` 装载期拒绝）；含明文凭据的非 0600 配置启动时 WARN 提示
+- ⚠️ **TOML 表作用域坑**：系统标量键（`default` / `pool_size` / `read_only`…）必须写在该系统 `auth`/`adt` 子表头**之前**——表头之后的键属于子表，写错位置被 `deny_unknown_fields` 拒收
+
+**升级动作**：`sap_systems.toml` 按 `sap_systems.toml.example` 迁移（`.env` 单系统路径不变，存量零改动）。迁移形态已在 A4H 实机重启验证。
+
+## 🚀 v0.20：运行期配置全热化
+
+- **系统 CRUD**：`POST /api/setup/system`、`GET/PUT/DELETE /api/setup/system/{name}`、`PUT /api/setup/default`——验证→测连→落盘→热替换（旧池排空），全程不重启；改名不支持（URL 段+toml 键+审计三重标识）
+- **网关热设置**：`GET/PUT /api/settings`（超时/限流/只读/API key/排空/更新检查/语言），落盘独立 `sap_gateway.toml`（0600；优先级 文件>env>默认）；API key 热切换下次请求即生效
+- **配置台**：`/setup` 升级为浏览器端完整配置台（系统卡片 CRUD / 测试连接 / 重载 / 设置面板 / 重启按钮），首页加入口
+- **两处行为变更**：① `SETUP_LOCK` 从「配置后一律锁定」改为**按部署形态判定**（无鉴权+非回环 → 403 `SETUP_LOCKED`；`SAP_SETUP=force` 豁免）；② `/api/admin/reload` 与 `/api/admin/restart` 挂上**配置写同款门**（无鉴权部署须回环监听+回环 Host，防 DNS rebinding）——原先无鉴权可远程触发重启
+
+## 📦 v0.21：abapGit 吸收 + agent 运行面
+
+**包导出/导入**：
+
+- `GET /api/export/package/{devclass}` — 包序列化为 abapGit 风格文件树 zip（`.abapgit.xml` + `export_manifest.json` + `src/`），递归子包；读失败不中断（manifest 记录 gap）；`?manifest=true` 零成本预览
+- `POST /api/import/package/{devclass}` — 回灌导出 zip：`?dry_run=true` 零写入预检、缺失包先建、依赖有序创建、**两阶段激活+失败重试**（批内前向引用自愈）、`?overwrite=false` 跳存量、`?activate=false` 留 inactive 人工审
+- `GET /api/objects/{type}/{name}/meta` — 写前一把梭：exists / locked / active / author / changed_by，一次往返
+
+**六个运行面端点**（sapcli 吸收，全走 ADT 通道）：
+
+- `POST /api/abap/run` — 临时 classrun 类跑 ABAP 片段，用完即删（强制新 ADT 会话，绕开 classrun 元数据缓存坑）
+- `POST /api/tests/aunit` — ABAP Unit（json / junit4 / raw），1s 短询不撞客户端超时
+- `POST /api/atc/run` — ATC 检查，findings JSON（质量门禁：写完代码跑一轮）
+- `POST/GET /api/cts/requests…` — CTS 传输请求创建 / 读取 / 释放 / 删除
+- `GET /api/objects/search?q=` — 全对象类型 ADT 快搜（补 `functions/search` 只搜 FM 的短板）
+- `POST /api/table/osql` — OpenSQL SELECT 经 ADT 数据预览（读 ENLFDIR 等 RFC_READ_TABLE 拒读的池表，无 512 字节行帽）
+
+写侧编排（create / replace / syntax / PUT source，func 的 `rfc_enabled` 与 `doc`）不变。`read_only` 部署：导出 / meta / dry_run / osql 放行，写入与执行类照常 403。
+
+## 🔒 安全与依赖加固
+
+- **rustls 栈升级**清 10 条 OSV 命中（含 TLS 会话密钥 Debug 泄露、证书验证缺陷）
+- **RustSec audit 门禁进 CI**：audit-check 按 SHA 固定 + 每周一定时跑（advisory 库在两次 push 之间也会更新）
+- yoke-derive 0.8.3（已被 crates.io yank）→ 0.8.4；toml 家族 → 1.2.1
+
+## 🐛 修复
+
+- **set_chars 按 UTF-16 代码单元计数**——非 BMP 字符（生僻字等）此前按 code point 计数，静默截断一半
+- **池耗尽语义**：acquire 预算跟随请求超时（`min(120s, 超时−1s)`），池耗尽从误报 504 改为 **503 `POOL_EXHAUSTED`**
+- `/api/rfc` 与 `/api/functions/{name}/invoke` 响应回显 `unknown_fields`——契约外顶层键只警告不拒绝，拼写错误不再静默失效
+- MCP `invoke_rfc` schema 补 `retry` 参数（字段本就存在，仅声明遗漏）
+- 集成测试服务器 SIGKILL→SIGTERM 优雅停机——ICM 会话抖动型假失败的根因修复
+- 首页降级横幅色彩语义修复（状态只由 ✓/✗ 承载）+ 英文页探错消息本地化；`/setup` 同步
+- 文档删除不存在的 `SAP_ALLOWED_GROUPS` 一节（未实现的开关不该出现在文档里）
+- `start.sh` 端口检查 macOS 误报修复（`netstat -tln` 是 Linux 语法 → `lsof` 优先）
+
+## 🔧 CI / 构建
+
+- runner 钉 `ubuntu-24.04`（ubuntu-latest 正迁移 Ubuntu 26）；`rust-toolchain.toml` 锁 1.100.0，本地与 CI 同版本
+- 发版链已有三道门：tag↔Cargo.toml 一致性 + stub SDK clippy/单测 + RustSec audit
+- 修 release 交叉构建两连坑：① `rust-toolchain.toml` 锁定后交叉 std 装到 default toolchain（linux-aarch64 / darwin-x86_64 `E0463`）——build job 改为从锁文件解析 channel 显式传入；② 解析步骤在 windows-latest 默认 pwsh 下产出空值——显式 `shell: bash`
+
+## 📦 安装与升级
+
+预编译二进制不包含 SAP NWRFC SDK（版权限制）：解压后把 SDK 库文件放入 `nwrfcsdk/lib/<os>-<arch>/`，或以 `SAP_SDK_DIR` 指向安装路径。
+
+从 v0.19 升级：**唯一必须动作是迁移 `sap_systems.toml` 的 auth 块**（见顶部破坏性变更）；`.env` 部署零改动。其余配置完全兼容，替换二进制后 `POST /api/admin/restart` 一条命令完成（注意 admin 门：无鉴权部署只能从回环调用）。
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.19.0...v0.21.0
+
+## [v0.19.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.19.0)（2026-11-05）
+
+四大主题：**签名即写即调**（SDK 描述符缓存点名移除）、**全惰性启动**（SAP 连不上也照常起）、**三路审计的安全/性能加固**、**注册表登记参数反转修复**。
+
+## 🔄 签名即写即调——SDK 描述符缓存点名移除
+
+实测推翻了 v0.18 的前提「SDK 描述符按连接缓存」：sapnwrfc.h 明言 RFC Runtime 为**每个 SYSID 进程级**维护一份描述符缓存（与连接无关）——删除重建 FM 后即使 `reload` 换掉全部连接，新参数仍报 `RFC_INVALID_PARAMETER`。v0.19 接入四个缓存管理 API（`RfcGetCachedFunctionDesc` / `RfcRemoveFunctionDesc` / `RfcGetCachedTypeDesc` / `RfcRemoveTypeDesc`）：
+
+- func 写入/删除钩子自动点名移除 SDK 缓存条目——**删除重建的新签名立即可调**（A4H 实测：v1 调用定格 → 删重建加 `IV_B` → 不 reload 不重启直接调出 `EV_SUM=42`）
+- `POST /api/admin/reload` 升级为三层同清（连接池换代 + 元数据清空 + SDK 缓存按名移除），响应新增 `sdk_desc_removed` / `sdk_type_removed`
+- 参数错误提示与 `409 SIGNATURE_STALE` 全部改指 reload——**任何签名变更都不再需要重启进程**
+
+## 🚀 全惰性启动——SAP 连不上也照常起
+
+v0.16 的默认系统 fail-fast 在真实部署里得不偿失（VPN 半开/对端维护期间守护循环空转 40+ 次）。v0.19 起所有系统一律惰性池，**网关永远起得来**：
+
+- 建连失败统一 `503 SYSTEM_UNREACHABLE`（附原始 RFC 详情）；60s 周期探测，SAP 恢复后状态自动翻绿
+- `/api/systems` 增 `connected` / `connect_error`；`/ready` 保持严格 503 供 LB 摘流
+- `/api/version` 的 sap 块与全量 systems 块真并行取数（握手挂起型不可达从串行 20s 降到 ≤10s），失败写 60s 负缓存（二次调用 0.4ms）
+- 首页状态区三态渲染：绿就绪 / 琥珀「网关已启动 · SAP 连接异常」**逐系统列出** ✓ Sysid 与 ✗ 原因（成功连接的系统也可见），30s 轮询
+- 配置形状错误（toml 语法/缺 default）仍启动即退——那是真 bug，不属于连接问题
+
+## 🔒 安全与性能加固（2026-11-05 三路审计）
+
+P0：
+
+- **setup 锁定**：已配置部署默认拒绝 `POST /api/setup/system`（403 `SETUP_LOCKED`）——无鉴权部署上开放的引导写入 = 凭据中继 + 内网探测面。`SAP_SETUP=force` 豁免；`capabilities.setup` 如实反映
+- **重试双执行**：响应丢失场景的自动重试可能双执行非幂等 BAPI → `/api/rfc` 请求体与平坦端口增 `retry`（默认 `true` 保持兼容；**写操作传 `false`**），重试计入 `rfc_call_retries_total` 指标
+- version 取数真并行（原 `futures_join_all` 实为顺序轮询）；Dockerfile 运行镜像补 curl（compose 健康检查此前必挂）
+
+P1：敏感文件 0600（toml/registry.json）；env 合成系统落盘保留 `${SAP_PASSWD}` 引用而非明文；reload/drain 的 CPIC 关闭挪阻塞线程池；在途阻塞任务 gauge（`sap_blocking_tasks_current`）；MCP invoke 与 `/api/rfc` 共用审计/指标/漂移提示链路；openapi 基础规范外置 `openapi-base.json`；CI actions SHA 固化 + release 增测试门；`start.sh` 守护循环直接 exec 预编译二进制
+
+## 🐛 注册表登记参数反转修复（v0.15 起受影响）
+
+`auto_register_func` 两个实参自 v0.15（4a140ab）起传反——通过网关写入自动登记的条目 alias 变成了系统名（如 `a4h-2`）、`func_name` 变成 SYSID，**这批条目的交付端口 `POST /api/invokes/{alias}` 全部失效**。已修复并 A4H 端到端验证。
+
+⚠️ **升级动作**：v0.15–v0.18 期间经网关写入（自动登记）的函数，请重新 `PUT /api/registry/{alias}` 登记一次（或重写一次 FM 触发自动登记）以修正字段。
+
+## 🔧 其他
+
+- CI stub SDK 修复：void 桩对指针返回函数吐垃圾值导致假失败；`sapnwrfc.def` 补 4 个缓存管理符号（Windows stub 链接 LNK2019）并改 ASCII 注释（lib.exe 按 ANSI 代码页解析，UTF-8 中文注释在中文 Windows 上会吞行）
+- clippy 三处；测试的 systems_file 指向临时目录（不再污染工作区）
+- `.env.example` 补 `SAP_MODE` / `SAP_SETUP` / `SAP_OPEN_BROWSER` / `SAP_REGISTRY_FILE`
+
+## 📦 安装与升级
+
+预编译二进制不包含 SAP NWRFC SDK（版权限制）：下载解压后需将 SDK 库文件放入 `nwrfcsdk/lib/<os>-<arch>/`，或以 `SAP_SDK_DIR` 指向已安装路径。
+
+从 v0.18 升级：配置（`sap_systems.toml` / `SAP_*` 环境变量）完全兼容，替换二进制后用 `POST /api/admin/restart` 一条命令完成。别忘了上面注册表条目的重新登记。
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.18.0...v0.19.0
+
+## [v0.18.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.18.0)（2026-11-01）
+
+两大主题：**运维免重启**（v0.18 主体）与 **ADT 写入在旧补丁级系统上的兼容加固**。
+
+## 🔄 运行期重载——改签名不再需要重启进程
+
+改了 SAP 端 RFC 参数后，原先是"必须重启网关进程"：SDK 按连接缓存函数描述符、网关按函数名缓存元数据，两层缓存只有进程重启才能刷新；而裸停机对调用方又表现为连接被拒。v0.18 一次解决：
+
+- `POST /api/admin/reload`：连接池引入代次（epoch）——acquire 丢弃落后代次的连接、release 在换代后直接关闭旧连接，同时清空函数/DDIC 元数据缓存。监听不断、在途请求不受影响，**效果等同重启但不中断服务**
+- `POST /api/admin/restart`：`202` 后异步排空并 `exit(0)`，用于 `.env` 或二进制变更——须由 supervisor 拉起（`start.sh` 守护循环 / launchd / systemd）
+- 排空停机：SIGTERM/SIGINT 后 `/ready` 立即返回 `503 + Retry-After`，监听继续服务在途请求，窗口结束（`SAP_DRAIN_SECS`，默认 5s，`0` 关闭）才优雅停机——调用方拿到的是可重试信号而非 ECONNREFUSED
+- `start.sh` 默认守护循环：进程退出后 1s 自动拉起；`SAP_GUARD=off` 退回单次 exec
+- 两个新端点已入 openapi 文档
+
+实证：改签名后 `reload` 即刻生效；升级到 v0.18.0 本身就是用 `restart` 端点完成的（排空 → 退出 → 守护循环拉起新二进制）。
+
+## 🧪 类本地测试类（CCAU）写入通道（实验）
+
+- `PUT /api/objects/class/{name}/source` 新增 `include: "testclasses"`：可远程写 ABAP 类的本地测试类（ABAP Unit）
+- 防呆：非 `testclasses` 或非 class 类型一律 `400 INCLUDE_UNSUPPORTED`，防拼写错误静默覆盖主源码
+- ⚠️ **实验状态**：旧系统（752）上测试类的**首次创建**仍被服务端拦截，首建需 SE24/Eclipse 手动完成；include 已存在时的更新流程待建成后验证。常规类型路径行为不变
+
+## 🛠 旧补丁级系统（7.52）ADT 写入兼容
+
+针对 ED1/752 这类旧补丁级系统实测出的修复：
+
+- 负载均衡坏节点容错：传输层断连与 Web Dispatcher `uriMappingError`（500，实测 200/500 交替）自动原样重发一次，会话 cookie / CSRF 状态保留
+- URI mapper 只认小写：锁定报 `uriMappingError` 时自动降级小写 base 重试，后续 PUT/元数据/解锁/激活沿用降级后的 base
+- 锁定参数降级链：MODIFY+stateful → EXCLUSIVE → 无 accessMode → 无 stateful（752 实证 include 锁带 stateful 头报 400 accessMode 转换失败）
+- `fm_set_rfc_enabled` 元数据协商按 406 逐级降级（Accept v3→v2→默认 xml）
+- CSRF token 签不出时回落 discovery 端点，不再硬失败
+
+## 🔧 其他
+
+- 依赖升级：tokio 1.53.3 → 1.54.1（#15）
+- 敏感字段脱敏规则覆盖 SAP 相关命名
+- 文档：AGENTS 补 7.52 函数组/函数模块实测要点，修正 `create:true` 适用范围
+
+## 📦 安装与升级
+
+预编译二进制不包含 SAP NWRFC SDK（版权限制）：下载解压后需将 SDK 库文件放入 `nwrfcsdk/lib/<os>-<arch>/`，或以 `SAP_SDK_DIR` 指向已安装路径。
+
+⚠️ **源码构建从本版起需要 Rust ≥ 1.85**（依赖 tokio 1.54 的 MSRV；预编译二进制不受影响）。
+
+从 v0.17 升级：配置（`sap_systems.toml` / `SAP_*` 环境变量）完全兼容，替换二进制重启即可；之后的版本升级可用 `POST /api/admin/restart` 一条命令完成。
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.17.0...v0.18.0
+
+## [v0.17.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.17.0) — 多系统连接 + 首次启动引导（2026-10-22）
+
+两大主题：**多系统连接**（v0.16）与**首次启动引导**（v0.17）。
+
+## 🖥️ 多系统连接——一个网关同时连 N 个 SAP 系统
+
+- 新增 `sap_systems.toml` 多系统配置（模板见 `sap_systems.toml.example`），每个系统拥有独立的连接池 / ADT / registry 命名空间
+- 所有 `/api/*` 业务端点行为不变（打到默认系统）；每个端点都有 scoped 形式——把 `/api` 换成 `/api/s/{system}` 即可指定系统，如 `POST /api/s/prd/rfc`
+- `GET /api/systems` 列出已连接系统（name / default / read_only / adt / sysid / quarantined）
+- 投递端口 `POST /api/invokes/{alias}` 按条目记录的 system 路由，显式 scope 与条目不符返回 `409 SYSTEM_MISMATCH`；`GET /api/registry?system=prd` 可按系统过滤
+- MCP 工具接受可选 `system` 参数（默认 = 默认系统）
+- 同一后端多 client（同 ashost/sysnr、不同 client）完全支持：仓库对象跨 client 共享，各条目连接池独立
+- 不同后端共享同一 SYSID（如克隆的开发容器）会被隔离并返回 `503 SYSTEM_SYSID_CONFLICT`——SDK 描述符缓存按 SYSID 分区，此举避免跨后端静默串用错误签名
+
+## 🧭 首次启动引导——零配置可启动
+
+- 全新部署（无 `sap_systems.toml`、无 `SAP_*` 连接环境变量）也能启动并监听；未配置时所有触达 SAP 的端点返回 `503 SYSTEM_NOT_CONFIGURED`
+- `GET /api/setup`（公开）：还缺什么、该向用户询问哪些字段、部署是否允许写入
+- `POST /api/setup/system`：校验 → 真实测试连接 → 持久化 → 热加载，全程无需重启
+  - 连接先测后存：主机/凭据错误返回 `502 SETUP_CONNECT_FAILED`，不落盘
+  - 密码支持 `${VAR}` 环境变量插值，明文不进配置文件
+  - 首个系统自动成为默认；以 `SAP_*` 环境变量方式运行的存量部署，配置会在首次写入时一并落盘，重启无差异
+- 桌面双击运行且未配置时自动打开 `/setup` 引导页（中英双语），页面提供可直接粘贴给 AI 助手的引导消息
+
+## 🔧 其他
+
+- 依赖小版本升级：tokio 1.53.3 / serde_json 1.0.154 / toml 1.1.8（#14）
+- clippy 1.99 适配：CI 的 stable 工具链升级后 `needless_borrows_for_generic_args` 成为默认 lint，配合 `-D warnings` 修复
+
+## 📦 安装与升级
+
+预编译二进制不包含 SAP NWRFC SDK（版权限制）：下载解压后需将 SDK 库文件放入 `nwrfcsdk/lib/<os>-<arch>/`，或以 `SAP_SDK_DIR` 指向已安装路径。从旧版本升级：原有 `SAP_*` 环境变量配置仍然有效，无需先手工迁移。
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.15.0...v0.17.0
+
+## [v0.15.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.15.0)（2026-09-25）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.14.0...v0.15.0
+
+## [v0.14.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.14.0)（2026-09-25）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.1...v0.14.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.1...v0.14.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.1...v0.14.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.1...v0.14.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.1...v0.14.0
+
+## [v0.13.1](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.13.1)（2026-09-25）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.0...v0.13.1
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.0...v0.13.1
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.0...v0.13.1
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.13.0...v0.13.1
+
+## [v0.13.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.13.0)（2026-09-25）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.12.0...v0.13.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.12.0...v0.13.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.12.0...v0.13.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.12.0...v0.13.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.12.0...v0.13.0
+
+## [v0.12.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.12.0)（2026-09-25）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.11.0...v0.12.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.11.0...v0.12.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.11.0...v0.12.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.11.0...v0.12.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.11.0...v0.12.0
+
+## [v0.11.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.11.0)（2026-09-19）
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.10.0...v0.11.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.10.0...v0.11.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.10.0...v0.11.0
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.10.0...v0.11.0
+
+## [v0.10.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.10.0)（2026-09-19）
+
+## What's Changed
+* chore(deps): bump governor from 0.7.0 to 0.10.4 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/10
+* chore(deps): bump metrics from 0.23.1 to 0.24.6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/9
+* chore(deps): bump base64 from 0.22.1 to 0.23.1 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/6
+* chore(deps): bump metrics-exporter-prometheus from 0.15.3 to 0.18.3 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/7
+* chore(deps): bump actions/cache from 5 to 6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/5
+* chore(deps): bump actions/checkout from 5 to 7 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/4
+* chore(deps): bump quick-xml from 0.36.2 to 0.42.0 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/8
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/Jack-Liang/sap-for-agents/pull/10
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.9.0...v0.10.0
+
+## What's Changed
+* chore(deps): bump governor from 0.7.0 to 0.10.4 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/10
+* chore(deps): bump metrics from 0.23.1 to 0.24.6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/9
+* chore(deps): bump base64 from 0.22.1 to 0.23.1 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/6
+* chore(deps): bump metrics-exporter-prometheus from 0.15.3 to 0.18.3 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/7
+* chore(deps): bump actions/cache from 5 to 6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/5
+* chore(deps): bump actions/checkout from 5 to 7 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/4
+* chore(deps): bump quick-xml from 0.36.2 to 0.42.0 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/8
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/Jack-Liang/sap-for-agents/pull/10
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.9.0...v0.10.0
+
+## What's Changed
+* chore(deps): bump governor from 0.7.0 to 0.10.4 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/10
+* chore(deps): bump metrics from 0.23.1 to 0.24.6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/9
+* chore(deps): bump base64 from 0.22.1 to 0.23.1 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/6
+* chore(deps): bump metrics-exporter-prometheus from 0.15.3 to 0.18.3 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/7
+* chore(deps): bump actions/cache from 5 to 6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/5
+* chore(deps): bump actions/checkout from 5 to 7 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/4
+* chore(deps): bump quick-xml from 0.36.2 to 0.42.0 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/8
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/Jack-Liang/sap-for-agents/pull/10
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.9.0...v0.10.0
+
+## What's Changed
+* chore(deps): bump governor from 0.7.0 to 0.10.4 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/10
+* chore(deps): bump metrics from 0.23.1 to 0.24.6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/9
+* chore(deps): bump base64 from 0.22.1 to 0.23.1 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/6
+* chore(deps): bump metrics-exporter-prometheus from 0.15.3 to 0.18.3 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/7
+* chore(deps): bump actions/cache from 5 to 6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/5
+* chore(deps): bump actions/checkout from 5 to 7 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/4
+* chore(deps): bump quick-xml from 0.36.2 to 0.42.0 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/8
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/Jack-Liang/sap-for-agents/pull/10
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.9.0...v0.10.0
+
+## What's Changed
+* chore(deps): bump governor from 0.7.0 to 0.10.4 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/10
+* chore(deps): bump metrics from 0.23.1 to 0.24.6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/9
+* chore(deps): bump base64 from 0.22.1 to 0.23.1 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/6
+* chore(deps): bump metrics-exporter-prometheus from 0.15.3 to 0.18.3 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/7
+* chore(deps): bump actions/cache from 5 to 6 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/5
+* chore(deps): bump actions/checkout from 5 to 7 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/4
+* chore(deps): bump quick-xml from 0.36.2 to 0.42.0 by @dependabot[bot] in https://github.com/Jack-Liang/sap-for-agents/pull/8
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/Jack-Liang/sap-for-agents/pull/10
+
+**Full Changelog**: https://github.com/Jack-Liang/sap-for-agents/compare/v0.9.0...v0.10.0
+
+## [v0.9.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.9.0)（2026-09-19）
+
+## v0.9.0 — MCP server, where-used, and **silky-smooth ABAP writing**
+
+This release spans two feature batches (MCP/metadata + write capability). The headline is the write experience: agents can now **create, append, modify and delete code in existing objects seamlessly** — the three root causes of the old "can't write, have to create a new program first" behavior are each fixed.
+
+### Writing, fixed at the root (user-reported pain)
+
+1. **Object creation** — `POST /api/objects/{type}/{name}/create` (programs via `RPY_PROGRAM_INSERT`, functions via `RPY_FUNCTIONMODULE_INSERT` with auto group creation, classes via ADT). Even smoother: `PUT .../source` and `POST .../replace` accept `"create": true` + `"description"` — when the object is missing, the gateway creates the shell and retries, so **create + first source + activate happens in one request**.
+2. **Case-drift trap eliminated** — SAP stores source in its original case while the RPY read path used to return an *uppercased* view; anchors taken from a read could never match the write path's view of the same code. Reads now request `WITH_LOWERCASE` (what you read is what is stored), and `replace` matching gained a tolerance ladder: exact → CRLF normalization → trailing-`\n` trim (last-line anchors) → **case-insensitive unique match** (multiple hits still fail with a count).
+3. **MCP write tools** — `write_source` / `edit_code` bring the same semantics to Claude & friends over `POST /mcp`.
+
+> Environment boundary, verified honestly: on **ABAP Cloud trials**, automated function-*group* creation from RFC/background sessions is silently swallowed by SAP (`RS_FUNCTION_POOL_INSERT` returns OK without registering TADIR — proven via abapGit, whose groups were created from a dialog session; 12+ parameter combinations tested). The gateway detects the non-registered group and instructs to create it once in SE80/ADT. On-prem is unaffected. Class creation via ADT is implemented per the reverse-engineered schema; trial-side acceptance still fails at one validation layer (SAP's own message is passed through verbatim).
+
+### MCP server — the "for agents" positioning delivered
+
+`POST /mcp` — a hand-written JSON-RPC subset over stateless Streamable HTTP (zero new dependencies), 15 tools: search/inspect/docs/**invoke** (typed timeouts)/source readers (with dependency prologue)/DDIC/table reads/ST22 dumps/syntax check/where-used/**write_source**/**edit_code**. Tool-level failures use `isError` semantics; unknown methods return `-32601`. Claude Desktop / Cursor / any MCP client can mount the gateway directly.
+
+### Where-used + OpenAPI convenience
+
+- `GET /api/functions/{name}/where-used` — callers of a function module via `REPOSITORY_ENVIRONMENT_SET_RFC` (dual `FUNC`/`FF` type probing; systems without the usage index return an honest empty list + note).
+- `GET /docs` — Redoc interactive API docs rendering `/openapi.json`, with an offline fallback page.
+
+### Engineering
+
+macOS ICU startup probe (friendly guidance instead of cryptic exit 255), bilingual CONTRIBUTING guides, dependabot (cargo weekly / actions monthly), MSRV 1.75 declared, dependency refresh. Tests: unit 127 → **136**, integration 36 → **44** (incl. a full program write-lifecycle matrix and MCP write-tool roundtrips). Docs (README/AGENTS/homepage, EN/中文) fully synced.
+
+**Full changelog**: compare [v0.8.0...v0.9.0](https://github.com/Jack-Liang/sap-for-agents/compare/v0.8.0...v0.9.0)
+
+## [v0.8.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.8.0)（2026-09-19）
+
+## OpenAPI, three layers (v0.8.0) — the headline
+
+The gateway now speaks the lingua franca of API tooling, and turns its own DDIC metadata superpower into specs:
+
+1. **`GET /openapi.json`** (public, unauthenticated) — the full OpenAPI 3.0.3 contract of all 20 endpoints (33 schemas, unified error contract, Host-derived servers URL, a Bearer security scheme that appears only when `SAP_API_KEY` is set). Feed it to code generators, Postman/Insomnia, Swagger UI, or an AI agent's tool registry.
+2. **`POST /api/functions/{name}/invoke`** — typed invocation: the function name comes from the path, the body is structurally identical to `/api/rfc` (a `func_name` key in the body is overridden by the path). This is the target the dynamic spec generates operations for.
+3. **`GET /api/openapi?functions=A,B`** (≤50 per call) — the differentiator: generates a **typed operation per BAPI** from live DDIC metadata — IMPORT params grouped into `inputs`/`struct_inputs`/`table_inputs` with types/maxLength/nested fields expanded, EXPORT scalars as an `auto_outputs` enum, output tables with `table_outputs` examples, automatic `read_return` when a RETURN table exists. Any BAPI becomes a first-class REST resource in the spec. Functions whose metadata can't be read get a visible placeholder operation with the error (gaps stay visible).
+
+> Credit: the static spec endpoint and docs originally came from PR #3 by @cnxiehu (CI had failed on an untraceable `json!` macro delimiter issue; this release rebuilds it on a data-driven architecture — the spec body is a plain JSON literal parsed at runtime, immune to macro nesting traps).
+
+## Consumers this unlocks
+
+- **AI agents**: paste the spec URL into any OpenAPI-consuming framework (OpenAI custom actions, LangChain `OpenAPIToolkit`, Dify, n8n) — endpoints become typed tools with parameter schemas, no prose-doc parsing
+- **Client SDKs**: `openapi-generator` produces TypeScript/Python/Go/Java clients in one command
+- **Interactive docs**: Redoc/Swagger UI render the spec directly
+- **Contract testing**: Schemathesis-style fuzzing and version-diff (breaking-change detection) become possible
+
+Tests: unit 122 → 131, integration 31 → 36 (spec validity, dynamic generation, parameter validation, typed-invoke roundtrip, path-overrides-body). Docs (README/AGENTS/homepage, EN/中文) and the startup banner updated.
+
+**Full changelog**: compare [v0.7.0...v0.8.0](https://github.com/Jack-Liang/sap-for-agents/compare/v0.7.0...v0.8.0)
+
+## [v0.7.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.7.0)（2026-09-19）
+
+## Connection-pool stability (v0.7.0) — the headline
+
+Fixes user-reported **"occasional `RFC_INVALID_HANDLE` / handle-invalid errors on curl"**. The pool used to hold connections that SAP or the network path had silently dropped (laptop sleep/wake, VPN reconnects, firewall/NAT idle timeouts, gateway idle policies) — nothing notifies the client, so the first requests after such a gap ran into dead handles. Three layers now absorb this:
+
+1. **Idle validation at checkout** — connections idle longer than `SAP_POOL_IDLE_VALIDATE_SECS` (default 30s, `0` disables) are `RFC_PING`-validated before being handed out; zombie connections are discarded and rebuilt at checkout instead of poisoning the first requests.
+2. **Guaranteed-fresh retries** — on a communication-class failure the retry now uses a **newly created** connection instead of popping the idle stack (after SAP-side mass disconnects the stack is all dead connections; v0.6.0's retry could grab a second dead one and leak the error to the caller).
+3. **Retryable connection setup** — bounded retry (up to 3 rounds, 300ms backoff) now also covers connection *creation* failures of a retryable class, e.g. the `RFC_LOGON_FAILURE` "error in license check" window while SAP is still warming up after a restart.
+
+Verified with controlled failure injection (container restart + dead pooled connections + 16 concurrent calls): v0.6.0 leaked errors intermittently; each layer removed one leak class; final round **16/16 requests succeeded with zero failures** (8 dead connections + 3 warm-up-window create failures all recovered transparently).
+
+> Diagnosing your own environment: when a dead connection is detected the gateway now logs a `WARN` with the SAP error code — `6 RFC_CLOSED` (peer closed), `1 RFC_COMMUNICATION_FAILURE` (network path), `13 RFC_INVALID_HANDLE` (SAP-side session gone). A few samples of that line will tell you what's killing connections in your setup.
+
+## Read-only mode
+
+New `SAP_READ_ONLY=1` (also `true`/`yes`/`on`) turns the gateway's own write endpoints off — `PUT /api/objects/*/source`, `POST /api/objects/*/replace` and non-read `/api/adt/*` methods return `403 READ_ONLY`. A one-switch risk reduction for cautious deployments. Deliberate semantics (documented in AGENTS.md too):
+
+- `POST .../syntax` stays available — nothing is stored.
+- `POST /api/rfc` is **not** blocked: RFC calls cannot be reliably classified read/write by name; SAP-side authorizations remain the real boundary.
+
+## Test coverage
+
+Integration tests grew from **17 → 31** (against a real SAP): the structured dump endpoints (`/api/dumps` list/grouped/detail), source reading incl. `?prologue=true` dependency inlining, `/api/table/read`, syntax check (error detection + clean pass), read-only mode (3 tests) and idle validation end-to-end. Unit tests 118 → 122. Docs (README/AGENTS, EN/中文) and `.env.example` updated for both new knobs.
+
+**Full changelog**: compare [v0.6.0...v0.7.0](https://github.com/Jack-Liang/sap-for-agents/compare/v0.6.0...v0.7.0)
+
+## [v0.6.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.6.0) — 代码修改 / Code modification, ST22 dumps, universal source reading（2026-09-05）
+
+## Code modification (v0.6.0) — the headline
+
+The gateway can now **edit ABAP code**, not just read it. Three endpoints for programs, classes and function modules (`{type}` = `prog` / `class` / `func`):
+
+```bash
+# AI-style editing: unique find-and-replace + activate
+curl -X POST http://127.0.0.1:3000/api/objects/prog/ZMY_REPORT/replace \
+  -H "Content-Type: application/json" \
+  -d '{"old_string":"WRITE '\''old'\''.","new_string":"WRITE '\''new'\''."}'
+
+# Full-source write
+curl -X PUT http://127.0.0.1:3000/api/objects/class/ZCL_FOO/source \
+  -H "Content-Type: application/json" -d '{"source":"CLASS zcl_foo ..."}'
+
+# Syntax check WITHOUT writing (source sent inline, nothing stored)
+curl -X POST http://127.0.0.1:3000/api/objects/prog/ZMY_REPORT/syntax \
+  -H "Content-Type: application/json" -d '{"source":"REPORT z.\nWRITE 1."}'
+```
+
+- The full ADT write sequence — **stateful session → LOCK → PUT → UNLOCK → activate** — runs inside one gateway request; the lock handle never crosses requests (ADT locks are bound to the ABAP session).
+- Activation failure is a **logical** result: HTTP 200 with `activated.problems[]` (`"Line N: text"`), not a transport error.
+- `replace` enforces a unique match (0 or >1 hits → 400 with guidance); `\r\n`/`\n` differences are normalized. Function-module groups are resolved automatically.
+- Known ADT semantics documented: FM parameter blocks are metadata-owned (anchor edits in the function body); lock conflicts return 409 with SAP's own message.
+- Robustness: `panic=abort` removed from the release profile — a panicking handler now only drops that connection instead of killing the process.
+
+## Structured ST22 dump analysis (v0.5.0)
+
+- `GET /api/dumps` — structured short-dump list (error type, terminated program, user, time, message, key) parsed from the ADT Atom feed.
+- `GET /api/dumps/grouped` — dumps collapsed by (error type, program): **what keeps failing**, with `latest_key` plugging straight into the detail endpoint.
+- `GET /api/dumps/{key}/detail` — one dump's header, termination point (include/line/procedure) and full call stack — a few KB of JSON instead of the 45KB–1MB raw ST22 text.
+- `GET /api/functions/{name}/source?prologue=true` — source plus a dependency prologue: every `CALL FUNCTION 'X'` target inlined as a compact signature block. One round trip = code + the contracts of what it calls.
+
+## Universal source reading (v0.5.1)
+
+- `/api/functions/{name}/source` and `/api/programs/{name}/source` now fall back to ADT automatically when the RPY RFCs fail (e.g. FL 180 `Source wider than 72 char`, common in modern ABAP). The response's `source_via` field says which channel served it.
+
+## Also in this release
+
+- Connection-pool fix: `RFC_INVALID_HANDLE(13)` added to the discard list — a dead SAP-side session no longer poisons the pool (#d619a25).
+- Homepage (EN/中文) and AI docs (`/agents.md`) updated with all new endpoints; AGENTS.md gained a "Code modification" chapter and new pitfalls (activation semantics, FM parameter block).
+
+**Full changelog**: compare [v0.4.11...v0.6.0](https://github.com/Jack-Liang/sap-for-agents/compare/v0.4.11...v0.6.0)
+
+## [v0.4.11](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.11)（2026-08-14）
+
+## Feature / 新功能
+
+- **新增 ADT REST 通用代理 `ANY /api/adt/{path}`**：把 SAP ICF 上的 ADT REST API（`/sap/bc/adt/**`，Eclipse ADT 用的同一套）1:1 透传到网关，用于 dump 正文、ABAP 类源码读写等开发对象操作。
+  **New generic ADT REST proxy `ANY /api/adt/{path}`**: transparently forwards to the SAP ADT REST API (`/sap/bc/adt/**` — the same API Eclipse ADT uses), for short-dump inspection, ABAP class source read/write and other development-object operations.
+
+  - 读操作（GET）直接透传；典型用法：`/api/adt/runtime/dumps`（ST22 dump 列表）、`/api/adt/runtime/dump/<key>/formatted`（dump 全文）、`/api/adt/oo/classes/<name>/source/main`（类源码）。
+    GETs are forwarded as-is; e.g. `/api/adt/runtime/dumps` (dump list), `/api/adt/runtime/dump/<key>/formatted` (full ST22 text), `/api/adt/oo/classes/<name>/source/main` (class source).
+  - 写方法（POST/PUT/DELETE/PATCH）自动获取并携带 `X-CSRF-Token` + 会话 Cookie，遇 403 自动刷新重试一次；凭据由网关统一持有。
+    Write methods automatically fetch and attach the `X-CSRF-Token` + session cookie (one automatic retry on 403); credentials are held by the gateway.
+  - `ETag` / `Last-Modified` / `If-Match` / `If-None-Match` 双向透传，支持乐观锁写流程（如类源码更新）。
+    `ETag` / `Last-Modified` / `If-Match` / `If-None-Match` are passed through both ways, enabling optimistic-locking write flows (e.g. class source updates).
+  - 路径按原始 percent-encoded 形式转发（保留 `%2F`/`%20` 等编码意图），解码仅用于安全校验（拒绝 `..` 段与控制字符）。
+    Paths are forwarded with their original percent-encoding; decoding is only used for safety checks (rejecting `..` segments and control characters).
+  - ADT 自身的 HTTP 状态码与响应体原样透传；网关侧故障才走 JSON 错误契约：`400 ADT_PATH_INVALID` / `502 ADT_UNREACHABLE` / `503 ADT_DISABLED` / `504 ADT_TIMEOUT`。
+    ADT's own status codes and bodies pass through verbatim; only gateway-side failures use the JSON error contract: `400 ADT_PATH_INVALID` / `502 ADT_UNREACHABLE` / `503 ADT_DISABLED` / `504 ADT_TIMEOUT`.
+
+## Configuration / 配置
+
+- `SAP_ADT_BASE_URL`：ADT 基地址，默认 `http://<SAP_ASHOST>:50000`；显式设为空串可禁用代理（`503 ADT_DISABLED`）。
+  `SAP_ADT_BASE_URL`: ADT base URL, defaults to `http://<SAP_ASHOST>:50000`; set to an empty string to disable the proxy (`503 ADT_DISABLED`).
+- `SAP_ADT_USER` / `SAP_ADT_PASSWD`：代理认证，默认沿用 `SAP_USER` / `SAP_PASSWD`。
+  `SAP_ADT_USER` / `SAP_ADT_PASSWD`: proxy credentials, default to `SAP_USER` / `SAP_PASSWD`.
+- 需要目标系统启用 ADT ICF 服务（SICF）。
+  Requires the ADT ICF service to be active in the target system (SICF).
+
+## Docs / 文档
+
+- AGENTS.md / AGENTS.zh-CN.md、`.env.example` 同步新增端点与配置说明。
+  AGENTS.md / AGENTS.zh-CN.md and `.env.example` document the new endpoint and configuration.
+
+---
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.10...v0.4.11
+
+## [v0.4.10](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.10)（2026-08-14）
+
+## Fix / 修复
+
+- **支持 SAP 命名空间函数 `/NS/NAME`**（如 `/SDF/EWA_GET_ABAP_DUMPS`、`/BOBF/R_FRUIT`）：
+  - `func_name` 校验放行命名空间前缀形态——斜杠只允许成对出现在 `/NS/` 前缀处，两段均须为合法标识符；畸形形态（`FOO/BAR`、`/SDF`、`//X`、多余/尾斜杠等）仍被拒绝。
+  - `/api/functions/{name}`、`/doc`、`/source` 路由改为通配捕获 + 尾部分发，路径自带斜杠的命名空间函数名现在可以正常访问（原始斜杠与 `%2F` 编码两种 URL 形式均支持）。
+
+  **Namespaced function modules `/NS/NAME`** (e.g. `/SDF/EWA_GET_ABAP_DUMPS`, `/BOBF/R_FRUIT`) are now accepted: validation allows an optional `/NS/` prefix (slashes only there, both segments valid identifiers; malformed forms still rejected), and the `/api/functions/{name}[/doc|/source]` routes use wildcard capture + suffix dispatch so names containing slashes resolve correctly (both raw-slash and `%2F`-encoded URLs work).
+
+## Docs / 文档
+
+- AGENTS.md / AGENTS.zh-CN.md 同步上述行为。
+  AGENTS.md / AGENTS.zh-CN.md updated accordingly.
+
+---
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.9...v0.4.10
+
+## [v0.4.9](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.9)（2026-08-14）
+
+## Fixes / 修复
+
+- **RFC_RC 常量值与 NWRFC SDK 头文件对齐**（`RFC_NOT_FOUND` 18→17）：此前部分错误码会被误判。
+  RFC_RC constant values aligned with the NWRFC SDK headers (`RFC_NOT_FOUND` 18→17); some return codes were previously misclassified.
+- **`table_outputs` / `struct_outputs` 小写字段名静默返回空值**：字段名现在统一按大写匹配（实测修复 `BAPI_USER_GETLIST` 小写 `username` 读不到值的问题）。
+  Lowercase field names in table/struct outputs silently returned empty values; field names are now normalized to uppercase.
+- **非 BMP 字符截断**：写入字符串参数的长度改用 UTF-16 码元计数，emoji 等 4 字节 UTF-8 字符不再被截断。
+  String input length is now measured in UTF-16 code units, so non-BMP characters (emoji, rare CJK) are no longer truncated.
+- `function_doc` 的 `short_text` 不再用首个参数的描述冒充函数说明。
+  `short_text` no longer falls back to the first parameter's description.
+
+## Hardening / 加固
+
+- `table_outputs` / `read_return` 增加输出行数上限（`MAX_OUTPUT_ROWS = 10000`），防止大结果集 OOM/DoS。
+  Output rows from `table_outputs` / `read_return` are capped at 10,000 rows to prevent OOM/DoS from huge result sets.
+- `timeout_secs` 钳制到 `[1, 1800]` 秒，防止恶意长超时长期占用连接池。
+  Per-request `timeout_secs` is clamped to [1, 1800] seconds to prevent connections being held by abusive timeouts.
+- 超时与限流 fallback 路径补充告警日志，提升可观测性。
+  Warning logs added on timeout / rate-limit fallback paths for better observability.
+
+## Improvements / 改进
+
+- `write_outputs` 按 DDIC 真实类型分派 setter（INT / INT8 / FLOAT / XSTRING）。
+  `write_outputs` now dispatches typed setters by DDIC type (INT / INT8 / FLOAT / XSTRING).
+- `auto` 标量读取使用 metadata 中的真实长度，替代硬编码 255。
+  `auto` scalar reads use the metadata length instead of a hardcoded 255.
+- `.gitignore` 忽略 `servers.toml`，防止 server 凭据误提交。
+  `servers.toml` is now git-ignored to avoid committing credentials.
+
+## Docs / 文档
+
+- 文档与欢迎页中英双语化。
+  Docs and the welcome page are now bilingual (EN / 简体中文).
+- 欢迎页补充 `/api/table/read` 端点说明（补 v0.4.8 遗漏）。
+  Welcome page now documents the `/api/table/read` endpoint.
+
+---
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.8...v0.4.9
+
+## [v0.4.8](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.8)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.7...v0.4.8
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.7...v0.4.8
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.7...v0.4.8
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.7...v0.4.8
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.7...v0.4.8
+
+## [v0.4.7](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.7)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.6...v0.4.7
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.6...v0.4.7
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.6...v0.4.7
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.6...v0.4.7
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.6...v0.4.7
+
+## [v0.4.6](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.6)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.5...v0.4.6
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.5...v0.4.6
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.5...v0.4.6
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.5...v0.4.6
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.5...v0.4.6
+
+## [v0.4.5](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.5)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.4...v0.4.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.4...v0.4.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.4...v0.4.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.4...v0.4.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.4...v0.4.5
+
+## [v0.4.4](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.4)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.3...v0.4.4
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.3...v0.4.4
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.3...v0.4.4
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.3...v0.4.4
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.3...v0.4.4
+
+## [v0.4.3](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.3)（2026-08-13）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.2...v0.4.3
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.2...v0.4.3
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.2...v0.4.3
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.2...v0.4.3
+
+## [v0.4.2](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.2)（2026-08-11）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.1...v0.4.2
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.1...v0.4.2
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.1...v0.4.2
+
+## [v0.4.1](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.1)（2026-08-11）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.0...v0.4.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.0...v0.4.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.0...v0.4.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.4.0...v0.4.1
+
+## [v0.4.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.4.0)（2026-08-11）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.1...v0.4.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.1...v0.4.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.1...v0.4.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.1...v0.4.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.1...v0.4.0
+
+## [v0.3.1](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.3.1)（2026-08-08）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.0...v0.3.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.0...v0.3.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.0...v0.3.1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.3.0...v0.3.1
+
+## [v0.3.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.3.0)（2026-08-08）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.2.0...v0.3.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.2.0...v0.3.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.2.0...v0.3.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.2.0...v0.3.0
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.2.0...v0.3.0
+
+## [v0.2.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.2.0)（2026-08-07）
+
+## What's Changed
+* feat: 面向 AI 的 SAP 元数据查询 API + 零配置启动 by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/2
+
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.6...v0.2.0
+
+## What's Changed
+* feat: 面向 AI 的 SAP 元数据查询 API + 零配置启动 by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/2
+
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.6...v0.2.0
+
+## What's Changed
+* feat: 面向 AI 的 SAP 元数据查询 API + 零配置启动 by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/2
+
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.6...v0.2.0
+
+## What's Changed
+* feat: 面向 AI 的 SAP 元数据查询 API + 零配置启动 by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/2
+
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.6...v0.2.0
+
+## What's Changed
+* feat: 面向 AI 的 SAP 元数据查询 API + 零配置启动 by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/2
+
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.6...v0.2.0
+
+## [v0.1.6](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.1.6)（2026-08-07）
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## What's Changed
+* Ci/windows build by @Jack-Liang in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+## New Contributors
+* @Jack-Liang made their first contribution in https://github.com/Jack-Liang/rust_sap_rfc/pull/1
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.5...v0.1.6
+
+## [v0.1.5](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.1.5)（2026-08-07）
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.4...v0.1.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.4...v0.1.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.4...v0.1.5
+
+**Full Changelog**: https://github.com/Jack-Liang/rust_sap_rfc/compare/v0.1.4...v0.1.5

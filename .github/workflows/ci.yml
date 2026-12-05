@@ -95,3 +95,12 @@ jobs:
       - uses: rustsec/audit-check@858dc40f52ca2b8570b7a997c1c4e35c6fc9a432
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # 双语文档一致性（README / AGENTS 的 EN ↔ zh-CN）：端点集合与标题结构
+  # 必须逐对相等。零依赖纯标准库，秒级完成；修一侧文档忘同步另一侧时先红。
+  docs-bilingual:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check bilingual doc consistency
+        run: python3 scripts/check_docs_bilingual.py
