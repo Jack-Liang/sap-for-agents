@@ -63,19 +63,31 @@ struct Run {
     chan: tokio::sync::Mutex<DebugSession>,
     /// 断点/监听登记的用户（ADT responsible 用户，大写）。
     user: String,
-    phase: Mutex<Phase>,
-    /// 命中位置（catch 或最近一次步进后缓存）。
-    position: Mutex<Option<Position>>,
-    /// 调用栈缓存（stopped 时有效）。
-    stack: Mutex<Vec<StackFrame>>,
-    /// 结束/丢失原因。
-    note: Mutex<Option<String>>,
-    keepalive: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// 当前选中的栈帧 index（变量读写上下文；catch/步进后 = 光标帧 frames[0]）
-    frame: Mutex<u64>,
+    /// 运行态（并锁）。此前 phase/position/stack/note/keepalive/frame/last_used
+    /// 是 7 把独立 std Mutex，状态推进要连续锁多把——中间的撕裂窗口能让
+    /// status 端点读到「position 已更新、phase 还是 listening」的杂交快照。
+    /// 并锁后每次推进原子可见。安全性：全部访问都是语句级短暂持有（守卫
+    /// 不跨语句、不跨 await、无自身嵌套，2026-11-20 自死锁教训只涉及 tokio
+    /// Mutex 重入），合并只是减少锁粒度、不引入新的嵌套面；chan 与 bp_chan
+    /// 两把 tokio 锁保持独立不动。
+    st: Mutex<RunState>,
     created: Instant,
+}
+
+/// [`Run`] 的可变运行态（`Run.st` 的内容，并锁）。
+struct RunState {
+    phase: Phase,
+    /// 命中位置（catch 或最近一次步进后缓存）。
+    position: Option<Position>,
+    /// 调用栈缓存（stopped 时有效）。
+    stack: Vec<StackFrame>,
+    /// 结束/丢失原因。
+    note: Option<String>,
+    keepalive: Option<tokio::task::JoinHandle<()>>,
+    /// 当前选中的栈帧 index（变量读写上下文；catch/步进后 = 光标帧 frames[0]）
+    frame: u64,
     /// 最近一次 REST 交互（TTL 依据）。
-    last_used: Mutex<Instant>,
+    last_used: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,8 +245,9 @@ fn update_sessions_gauge() {
 // ========================================================================
 
 fn set_phase(run: &Run, phase: Phase, note: Option<String>) {
-    *run.phase.lock().unwrap() = phase;
-    *run.note.lock().unwrap() = note;
+    let mut st = run.st.lock().unwrap();
+    st.phase = phase;
+    st.note = note;
 }
 
 /// catch 后台任务：listen → attach → 栈，背靠背（防 attach 竞态窗）。
@@ -332,10 +345,16 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
             });
             // 帧编号从内向外递增（stackPosition），光标帧 = frames[0]
             let cursor = frames.first().map(|f| f.index).unwrap_or(0);
-            *run.stack.lock().unwrap() = frames;
-            *run.position.lock().unwrap() = pos.or(Some(position));
-            *run.frame.lock().unwrap() = cursor;
-            set_phase(&run, Phase::Stopped, None);
+            // 并锁一次推进全部状态（含相位）——旧实现 3+2 把锁各一窗，
+            // 中间的撕裂窗口能让 status 端点读到杂交快照
+            {
+                let mut st = run.st.lock().unwrap();
+                st.stack = frames;
+                st.position = pos.or(Some(position));
+                st.frame = cursor;
+                st.phase = Phase::Stopped;
+                st.note = None;
+            }
             metrics::counter!("sap_debug_catches_total").increment(1);
         }
         Err(e) => set_phase(&run, Phase::Lost, Some(format!("attach 后读栈失败: {}", e.message))),
@@ -440,9 +459,12 @@ async fn step_and_refresh(
         uri: f.uri.clone(),
     });
     let cursor = frames.first().map(|f| f.index).unwrap_or(0);
-    *run.stack.lock().unwrap() = frames.clone();
-    *run.position.lock().unwrap() = pos.clone();
-    *run.frame.lock().unwrap() = cursor;
+    {
+        let mut st = run.st.lock().unwrap();
+        st.stack = frames.clone();
+        st.position = pos.clone();
+        st.frame = cursor;
+    }
     Ok((false, pos, frames))
 }
 
@@ -775,7 +797,7 @@ fn take_run(system: &str, sid: &str) -> Result<Arc<Run>, RfcError> {
     }
     let out = Arc::clone(r);
     drop(run);
-    *out.last_used.lock().unwrap() = Instant::now();
+    out.st.lock().unwrap().last_used = Instant::now();
     Ok(out)
 }
 
@@ -785,7 +807,10 @@ async fn run_chan(run: &Arc<Run>) -> tokio::sync::MutexGuard<'_, DebugSession> {
 }
 
 fn require_stopped(run: &Run) -> Result<(), RfcError> {
-    let phase = *run.phase.lock().unwrap();
+    let (phase, note) = {
+        let st = run.st.lock().unwrap();
+        (st.phase, st.note.clone())
+    };
     if phase == Phase::Stopped {
         return Ok(());
     }
@@ -795,7 +820,7 @@ fn require_stopped(run: &Run) -> Result<(), RfcError> {
         format!(
             "会话状态为 {}（仅 stopped 可操作）{}",
             phase.as_str(),
-            run.note.lock().unwrap().as_deref().map(|n| format!("：{n}")).unwrap_or_default()
+            note.as_deref().map(|n| format!("：{n}")).unwrap_or_default()
         ),
     ))
 }
@@ -895,7 +920,10 @@ impl Run {
 
     /// 距最近一次 REST 交互（TTL 依据）。
     fn idle_for(&self) -> Duration {
-        self.last_used.lock().map(|g| g.elapsed()).unwrap_or_default()
+        self.st
+            .lock()
+            .map(|st| st.last_used.elapsed())
+            .unwrap_or_default()
     }
 }
 
@@ -1141,14 +1169,16 @@ pub(crate) async fn session_create_handler(
         ep: run_ep,
         chan: tokio::sync::Mutex::new(chan),
         user,
-        phase: Mutex::new(Phase::Listening),
-        position: Mutex::new(None),
-        stack: Mutex::new(Vec::new()),
-        note: Mutex::new(None),
-        keepalive: Mutex::new(None),
-        frame: Mutex::new(0),
+        st: Mutex::new(RunState {
+            phase: Phase::Listening,
+            position: None,
+            stack: Vec::new(),
+            note: None,
+            keepalive: None,
+            frame: 0,
+            last_used: Instant::now(),
+        }),
         created: Instant::now(),
-        last_used: Mutex::new(Instant::now()),
     });
     *slot.run.lock().map_err(|_| poisoned())? = Some(Arc::clone(&run));
     update_sessions_gauge();
@@ -1173,7 +1203,7 @@ pub(crate) async fn session_create_handler(
                 }
             }
         });
-        *run.keepalive.lock().unwrap() = Some(handle);
+        run.st.lock().unwrap().keepalive = Some(handle);
     }
 
     // catch 后台任务
@@ -1200,7 +1230,7 @@ fn chan_user(chan: &DebugSession) -> String {
 }
 
 fn phase_str(run: &Run) -> &'static str {
-    run.phase.lock().unwrap().as_str()
+    run.st.lock().unwrap().phase.as_str()
 }
 
 fn new_sid() -> String {
@@ -1227,7 +1257,7 @@ use std::time::SystemTime;
 ///    detach 只会挂在死上下文上。detach 用 try_lock——拿不到就说明会话忙，
 ///    listener 已删、无需强等。每请求 10s 短超时，close 最坏 ~20s 必返回。
 async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
-    if let Some(h) = run.keepalive.lock().unwrap().take() {
+    if let Some(h) = run.st.lock().unwrap().keepalive.take() {
         h.abort();
     }
     // 拿一条「另一条连接」：优先槽内断点通道，失败/缺失则新开
@@ -1264,7 +1294,7 @@ async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
     }
 
     // debuggee 侧：仅 Stopped 且能立刻拿到会话时才 detach
-    let phase = *run.phase.lock().unwrap();
+    let phase = run.st.lock().unwrap().phase;
     if phase == Phase::Stopped {
         if let Ok(chan) = run.chan.try_lock() {
             let det = chan
@@ -1334,10 +1364,10 @@ pub(crate) async fn session_status_handler(
     axum::extract::Path(sid): axum::extract::Path<String>,
 ) -> Result<axum::response::Response, RfcError> {
     let run = take_run(sap.name.as_str(), &sid)?;
-    let phase = *run.phase.lock().unwrap();
-    let pos = run.position.lock().unwrap().clone();
-    let note = run.note.lock().unwrap().clone();
-    let stack_len = run.stack.lock().unwrap().len();
+    let (phase, pos, note, stack_len) = {
+        let st = run.st.lock().unwrap();
+        (st.phase, st.position.clone(), st.note.clone(), st.stack.len())
+    };
     let mut out = json!({
         "sid": run.sid,
         "system": run.system,
@@ -1389,7 +1419,7 @@ pub(crate) async fn session_stack_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let run = take_run(sap.name.as_str(), &sid)?;
     require_stopped(&run)?;
-    let frames = run.stack.lock().unwrap().clone();
+    let frames = run.st.lock().unwrap().stack.clone();
     Ok(axum::Json(json!({ "count": frames.len(), "frames": frames })).into_response())
 }
 
@@ -1402,11 +1432,11 @@ pub(crate) async fn session_variables_handler(
     require_stopped(&run)?;
     let mut chan = run_chan(&run).await;
     if let Some(f) = q.frame {
-        if f != *run.frame.lock().unwrap() {
+        if f != run.st.lock().unwrap().frame {
             switch_frame(&mut chan, &run, f).await?;
         }
     }
-    let frame_now = *run.frame.lock().unwrap();
+    let frame_now = run.st.lock().unwrap().frame;
     let (kids, vars) = list_variables(&mut chan, q.parent.as_deref()).await?;
     Ok(axum::Json(json!({
         "frame": frame_now,
@@ -1424,7 +1454,7 @@ async fn switch_frame(
     run: &Arc<Run>,
     target: u64,
 ) -> Result<(), RfcError> {
-    let frames = run.stack.lock().unwrap().clone();
+    let frames = run.st.lock().unwrap().stack.clone();
     let f = frames.iter().find(|x| x.index == target).ok_or_else(|| {
         slot_err(
             404,
@@ -1460,7 +1490,7 @@ async fn switch_frame(
             ),
         ));
     }
-    *run.frame.lock().unwrap() = target;
+    run.st.lock().unwrap().frame = target;
     Ok(())
 }
 
