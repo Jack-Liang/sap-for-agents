@@ -1,7 +1,7 @@
 //! Functions API handler domain (`/api/functions/**`, `/api/ddic/**`, source
 //! reads, `/api/table/read`, `/api/dumps/**`, dynamic OpenAPI operations).
 //!
-//! Split from `server.rs` (v0.25 optimization: server.rs 4600 lines was too large,
+//! Split from `server.rs` (v0.25 optimization: server.rs had grown to 4,600 lines before the split — down to 2,065 after,
 //! split by domain into `server_*.rs`, consistent with `rfc_server.rs` / `server_config.rs`).
 //! Router assembly and the HTTP-level gates (read-only tiers, multi-system scope
 //! rewrite) remain in `server.rs`; the blocking bridge, drain state and rate limiting

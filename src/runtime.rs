@@ -1,6 +1,13 @@
 //! 网关运行时核心（从 server.rs 抽出，v0.25 结构优化）：
-//! 共享状态类型、阻塞执行桥（spawn_blocking + 超时/重试语义）、调用审计环、
-//! 排空状态、限流器、只读/运行档位开关、Prometheus 记录器。
+//! SharedState、阻塞执行桥（run_blocking/run_blocking_with_timeout[_opts] +
+//! finish_blocking_join + timeout_error）、RFC 调用共享执行段
+//! （run_invoke_and_log + 参数脱敏 summarize_params/mask_value）、
+//! 调用审计环（AuditRecord/audit_snapshot）、RFC 入口守卫
+//! （ensure_rfc_available）、排空状态（begin_drain 等）、限流器
+//! （init_rate_limiter/rate_limit_check）、运行档位开关
+//! （init_runtime_mode/runtime_mode_active）、Prometheus 记录器。
+//! 只读开关（read_only_active）在 settings.rs——它读 settings 热态，
+//! 放这里会与 settings→runtime 的 init 调用构成模块级双向依赖。
 //!
 //! 抽出动机（层级倒置修复）：这些机制先前住在 server.rs（HTTP 层），业务域
 //! 模块（invoke/registry/version/mcp…）反向依赖 HTTP 层才能拿到
@@ -111,20 +118,6 @@ pub(crate) fn rate_limit_rps() -> Option<u32> {
 
 /// 限流阈值（由 [`init_rate_limiter`] 一并写入）。
 static RATE_LIMIT_RPS: std::sync::RwLock<Option<u32>> = std::sync::RwLock::new(None);
-
-/// 全局只读开关的**生效值**在 settings 热态（`PUT /api/settings` 即改即生效）。
-///
-/// 语义：拦截**网关自身编排的写端点**（`/api/objects` 的 PUT source / POST replace、
-/// `/api/adt` 的非读方法），防误改。`syntax` 不落库、照常放行；`POST /api/rfc`
-/// **不在拦截范围**——RFC 无法按函数名可靠区分读写，SAP 端授权才是真正的边界。
-pub(crate) fn read_only_enabled() -> bool {
-    crate::settings::current().read_only
-}
-
-/// 只读模式是否启用。pub(crate) 供 /api/version 能力自描述。
-pub(crate) fn read_only_active() -> bool {
-    read_only_enabled()
-}
 
 /// 运行档位（`SAP_MODE=runtime`）：消费方运行模式（v0.14）。
 ///

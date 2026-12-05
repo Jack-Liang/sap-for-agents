@@ -290,12 +290,7 @@ pub(crate) fn adt_err(status: u16, body: &str, action: &str) -> RfcError {
 }
 
 fn truncate_body(body: &str) -> String {
-    let t = body.trim();
-    if t.len() > 300 {
-        format!("{}…", &t[..300])
-    } else {
-        t.to_string()
-    }
+    crate::string_utils::truncate_at_boundary(body.trim(), 300)
 }
 
 /// 取响应 body 的首个非空行（错误信息里塞原文用，防多行 XML 刷屏）。
@@ -308,3 +303,12 @@ pub(crate) fn first_line(body: &str) -> String {
         .take(300)
         .collect()
 }
+    #[test]
+    fn truncate_body_multibyte_safe() {
+        // 回归：ADT 错误体含中文且 >300 字节时，&t[..300] 切进字符中间 panic
+        let body = format!("连接失败 {}", "错".repeat(150)); // 15 + 450 = 465 字节
+        let t = truncate_body(&body); // 修复前此处 panic
+        assert!(t.len() <= 303);
+        assert!(t.ends_with('…'));
+    }
+

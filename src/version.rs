@@ -181,7 +181,7 @@ pub fn local_info() -> Value {
             // true = 已设 SAP_API_KEY，/api/* 需 Bearer token（本端点除外）
             "auth": crate::auth::is_enabled(),
             // true = 默认系统只读（写端点返回 403；每系统可独立配置）
-            "read_only": crate::runtime::read_only_active(),
+            "read_only": crate::settings::read_only_active(),
             // true = 默认系统 ADT 代理可用（ADT 代理与 dumps 端点按系统启用）
             "adt": crate::adt::capabilities_adt_enabled(),
             // true = 默认系统可调试（/api/debug/**——断点/栈/变量/步进，按系统继承 ADT）

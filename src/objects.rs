@@ -2646,7 +2646,12 @@ pub fn normalize_function_source(source: &str) -> String {
     // 找 FUNCTION 语句起始行
     let Some(func_idx) = lines.iter().position(|l| {
         let t = l.trim_start();
-        t.len() >= 9 && t[..9].eq_ignore_ascii_case("FUNCTION ")
+        // 字节比较而非 &t[..9] 切片：对每一行求值，`* ` + 中文注释行的
+        // 第 9 字节会落在多字节字符中间（`*`1+空格1+3N 布局）——切片 panic。
+        // ASCII 前缀判定用字节比较语义等价（`FUNCTION ` 全 ASCII）且无 panic 面。
+        t.as_bytes()
+            .get(..9)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"FUNCTION "))
     }) else {
         return source.to_string();
     };
@@ -4250,4 +4255,13 @@ mod tests {
         assert!(built.contains(r#"mc:msgno="007""#));
         assert!(built.contains(r#"mc:msgtext="Not found: &amp;1""#));
     }
+    #[test]
+    fn normalize_function_source_chinese_comment_lines_safe() {
+        // 回归：每行都做 "FUNCTION " 前缀判定，`* ` + 中文注释的第 9 字节
+        // 落在多字节字符中间（`*`1+空格1+3N 布局）——修复前 &t[..9] 切片 panic
+        let src = "* 中文注释验证：这一行的第 9 字节在字符内\nFUNCTION z_test.\n  RETURN.\nENDFUNCTION.";
+        let out = normalize_function_source(src); // 修复前此处 panic
+        assert!(out.contains("FUNCTION z_test."));
+    }
+
 }

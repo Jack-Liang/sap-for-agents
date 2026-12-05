@@ -395,6 +395,17 @@ pub async fn update_handler(
 // 测试（纯函数路径：overlay / persist / 请求解析）
 // ========================================================================
 
+/// 全局只读开关的**生效值**（`PUT /api/settings` 即改即生效）。
+///
+/// 语义：拦截**网关自身编排的写端点**（`/api/objects` 的 PUT source / POST replace、
+/// `/api/adt` 的非读方法），防误改。`syntax` 不落库、照常放行；`POST /api/rfc`
+/// **不在拦截范围**——RFC 无法按函数名可靠区分读写，SAP 端授权才是真正的边界。
+/// 住在本模块而非 runtime：实现读 [`current`] 热态，放 runtime 会形成
+/// settings→runtime（init 调用）+ runtime→settings（读热态）的双向模块依赖。
+pub(crate) fn read_only_active() -> bool {
+    current().read_only
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
