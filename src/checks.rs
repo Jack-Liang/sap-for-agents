@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 // 路由
 // ========================================================================
 
-pub fn router() -> axum::Router<crate::server::SharedState> {
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
     axum::Router::new()
         .route("/api/tests/aunit", axum::routing::post(aunit_run_handler))
         .route("/api/atc/run", axum::routing::post(atc_run_handler))

@@ -499,14 +499,14 @@ static REGISTRY_OPS: tokio::sync::RwLock<Option<RegistryOpsCache>> =
 
 /// 启动期注入的多系统注册表（main 组装后调用一次）。
 /// 目录重建按条目 system 从这里取连接；未注入（测试/异常路径）时目录为空。
-static SHARED_STATE: std::sync::OnceLock<crate::server::SharedState> = std::sync::OnceLock::new();
+static SHARED_STATE: std::sync::OnceLock<crate::runtime::SharedState> = std::sync::OnceLock::new();
 
 /// 启动期注入多系统注册表（main 调一次）。
-pub fn init_shared_state(state: crate::server::SharedState) {
+pub fn init_shared_state(state: crate::runtime::SharedState) {
     let _ = SHARED_STATE.set(state);
 }
 
-fn shared_state() -> Option<crate::server::SharedState> {
+fn shared_state() -> Option<crate::runtime::SharedState> {
     SHARED_STATE.get().cloned()
 }
 
@@ -515,7 +515,7 @@ const REGISTRY_OPS_TTL: CacheTtl = CacheTtl::from_secs(600);
 
 /// 重建全部 published 条目的 operation（借连接池逐个拉接口元数据）。
 /// 单条目失败 → 占位 operation（缺口可见，不吞错，不拖垮整个目录）。
-async fn rebuild_registry_ops(state: &crate::server::SharedState) -> Vec<(String, Value)> {
+async fn rebuild_registry_ops(state: &crate::runtime::SharedState) -> Vec<(String, Value)> {
     let entries = match crate::registry::published_entries() {
         Ok(e) => e,
         Err(e) => {
@@ -545,7 +545,7 @@ async fn rebuild_registry_ops(state: &crate::server::SharedState) -> Vec<(String
         };
         let func = entry.func_name.clone();
         let iface_sys = Arc::clone(&sys);
-        let r = crate::server::run_blocking(Arc::clone(&sys), move |conn| {
+        let r = crate::runtime::run_blocking(Arc::clone(&sys), move |conn| {
             crate::server_functions::collect_function_params(&iface_sys, conn, &func)
         })
         .await;

@@ -10,7 +10,7 @@ mod debug_session;
 mod discovery;
 mod dumps;
 mod error;
-mod executor;
+mod invoke_engine;
 mod explore;
 mod export;
 mod ffi;
@@ -26,11 +26,12 @@ mod openapi;
 mod pool;
 mod registry;
 mod run;
+mod runtime;
 mod server;
 mod server_config;
 mod server_functions;
 mod server_objects;
-mod server_rfc;
+mod rfc_server;
 mod settings;
 mod setup;
 mod string_utils;
@@ -148,7 +149,7 @@ async fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     crate::settings::init(&cfg);
 
     let registry = systems::build_registry(specs, &cfg);
-    let state: server::SharedState = Arc::new(registry);
+    let state: runtime::SharedState = Arc::new(registry);
     match state.default() {
         Some(d) => tracing::info!(
             systems = n_systems,
@@ -172,7 +173,7 @@ async fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("🔒 只读模式已启用（SAP_READ_ONLY）：/api/objects 写端点与 /api/adt 写方法返回 403；/api/rfc 不受影响");
     }
     // Prometheus 指标（GET /metrics）
-    server::init_metrics();
+    runtime::init_metrics();
     // ADT 能力自描述按默认系统视角（每系统真实开关看 /api/version 的 systems 块）；
     // 未配置模式为 false（setup 首个默认系统热加载时会翻转）
     adt::init_capability_adt(state.default().is_some_and(|d| d.adt.is_some()));
@@ -187,7 +188,7 @@ async fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     // server::run 在监听成功后触发——浏览器打开时页面必然可访问。
     setup::init_auto_open(state.default().is_none() && cfg.open_browser);
     // 运行档位（SAP_MODE=runtime）：消费方运行模式——只留交付端口调用面
-    server::init_runtime_mode(cfg.runtime_mode);
+    runtime::init_runtime_mode(cfg.runtime_mode);
     if cfg.runtime_mode {
         tracing::warn!("🚀 运行档位（SAP_MODE=runtime）：仅保留 GET /api/registry 与 POST /api/invokes/**，其余 /api/* 返回 403 RUNTIME_MODE");
     }
@@ -233,9 +234,9 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("Server 配置加载失败 ({}): {}", servers_path, e))?;
     tracing::info!(path = %servers_path, funcs = cfg.functions.len(), "server 配置加载完成");
 
-    // server_rfc::run 阻塞，放独立线程；主线程等停机信号
+    // rfc_server::run 阻塞，放独立线程；主线程等停机信号
     let handle = std::thread::spawn(move || {
-        if let Err(e) = server_rfc::run(&cfg) {
+        if let Err(e) = rfc_server::run(&cfg) {
             tracing::error!(code = e.code, msg = %e.message, "server 运行失败");
         }
     });
@@ -257,7 +258,7 @@ fn run_server_blocking() {
             return;
         }
     };
-    if let Err(e) = server_rfc::run(&cfg) {
+    if let Err(e) = rfc_server::run(&cfg) {
         tracing::error!(code = e.code, msg = %e.message, "server 运行失败");
     }
 }
@@ -293,13 +294,13 @@ async fn wait_shutdown_signal() {
     // 排空窗口：先把 /ready 打成 503，但监听继续服务——给上游负载均衡器/前端
     // 一个「摘流量 + 退避」的机会。直接关监听的话，调用方看到的是 ECONNREFUSED，
     // 多数 HTTP 客户端对它不走重试逻辑，比 503 难处理得多。
-    let secs = crate::server::drain_secs();
+    let secs = crate::runtime::drain_secs();
     if secs == 0 {
         tracing::info!("排空已禁用（SAP_DRAIN_SECS=0），立即停机");
         return;
     }
     // CAS：both 模式下信号被多处监听，只让第一个进入排空窗口
-    if !crate::server::begin_drain() {
+    if !crate::runtime::begin_drain() {
         return;
     }
     tracing::info!(

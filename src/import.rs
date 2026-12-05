@@ -33,7 +33,7 @@ use std::sync::Arc;
 // ========================================================================
 
 /// 导入子路由。32MB 请求体上限（axum 默认 2MB，装不下稍大的包 zip）。
-pub fn router() -> axum::Router<crate::server::SharedState> {
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
     use axum::extract::DefaultBodyLimit;
     axum::Router::new()
         .route(
@@ -528,7 +528,7 @@ async fn import_package_handler(
                     let sys_c = Arc::clone(&sys);
                     let name_c = p.name.clone();
                     let group_c = p.group.clone();
-                    let real = crate::server::run_blocking(Arc::clone(&sys), move |conn| {
+                    let real = crate::runtime::run_blocking(Arc::clone(&sys), move |conn| {
                         let (tobj, tname) = crate::objects::tadir_key_of(ot, &name_c, &group_c);
                         crate::discovery::read_tadir_one(&sys_c.meta, conn, tobj, &tname)
                     })

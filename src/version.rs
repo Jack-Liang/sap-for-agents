@@ -13,7 +13,7 @@
 //! - **client 从本地配置读**：登录客户端号不需要 RFC 调用。
 
 use crate::connection::RemoteSystemInfo;
-use crate::server::SharedState;
+use crate::runtime::SharedState;
 use crate::systems::SystemHandle;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -177,11 +177,11 @@ pub fn local_info() -> Value {
         "capabilities": {
             // 运行档位：full = 开发工作台（默认）；runtime = 消费方运行桥
             // （只留注册表读 + /api/invokes，其余 /api/* 返回 403 RUNTIME_MODE）
-            "mode": if crate::server::runtime_mode_active() { "runtime" } else { "full" },
+            "mode": if crate::runtime::runtime_mode_active() { "runtime" } else { "full" },
             // true = 已设 SAP_API_KEY，/api/* 需 Bearer token（本端点除外）
             "auth": crate::auth::is_enabled(),
             // true = 默认系统只读（写端点返回 403；每系统可独立配置）
-            "read_only": crate::server::read_only_active(),
+            "read_only": crate::runtime::read_only_active(),
             // true = 默认系统 ADT 代理可用（ADT 代理与 dumps 端点按系统启用）
             "adt": crate::adt::capabilities_adt_enabled(),
             // true = 默认系统可调试（/api/debug/**——断点/栈/变量/步进，按系统继承 ADT）
@@ -192,7 +192,7 @@ pub fn local_info() -> Value {
             // gateway_info 按真实系统集合覆写（见下）
             "setup": crate::setup::is_enabled(),
             // 按 IP 每秒请求上限；null = 不限流
-            "rate_limit_rps": crate::server::rate_limit_rps(),
+            "rate_limit_rps": crate::runtime::rate_limit_rps(),
         },
     })
 }
@@ -223,7 +223,7 @@ async fn fetch_cached_sap_info(
     }
     // 未缓存：取一次（并发首批请求可能重复取，无害——池有多条连接，结果幂等）
     let fetched =
-        match crate::server::run_blocking_with_timeout(Arc::clone(sys), SAP_INFO_TIMEOUT, |conn| {
+        match crate::runtime::run_blocking_with_timeout(Arc::clone(sys), SAP_INFO_TIMEOUT, |conn| {
             conn.system_info()
         })
         .await

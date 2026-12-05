@@ -11,7 +11,7 @@
 use crate::api::{FieldSpec, InvokeRequest, ScalarValue};
 use crate::connection::RfcConnection;
 use crate::error::RfcError;
-use crate::executor::execute_collect_with;
+use crate::invoke_engine::execute_collect_with;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -1164,7 +1164,7 @@ pub fn read_where_used(
             )]),
             ..Default::default()
         };
-        let resp = crate::executor::execute_collect_with(meta, conn, &req)?;
+        let resp = crate::invoke_engine::execute_collect_with(meta, conn, &req)?;
         let rows = resp.tables.get("ENVIRONMENT").cloned().unwrap_or_default();
         Ok(rows
             .into_iter()

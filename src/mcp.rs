@@ -18,7 +18,7 @@
 //! 挂在 api 路由上：与 /api/* 同一套鉴权（SAP_API_KEY）与限流。
 
 use crate::error::RfcError;
-use crate::server::SharedState;
+use crate::runtime::SharedState;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
@@ -489,7 +489,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .unwrap_or(20)
                 .min(100) as usize;
             let d_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::search_functions(&d_sys.meta, conn, &pattern, &group, max)
             })
             .await?;
@@ -501,7 +501,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             crate::api::validate_func_name(&fname)?;
             let resp_name = fname.clone();
             let iface_sys = std::sync::Arc::clone(&sys);
-            let view = crate::server::run_blocking(sys, move |conn| {
+            let view = crate::runtime::run_blocking(sys, move |conn| {
                 crate::server_functions::collect_function_params(&iface_sys, conn, &fname)
             })
             .await?;
@@ -517,7 +517,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .unwrap_or("")
                 .to_string();
             let d_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::read_function_doc(&d_sys.meta, conn, &fname, &lang, "")
             })
             .await?;
@@ -539,7 +539,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             // （此前绕过审计与指标、自带一份 timeout clamp 复制品，2026-11-05
             // 审计 P1）。MCP 无 per-IP 语义，审计 caller 记为 "mcp"。
             let out =
-                crate::server::run_invoke_and_log(sys, "mcp".to_string(), req, "mcp", None).await?;
+                crate::runtime::run_invoke_and_log(sys, "mcp".to_string(), req, "mcp", None).await?;
             serde_json::to_value(out.0).map_err(|e| RfcError {
                 code: -1,
                 status: 500,
@@ -556,7 +556,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let d_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 let lines = crate::discovery::read_function_source(&d_sys.meta, conn, &fname)?;
                 let prologue_text = if prologue {
                     let deps = crate::discovery::scan_called_functions(&lines, &fname, 50);
@@ -578,7 +578,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             let pname = req_str(&args, "name")?.to_uppercase();
             let resp_name = pname.clone();
             let d_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::read_program_source(&d_sys.meta, conn, &pname)
             })
             .await?;
@@ -589,7 +589,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             let tname = req_str(&args, "name")?.to_uppercase();
             let resp_name = tname.clone();
             let meta_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 meta_sys.meta.get_type_fields(conn, &tname)
             })
             .await?;
@@ -609,7 +609,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .unwrap_or("")
                 .to_string();
             let d_sys = std::sync::Arc::clone(&sys);
-            let out = crate::server::run_blocking(sys, move |conn| {
+            let out = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::read_ddic_field_info(&d_sys.meta, conn, &table, &field, &lang)
             })
             .await?;
@@ -651,7 +651,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .min(10000) as u32;
             let resp_table = table.clone();
             let d_sys = std::sync::Arc::clone(&sys);
-            let rows = crate::server::run_blocking(sys, move |conn| {
+            let rows = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::read_table(
                     &d_sys.meta,
                     conn,
@@ -916,7 +916,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 .min(2000) as usize;
             let resp_name = fname.clone();
             let d_sys = std::sync::Arc::clone(&sys);
-            let usages = crate::server::run_blocking(sys, move |conn| {
+            let usages = crate::runtime::run_blocking(sys, move |conn| {
                 crate::discovery::read_where_used(&d_sys.meta, conn, &fname, max)
             })
             .await?;

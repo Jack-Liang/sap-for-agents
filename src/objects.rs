@@ -1410,7 +1410,7 @@ async fn create_object_rfc(
             let devclass = devclass_or_tmp(spec);
             let transport = spec.transport.clone().unwrap_or_default();
             let exec_sys = std::sync::Arc::clone(sys);
-            crate::server::run_blocking(std::sync::Arc::clone(sys), move |conn| {
+            crate::runtime::run_blocking(std::sync::Arc::clone(sys), move |conn| {
                 let req = crate::api::InvokeRequest {
                     func_name: "RPY_PROGRAM_INSERT".to_string(),
                     inputs: HashMap::from([
@@ -1457,7 +1457,7 @@ async fn create_object_rfc(
                     ]),
                     ..Default::default()
                 };
-                let _ = crate::executor::execute_collect(&exec_sys, conn, &req)?;
+                let _ = crate::invoke_engine::execute_collect(&exec_sys, conn, &req)?;
                 // SOURCE 不在此写（实测 trial 上 INSERT 的 SOURCE 表不落盘）——
                 // 壳建好后由调用方走 PUT source/main 写入并激活
                 Ok::<(), RfcError>(())
@@ -1487,11 +1487,11 @@ async fn create_object_rfc(
                         ]),
                         ..Default::default()
                     };
-                    let _ = crate::executor::execute_collect(&exec_sys, conn, &req)?;
+                    let _ = crate::invoke_engine::execute_collect(&exec_sys, conn, &req)?;
                     Ok(())
                 }
             };
-            match crate::server::run_blocking(
+            match crate::runtime::run_blocking(
                 std::sync::Arc::clone(sys),
                 fm_insert(
                     fname.clone(),
@@ -1539,7 +1539,7 @@ async fn create_object_rfc(
                                 ]),
                                 ..Default::default()
                             };
-                            let _ = crate::executor::execute_collect(&exec_sys, conn, &req)?;
+                            let _ = crate::invoke_engine::execute_collect(&exec_sys, conn, &req)?;
                             Ok(())
                         }
                     };
@@ -1551,7 +1551,7 @@ async fn create_object_rfc(
                         }
                     }
                     for dev in candidates {
-                        match crate::server::run_blocking(
+                        match crate::runtime::run_blocking(
                             std::sync::Arc::clone(sys),
                             pool_insert(fgroup.clone(), short.clone(), dev, transport.clone()),
                         )
@@ -1573,7 +1573,7 @@ async fn create_object_rfc(
                         return Err(e2);
                     }
                     let resp_group = fgroup.clone();
-                    let r = crate::server::run_blocking(
+                    let r = crate::runtime::run_blocking(
                         std::sync::Arc::clone(sys),
                         fm_insert(fname, fgroup.clone(), short, transport),
                     )
@@ -1587,7 +1587,7 @@ async fn create_object_rfc(
                         let g_chk = fgroup.clone();
                         let tadir_sys = std::sync::Arc::clone(sys);
                         let registered =
-                            crate::server::run_blocking(std::sync::Arc::clone(sys), move |conn| {
+                            crate::runtime::run_blocking(std::sync::Arc::clone(sys), move |conn| {
                                 let rows = crate::discovery::read_table(
                                     &tadir_sys.meta,
                                     conn,

@@ -26,7 +26,7 @@
 
 use crate::api::{FieldSpec, FunctionParam, InvokeRequest, InvokeResponse, ScalarValue};
 use crate::error::RfcError;
-use crate::server::SharedState;
+use crate::runtime::SharedState;
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -425,7 +425,7 @@ async fn flat_invoke_handler(
     // 签名变更后它落在后面）
     let func = entry.func_name.clone();
     let meta_sys = Arc::clone(&sys);
-    let (params, sdk_param_set) = crate::server::run_blocking(Arc::clone(&meta_sys), move |conn| {
+    let (params, sdk_param_set) = crate::runtime::run_blocking(Arc::clone(&meta_sys), move |conn| {
         let params = match meta_sys.meta.fii_params(&func) {
             Some(p) => p,
             None => {
@@ -479,7 +479,7 @@ async fn flat_invoke_handler(
     }
 
     // 复用 /api/rfc 的执行+指标+审计（函数名标签用真实 SAP 名）
-    let resp = crate::server::run_invoke_and_log(
+    let resp = crate::runtime::run_invoke_and_log(
         sys,
         addr.ip().to_string(),
         req,
@@ -495,7 +495,7 @@ async fn flat_invoke_handler(
 /// GET /api/invokes/audit —— 最近调用的审计快照（最新在前）。
 /// 精确路由优先于 {*alias} 通配；runtime 档位下被守卫拦截（最小面原则）。
 async fn audit_handler() -> Result<Json<serde_json::Value>, RfcError> {
-    let records = crate::server::audit_snapshot();
+    let records = crate::runtime::audit_snapshot();
     let count = records.len();
     Ok(Json(
         serde_json::json!({ "count": count, "records": records }),

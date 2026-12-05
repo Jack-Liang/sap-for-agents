@@ -720,7 +720,7 @@ fn parse_variables(s: &str) -> Vec<DebugVariable> {
 // REST 处理器
 // ========================================================================
 
-pub fn router() -> axum::Router<crate::server::SharedState> {
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
     use axum::routing::{get, post};
     axum::Router::new()
         .route(

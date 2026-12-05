@@ -38,7 +38,7 @@ use std::sync::Arc;
 /// 导出子路由。合并进 server::app 的 /api 鉴权层内（与 invoke 同形态，
 /// 状态固定为 SharedState；作用域形式 /api/s/{system}/export/package/**
 /// 由 ScopeService 免费提供）。
-pub fn router() -> axum::Router<crate::server::SharedState> {
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
     axum::Router::new().route(
         "/api/export/package/{*devclass}",
         axum::routing::get(export_package_handler),
@@ -79,7 +79,7 @@ async fn export_package_handler(
     let sys = sap.arc();
     // 枚举：TADIR/TDEVC/ENLFDIR/REPOSRC/DD02L 全部查询共享一次连接
     let root_c = root.clone();
-    let inv = crate::server::run_blocking(Arc::clone(&sys), {
+    let inv = crate::runtime::run_blocking(Arc::clone(&sys), {
         let sys = Arc::clone(&sys);
         move |conn| collect_inventory(&sys.meta, conn, &root_c, recurse)
     })
@@ -754,7 +754,7 @@ pub async fn read_object_meta(
     // 3) 目录信息 + REPOSRC 兜底（闭包要求 'static：name/group 克隆进阻塞任务）
     let name_c = name.to_string();
     let group_c = group.clone();
-    let info = crate::server::run_blocking(Arc::clone(&sys), {
+    let info = crate::runtime::run_blocking(Arc::clone(&sys), {
         let sys = Arc::clone(&sys);
         move |conn| read_meta_rfc(&sys.meta, conn, obj_type, &name_c, &group_c)
     })

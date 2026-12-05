@@ -24,7 +24,7 @@ use serde::Serialize;
 // 独立路由（POST /api/abap/format）；其余 /api/objects/** 挂在 server.rs 分发器
 // ========================================================================
 
-pub fn router() -> axum::Router<crate::server::SharedState> {
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
     axum::Router::new()
         .route("/api/abap/format", axum::routing::post(abap_format_handler))
         .route(

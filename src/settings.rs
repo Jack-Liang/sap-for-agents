@@ -30,7 +30,7 @@
 
 use crate::config::AppConfig;
 use crate::error::RfcError;
-use crate::server::SharedState;
+use crate::runtime::SharedState;
 use axum::Json;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -67,8 +67,8 @@ pub fn init(cfg: &AppConfig) {
         update_check: cfg.update_check,
         lang: cfg.lang.clone(),
     };
-    crate::server::init_rate_limiter(s.rate_limit_rps);
-    crate::server::set_drain_secs(s.drain_secs);
+    crate::runtime::init_rate_limiter(s.rate_limit_rps);
+    crate::runtime::set_drain_secs(s.drain_secs);
     crate::auth::set_key(cfg.api_key.clone());
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(s));
 }
@@ -361,8 +361,8 @@ pub async fn update_handler(
     }
 
     // 同步消费点快照 → 原子换新热态
-    crate::server::init_rate_limiter(s.rate_limit_rps);
-    crate::server::set_drain_secs(s.drain_secs);
+    crate::runtime::init_rate_limiter(s.rate_limit_rps);
+    crate::runtime::set_drain_secs(s.drain_secs);
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(s));
 
     let cfg = state.cfg();
