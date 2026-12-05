@@ -45,7 +45,7 @@
 | 9 | 后台任务 | `src/openapi.rs:3537` | `registry_ops_watcher(Arc<SharedPool>)` 只盯一个池 |
 | 10 | 探针/指标 | `src/server.rs:489` `/ready`；metrics | 单池 ping；连接池指标无系统标签 |
 
-好消息：**执行引擎本身是干净的**。`executor.rs`/`api.rs` 拿到的是 `&RfcConnection`，
+好消息：**执行引擎本身是干净的**。`invoke_engine.rs`（原 `executor.rs`）/`api.rs` 拿到的是 `&RfcConnection`，
 连接属于哪个系统对它们透明；`RfcConnection::system_info()`（`connection.rs:180`）
 已经能廉价读出本连接的 SYSID。
 
@@ -253,7 +253,7 @@ async fn invoke_handler(
 
 | 现全局静态 | 迁移去处 | 迁移方式 |
 |---|---|---|
-| `metadata::FUNC_CACHE/TYPE_CACHE`（只按名作 key） | `SystemHandle.meta_cache` | **随 handle 实例化**。比"全局缓存 key 加 SYSID 前缀"多改几处调用点，但彻底杜绝忘了带前缀的路径；`executor.rs` 的 `resolve_meta` 链路把 `&RfcConnection` 换成/加传 `&SystemHandle` 即可 |
+| `metadata::FUNC_CACHE/TYPE_CACHE`（只按名作 key） | `SystemHandle.meta_cache` | **随 handle 实例化**。比"全局缓存 key 加 SYSID 前缀"多改几处调用点，但彻底杜绝忘了带前缀的路径；`invoke_engine.rs`（原 `executor.rs`）的 `resolve_meta` 链路把 `&RfcConnection` 换成/加传 `&SystemHandle` 即可 |
 | `adt::ADT` + CSRF 会话 | `SystemHandle.adt` | 实例化；CSRF token 本就是按 ADT 会话缓存的，每系统一份天然正确 |
 | `version::SAP_INFO` | 每系统一份懒加载缓存 | `/api/version`：`sap` 字段保持 = **默认系统**（兼容），新增 `systems: {a4h: {...}, prd: {...}}` 全量块 |
 | `/metrics` 池指标 | 加 `system` 标签 | `sap_pool_idle{system="prd"} 3` |

@@ -696,27 +696,70 @@ RFC调用错误(代码: 2)：...
 ```
 src/
 ├── main.rs           启动入口：.env → 按角色(client/server/both)启动对应模式
-├── config.rs         从环境变量组装 client 模式连接参数 + 监听地址
-├── server_config.rs  server 模式配置：解析 servers.toml（gateway/函数/webhook）
-├── server.rs         axum Router + handler + 鉴权/限流中间件（run_blocking_with_timeout 收敛 spawn_blocking + 超时模板）
-├── auth.rs           /api/* 的可选 Bearer Token 鉴权（SAP_API_KEY，常量时间比对）；探针与文档页始终免鉴权
-├── server_rfc.rs     server 模式：注册到 Gateway + dispatch 回调 + webhook 转发
-├── adt.rs            ADT REST 代理 /api/adt/**：透传到 /sap/bc/adt/**，Basic 认证 + CSRF token/会话管理（写方法遇 403 自动重试）
-├── dumps.rs          ST22 结构化分析 /api/dumps**：Atom feed 解析、（错误类型×程序）聚合、/formatted 文本 → 头表/终止点/调用栈
-├── objects.rs        ABAP 对象写入编排 /api/objects**：专用 stateful ADT 会话、锁→写→解锁→激活、激活/语法检查结果解析、查找替换编辑
-├── api.rs            请求/响应 DTO（serde）+ execute_invoke 执行核心 + 输入校验
-├── executor.rs       execute_collect：注入元数据解析后委托 execute_invoke
+│
+│   ── FFI / 协议层 ─────────────────────────────────────────────
+├── ffi.rs            底层 C FFI 最小绑定（sapnwrfc 函数签名 + RFCTYPE/方向常量）
+├── string_utils.rs   UTF-8 ↔ UTF-16(SAP UC) 转换
 ├── connection.rs     RfcConnection：建连/关闭/取函数/拉参数元数据（unsafe impl Send）
+│
+│   ── 连接与元数据层 ───────────────────────────────────────────
 ├── function.rs       RfcFunction/RfcTable/RfcRow：参数读写、表操作 + ScalarReader trait
 ├── pool.rs           RfcConnectionPool：多连接池 + 自动重连 + acquire 超时
 ├── metadata.rs       函数/DDIC 元数据缓存（RwLock，自动发现字段长度与类型）
 ├── discovery.rs      面向 AI 的元数据封装（RFC_FUNCTION_SEARCH/DDIF_FIELDINFO_GET/DOCU_GET）
+│
+│   ── 系统与配置层 ─────────────────────────────────────────────
+├── config.rs         启动期配置：.env → AppConfig（连接参数、监听地址）
+├── server_config.rs  server 模式配置：解析 servers.toml（gateway/函数/webhook）
+├── systems.rs        多系统：sap_systems.toml 解析 + 每系统句柄（池/ADT/元数据）+ 作用域提取器 + SYSID 查重隔离
+├── settings.rs       运行期热设置（三层：hot / apply_on_system_rebuild / apply_on_restart，落盘 sap_gateway.toml）
+├── setup.rs          引导式配置：GET /api/setup → POST /api/setup/system（写前试连 → 落盘 → 热加载）
+├── auth.rs           /api/* 的可选 Bearer Token 鉴权（SAP_API_KEY，常量时间比对）；探针与文档页始终免鉴权
+├── oauth_state.rs    OAuth authorization_code 流的 refresh token 持久化
 ├── error.rs          RfcError + 按 SAP RC 映射的语义化 HTTP 状态码 + JSON 错误体
-├── ffi.rs            底层 C FFI 绑定（sapnwrfc 函数签名 + RFCTYPE/方向常量）
-├── string_utils.rs   UTF-8 ↔ UTF-16(SAP UC) 转换
-├── index.html        首页 HTML 模板，英文（include_str! 编译期嵌入，{{BASE_URL}} 占位符）
-└── index.zh.html     首页 HTML 模板，中文（按客户端 Accept-Language: zh 选择）
+├── version.rs        版本与能力自描述 /api/version（本地信息秒回 + SAP 信息懒加载缓存）
+│
+│   ── 业务域层 ─────────────────────────────────────────────────
+├── api.rs            请求/响应 DTO（serde）+ 输入校验
+├── invoke_engine.rs  RFC 调用引擎：execute_invoke（填参→invoke→读结果）+ execute_collect 系统感知薄壳
+├── invoke.rs         交付端口：POST /api/invokes/{alias} 扁平调用 + 漂移守卫（409 SIGNATURE_STALE）
+├── registry.rs       跨会话 API 注册表（本地 JSON；自动登记 + 墓碑 + 跨会话记忆）
+├── openapi.rs        GET /openapi.json（数据驱动规范 + published 条目的类型化 operation）
+├── mcp.rs            MCP 工具服务 POST /mcp（手写 JSON-RPC 2.0 子集，Streamable HTTP 无状态模式）
+├── objects.rs        ABAP 对象写入编排 /api/objects**：锁→写→解锁→激活，一次请求内完成
+├── navigate.rs       代码导航：where-used / 大纲 / 继承树 / 历史版本 / 上下文打包 / 源码 grep / 格式化
+├── adt.rs            ADT REST 代理 /api/adt/**：透传到 /sap/bc/adt/**，Basic 认证 + CSRF token/会话管理（写方法遇 403 自动重试）
+├── dumps.rs          ST22 结构化分析 /api/dumps**：Atom feed 解析、（错误类型×程序）聚合、/formatted 文本 → 头表/终止点/调用栈
+├── checks.rs         ABAP Unit + ATC 运行器（建单 → 取回 ID → 取结果的三步流）
+├── run.rs            ABAP 临时执行 POST /api/abap/run（临时 classrun 类：建→激活→执行→删）
+├── cts.rs            CTS 传输请求（创建 / 查看 / 释放 / 删除）
+├── export.rs         包导出（abapGit 风格 zip）+ 对象 meta 动词
+├── import.rs         包导入（依赖序创建 + 两阶段激活 + dry_run 预检）
+├── debug.rs          远程调试面 /api/debug/**（断点 / 栈 / 变量读写 / 步进）
+├── debug_session.rs  调试会话载体（独立 cookie jar + stateful 头，ICF 会话续命）
+├── explore.rs        ADT 快搜 GET /api/objects/search + OpenSQL 数据预览 POST /api/table/osql
+│
+│   ── 运行时核心（业务域与 HTTP 面共用）──────────────────────
+├── runtime.rs        SharedState、run_blocking 阻塞执行桥（超时/重试）、审计环、排空状态、限流器、只读/运行档位开关、Prometheus 记录器
+│
+│   ── HTTP 面层 ───────────────────────────────────────────────
+├── server.rs         axum Router 装配 + 中间件（鉴权 / 限流 / runtime 守卫 / 多系统作用域改写 / 按方法+路径的只读分级）
+├── server_functions.rs  函数与 DDIC 端点 handler 域（/api/functions/**、/api/ddic/**、源码读取、/api/dumps/**）
+├── server_objects.rs    对象写入端点 handler 域（/api/objects/**）
+├── rfc_server.rs     server 模式：注册到 Gateway + dispatch 回调 + webhook 转发
+│
+│   ── 编译期内嵌资源（include_str!）──────────────────────────
+├── index.html        首页 HTML 模板，英文（{{BASE_URL}} 占位符）
+├── index.zh.html     首页 HTML 模板，中文（按客户端 Accept-Language: zh 选择）
+├── setup.html        引导配置控制台，英文
+├── setup.zh.html     引导配置控制台，中文
+├── docs.html         Redoc 文档页（渲染 /openapi.json）
+└── openapi-base.json OpenAPI 3.0.3 规范主体（运行时插值 servers / version / 认证方案）
 ```
+
+> 依赖方向（v0.25 结构调整后）：`业务域层 → runtime.rs → FFI/连接层`，
+> `HTTP 面层` 只做路由与中间件装配。反向依赖（业务域回头依赖 HTTP 层拿
+> `run_blocking`/`SharedState`）已拆除——那是"层级倒置"。
 
 ### 8.2 并发模型
 
@@ -724,11 +767,11 @@ src/
 [HTTP 请求 N] ─▶ axum handler（async）
                   │
                   ├─▶ run_blocking ─▶ spawn_blocking ─▶ [连接池抢一个空闲连接] ─▶ RfcInvoke (FFI)
-                  │   (server.rs)                         (pool.rs)                      │
+                  │   (runtime.rs)                     (pool.rs)                      │
                   └─◀──────── await JoinHandle ◀──────────────────────────────────────────┘
 ```
 
-- **`run_blocking_with_timeout`（`server.rs`）**：把 `spawn_blocking + with_connection + Join 错误映射 + tokio::time::timeout` 收敛到一处，所有 RFC 业务 handler 共用
+- **`run_blocking_with_timeout`（`runtime.rs`）**：把 `spawn_blocking + with_connection + Join 错误映射 + tokio::time::timeout` 收敛到一处，所有 RFC 业务 handler 共用
 - **为什么用 `spawn_blocking`**：SAP 调用是阻塞 FFI，直接在 tokio worker 上跑会卡住整个运行时
 - **连接池（`pool.rs`）**：`RfcConnectionPool` 维护一组可复用连接，空闲时 pop、借出执行、通信类错误（RC=1/2/3/22）丢弃并自动重连。`acquire` 有 120s 总超时上限，池耗尽时不会永久挂起
 - **为什么需要 `unsafe impl Send`**：`RfcConnection` 持裸指针非 Send；在 `Mutex` 串行化保护下（每次 `with_connection` 独占一个连接），NWRFC SDK 允许跨线程串行使用同一连接，故 sound
