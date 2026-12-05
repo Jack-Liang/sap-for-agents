@@ -325,8 +325,19 @@ fn exclass_annotation(exclass: &str) -> &'static str {
     }
 }
 
-/// abapGit TABL XML → `define table` DDL。Err = 重建失败（消息）。
-pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<(String, Vec<String>), String> {
+/// TABL XML 重建产物：DDL + 警告 + 是否结构（INTTAB → `define structure`，
+/// 走 Structure 写管道；TRANSP → `define table`，走 Table 管道）。
+pub(crate) struct TablDdl {
+    pub ddl: String,
+    pub warnings: Vec<String>,
+    pub is_structure: bool,
+}
+
+/// abapGit TABL XML → DDL（TRANSP=`define table` / INTTAB=`define structure`）。
+/// 结构形态：仅 label + enhancement.category 两条标注（表级的
+/// tableCategory/deliveryClass/dataMaintenance 对结构非法），字段忽略
+/// keyflag/notnull（结构的键/非空语义不适用）。Err = 重建失败（消息）。
+pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<TablDdl, String> {
     let elems = crate::objects::walk_xml(xml);
     let text_of = |elem: &str| {
         elems
@@ -337,6 +348,7 @@ pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<(String, Vec<St
     let ddtext = text_of("DDTEXT").unwrap_or_default();
     let contflag = text_of("CONTFLAG").unwrap_or_else(|| "A".into());
     let exclass = text_of("EXCLASS").unwrap_or_else(|| "1".into());
+    let is_structure = text_of("TABCLASS").as_deref() == Some("INTTAB");
     let mut warnings = Vec::new();
 
     // DD03P 分组：扁平元素流里 parent==DD03P 的子段按序归入最近的 DD03P
@@ -370,7 +382,7 @@ pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<(String, Vec<St
         let keyflag = get(f, "KEYFLAG") == "X";
         let notnull = get(f, "NOTNULL") == "X";
         let ty = if !rollname.is_empty() {
-            rollname.to_string()
+            rollname.to_lowercase()
         } else {
             match ddic_builtin(get(f, "DATATYPE"), get(f, "LENG"), get(f, "DECIMALS")) {
                 Some(t) => t,
@@ -383,29 +395,53 @@ pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<(String, Vec<St
                 }
             }
         };
-        let kw = if keyflag { "key " } else { "" };
-        let nn = if notnull { " not null" } else { "" };
+        // 结构形态忽略 key/not-null（INTTAB 无键与非空语义）
+        let (kw, nn) = if is_structure {
+            ("", "")
+        } else {
+            (
+                if keyflag { "key " } else { "" },
+                if notnull { " not null" } else { "" },
+            )
+        };
         lines.push(format!("  {}{} : {}{};", kw, field.to_lowercase(), ty, nn));
     }
     if lines.is_empty() {
         return Err("TABL XML 无可映射字段".into());
     }
-    let ddl = format!(
-        "@EndUserText.label : '{}'\n\
+    let ddl = if is_structure {
+        format!(
+            "@EndUserText.label : '{}'\n\
+@AbapCatalog.enhancement.category : {}\ndefine structure {} {{\n{}\n}}\n",
+            crate::abapgit_xml::esc_label(&ddtext),
+            exclass_annotation(&exclass),
+            name.to_lowercase(),
+            lines.join("\n")
+        )
+    } else {
+        format!(
+            "@EndUserText.label : '{}'\n\
 @AbapCatalog.enhancement.category : {}\n\
 @AbapCatalog.tableCategory : #TRANSPARENT\n\
 @AbapCatalog.deliveryClass : #{}\n\
 @AbapCatalog.dataMaintenance : #LIMITED\ndefine table {} {{\n{}\n}}\n",
-        crate::abapgit_xml::esc_label(&ddtext),
-        exclass_annotation(&exclass),
-        crate::abapgit_xml::esc_label(&contflag),
-        name.to_lowercase(),
-        lines.join("\n")
-    );
-    warnings.push(
-        "TABL 由 abapGit XML 重建 DDL：DD09L 技术设置（TABART/BUFALLOW/TABKAT）DDL 无法表达，未迁移".into(),
-    );
-    Ok((ddl, warnings))
+            crate::abapgit_xml::esc_label(&ddtext),
+            exclass_annotation(&exclass),
+            crate::abapgit_xml::esc_label(&contflag),
+            name.to_lowercase(),
+            lines.join("\n")
+        )
+    };
+    if !is_structure {
+        warnings.push(
+            "TABL 由 abapGit XML 重建 DDL：DD09L 技术设置（TABART/BUFALLOW/TABKAT）DDL 无法表达，未迁移".into(),
+        );
+    }
+    Ok(TablDdl {
+        ddl,
+        warnings,
+        is_structure,
+    })
 }
 
 // ========================================================================
@@ -705,24 +741,31 @@ async fn execute_import(
             .await
         }
         ObjectType::Table => {
-            // native `.tabl.ddl` 直写；abapGit XML → DDL 重建
+            // native `.tabl.ddl` 直写；abapGit XML → DDL 重建（INTTAB→结构、
+            // TRANSP→透明表，按 DD02V.TABCLASS 分流）
             let ddl = if let Some(d) = file(".tabl.ddl") {
-                d.clone()
+                (d.clone(), false)
             } else if let Some(x) = file(".tabl.xml") {
                 match tabl_ddl_from_xml(x, &ident.name) {
-                    Ok((ddl, mut ws)) => {
-                        warnings.append(&mut ws);
-                        ddl
+                    Ok(mut t) => {
+                        warnings.append(&mut t.warnings);
+                        (t.ddl, t.is_structure)
                     }
                     Err(e) => return Err(vec![format!("TABL XML 重建失败: {e}")]),
                 }
             } else {
                 return Err(vec!["输入缺 .tabl.ddl 或 .tabl.xml".into()]);
             };
+            let (ddl, is_structure) = ddl;
+            let ot = if is_structure {
+                ObjectType::Structure
+            } else {
+                ObjectType::Table
+            };
             import_source_object_inner(
                 sys,
                 adt,
-                ObjectType::Table,
+                ot,
                 &ident.name,
                 "",
                 &ddl,
@@ -1293,7 +1336,8 @@ mod tests {
     /// （fixture 是 A4H 816 真机序列化）。
     #[test]
     fn tabl_ddl_reconstruction_matches_live_shape() {
-        let (ddl, warnings) = tabl_ddl_from_xml(TABL_XML, "ZSOBJ_DEMO").expect("应重建成功");
+        let t = tabl_ddl_from_xml(TABL_XML, "ZSOBJ_DEMO").expect("应重建成功");
+        let (ddl, warnings) = (t.ddl, t.warnings);
         assert!(
             ddl.contains("@EndUserText.label : 'sample table for export fixtures'"),
             "{ddl}"
@@ -1313,6 +1357,36 @@ mod tests {
         assert!(ddl.contains("value : abap.char(50);"), "{ddl}");
         // DD09L 技术设置缺口显式可见
         assert!(warnings.iter().any(|w| w.contains("DD09L")), "{warnings:?}");
+    }
+
+    /// INTTAB（结构）形态：abap2xlsx 真机 XML——`define structure` + 仅两条
+    /// 标注 + ROLLNAME 引用字段（含具名嵌套结构 COMPTYPE=S），无 key/not-null。
+    #[test]
+    fn tabl_ddl_inttab_rebuilds_as_structure() {
+        const INTTAB_XML: &str =
+            include_str!("../tests/fixtures/abapgit/zexcel_drawing_position.tabl.xml");
+        let t = tabl_ddl_from_xml(INTTAB_XML, "ZEXCEL_DRAWING_POSITION").expect("应重建成功");
+        assert!(t.is_structure);
+        assert!(
+            t.ddl.contains("define structure zexcel_drawing_position {"),
+            "{}",
+            t.ddl
+        );
+        assert!(
+            !t.ddl.contains("tableCategory"),
+            "结构不得带表级标注: {}",
+            t.ddl
+        );
+        assert!(!t.ddl.contains("key "), "结构字段无键语义: {}", t.ddl);
+        assert!(
+            t.ddl.contains("from : zexcel_drawing_location;"),
+            "嵌套结构字段: {}",
+            t.ddl
+        );
+        assert!(
+            t.warnings.iter().all(|w| !w.contains("DD09L")),
+            "结构无 DD09L 警告"
+        );
     }
 
     #[test]
