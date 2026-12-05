@@ -684,10 +684,15 @@ curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/zip" 
 curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/xml" --data-binary @zsobj_demo.tabl.xml
 ```
 
-- **永远网关原生**（不调 abapGit 的 deserialize——那会绕过网关写钩子：registry 自动注册、SDK 描述缓存失效、连接排空都会丢）：解析 → 既有写管道（create-if-missing → write → activate，支持 dry_run）→ **回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」工作流的产品化。
-- 族语义：CLAS/INTF/PROG 主源直写；DDLS 写 `.ddls.asddls`；TABL 从 abapGit XML 的 DD03P 字段重建 `define table` DDL（DD09L 技术设置 DDL 无法表达 → warning）；FUGR = 组壳 + 组 XML 逐 FM（`REMOTE_CALL=R` → `rfc_enabled`；经典注释块源码由写管道自动转 SEDI）。
-- 已知边界——全部在 `warnings[]` 显式可见，不静默：TPOOL / CLAS 方法描述 / SOTR / 表技术设置 / 组 include 内容不迁移（本版本 ADT 无组 include 写通道——abapGit 自己也是靠 SAP 端 `INSERT REPORT`，非 remote）；描述仅新建时写入。
-- 与包级导入同门禁：`read_only` 部署 403 `READ_ONLY`（dry_run 豁免）、32MB body 上限、多系统 scoping（`/api/s/{system}/import/object/...`）、`transport=` 绑定。
+- **双引擎**（`engine=native|abapgit`，默认 native）：
+  - **native**（默认，永远可用）——不调 abapGit 的 deserialize：解析 → 既有写管道（create-if-missing → write → activate，支持 dry_run）→ **回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」工作流的产品化。网关写钩子（registry 自动注册、SDK 描述缓存失效）完整生效。
+  - **abapgit**（可选；系统须装有 abapGit）——classrun 直调 `zcl_abapgit_objects=>deserialize`（**进程内**）：与 GUI 跑的是同一套代码，进程内经典 API 全放行——组 include 走 `INSERT REPORT`、类继承元数据走 SEO、MSAG 走经典 DDIC、以及 ADT 通道拒收的 DDIC 名（A4H 云开发 flavor 的 "Select a shorter name" 墙：18 字符结构在此通道畅通）。与 GUI 同为 repo 驱动：包上无 repo → 临时离线 repo（随建随删）；已有离线 repo → 复用（GUI Import-zip 语义：远端文件集被替换）；已有**在线** repo → files 模式拒绝（保护 git 绑定 repo 的远端态——拉全量请用 `mode=pull`）。
+  - `mode=pull`（仅 abapgit 引擎）：对包上的在线 repo 执行 `refresh()` + `deserialize()`——GUI 的 Pull 按钮变成 API。在 SAP 内部从 git URL 拉取远端全量文件集、按依赖序反序列化、末尾一次性批量激活（跨引用自解；body 可为空——入参文件集被忽略）。
+  - 覆盖决策（`is_checks-overwrite`）自动全 yes——GUI 确认对话框的自动化版。`activate=false` 不可表达（激活是 deserialize 内部尾步）——有 warning 说明；批量激活因跨引用失败的**对象已创建**（未激活），靠后续激活收敛。
+  - 代价明说：abapgit 引擎绕过网关写钩子——经它导入 FUGR/FUNC 后需 `POST /api/admin/reload` 刷新 SDK 描述缓存（响应带提示）。
+- 族语义（native 引擎）：CLAS/INTF/PROG 主源直写；DDLS 写 `.ddls.asddls`；TABL 从 abapGit XML 的 DD03P 字段重建 `define table` DDL（DD09L 技术设置 DDL 无法表达 → warning）；FUGR = 组壳 + 组 XML 逐 FM（`REMOTE_CALL=R` → `rfc_enabled`；经典注释块源码由写管道自动转 SEDI）。
+- 已知边界——全部在 `warnings[]` 显式可见，不静默：native 引擎不迁移 TPOOL / CLAS 方法描述 / SOTR / 表技术设置 / 组 include 内容（abapgit 引擎全部迁移）；native 描述仅新建时写入。DDIC 结构编辑器对象（doma/dtel/ttyp）走 abapgit 引擎或包级导入，不走本端点 native 路径。
+- 与包级导入同门禁：`read_only` 部署 403 `READ_ONLY`（dry_run 豁免；engine=abapgit 在只读系统 409——classrun 即写）、32MB body 上限、多系统 scoping（`/api/s/{system}/import/object/...`）、`transport=` 绑定。
 
 ### 12. Agent 运行面（sapcli 借鉴，v0.21）
 
