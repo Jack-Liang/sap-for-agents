@@ -110,7 +110,7 @@ cp .env.example .env        # 然后编辑 .env 填入 SAP 连接参数
 
 # 5. 验证（新开一个终端）
 curl http://127.0.0.1:3000/health
-# → {"status":"ok"}
+# → {"status":"ok","version":"0.24.0"}
 ```
 
 ### 方式二：Docker（部署）
@@ -200,7 +200,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | `SAP_LISTEN_ADDR` | ❌ | `127.0.0.1:3000` | HTTP 服务监听地址 |
 | `SAP_POOL_SIZE` | ❌ | `8` | SAP 连接池上限（并发调用数），≥1 |
 | `SAP_POOL_IDLE_VALIDATE_SECS` | ❌ | `30` | 空闲连接借出前校验阈值（秒）：空闲超过该时长的连接，借出前先 `RFC_PING` 校验（僵尸连接丢弃重建），空闲后的首批请求不再撞 `RFC_INVALID_HANDLE`。`0` = 禁用校验。背景：连接死亡与 SAP 是否重启无关——网关空闲断连策略（`gw/conn_disconnect`，依系统配置而异）、笔记本休眠/唤醒、Docker/VM 暂停恢复、VPN 重连、防火墙/NAT 空闲超时都会**静默**产生半开连接，池端收不到任何通知 |
-| `SAP_READ_ONLY` | ❌ | _(关闭)_ | 只读模式（`1`/`true`/`yes`/`on`）：网关自身写端点——`/api/objects` 的 `PUT source` 与 `POST replace`、`/api/adt` 非读方法——返回 `403 READ_ONLY`。`POST syntax`（不落库）与 `POST /api/rfc` 不受影响（RFC 无法按函数名可靠区分读写，SAP 端授权才是真正的边界） |
+| `SAP_READ_ONLY` | ❌ | _(关闭)_ | 只读模式（`1`/`true`/`yes`/`on`）：**SAP 对象面默认拒绝**——`/api/adt`、`/api/objects`、`/api/import`、`/api/cts`、`/api/abap/run` 上除 GET/HEAD 外的一切请求返回 `403 READ_ONLY`（未知 POST 动作也拦：fail-closed），外加调试变量写。显式只读动作放行：objects `syntax`/`grep`、`abap/format`、aunit/atc/osql/table-read、调试观察面（断点/栈/步进）。配置面（`/api/setup`、`/api/settings`、`/api/registry`、`/api/admin/**`）与 SAP 执行面（`/api/rfc`、`/api/invokes`、`/mcp`）**不在**此开关范围——网关配置有自己的 admin 门，SAP 端授权才是执行边界。可经 `PUT /api/settings` 运行期切换 |
 | `SAP_REQUEST_TIMEOUT_SECS` | ❌ | `60` | 单次 SAP 调用全局超时（秒），≥1；超时返回 504。`/api/rfc` 可用请求体 `timeout_secs` per-request 覆盖 |
 | `SAP_MODE` | ❌ | `full` | 运行档位（`runtime`）：网关收缩为纯消费方运行时——只保留 `GET /api/registry`、`POST /api/invokes/{alias}` 与公开页/探针；其余 `/api/*` 与 `/mcp` 返回 `403 RUNTIME_MODE`（见 `/api/version` → `capabilities.mode`）。默认 `full` = Agent 工作台 |
 | `SAP_REGISTRY_FILE` | ❌ | `./registry.json` | API 注册表文件（v0.12，Agent 跨会话记忆）：经网关成功写入的 remote-enabled 函数自动登记为 `draft` 条目（`GET /api/registry`）；删除函数对象时条目转墓碑。本地 JSON、跨重启存活、不依赖 SAP；文件损坏时自动备份为 `.corrupt-<时间戳>` 并以空表启动 |
@@ -211,6 +211,12 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | `SAP_SYSTEMS_FILE` | ❌ | `./sap_systems.toml` | 多系统配置文件（v0.16）。不存在 → 由上面的 `SAP_*` 变量合成单系统（与旧版行为一致）；存在 → 系统集合完全由该文件定义（`.env` 的 `SAP_ASHOST` 一族被忽略，启动日志有提示）。详见下方[多系统](#多系统-v016) |
 | `SAP_SETUP` | ❌ | _(开启)_ | 引导式配置开关（v0.17）：`off`/`false`/`0`/`no` 禁用 `POST /api/setup/system`（Agent 引导配置的写入面返回 `403 SETUP_DISABLED`；公开的 `GET /api/setup` 状态查询保留）。锁定部署可关闭 |
 | `SAP_OPEN_BROWSER` | ❌ | _(开启)_ | 自动在默认浏览器打开引导页（v0.17）。**只在未配置模式**生效（双击下载的二进制 → 浏览器自动打开 `http://127.0.0.1:3000/setup`，页面提供可复制的 Agent 交接文字）；已配置的部署从不弹窗。`off` 关闭（服务器/无头环境） |
+| `SAP_API_KEY` | ❌ | _(关闭)_ | `/api/*` 的 Bearer token（见 §3 认证一节）；任何非回环部署都应设置。可经 `PUT /api/settings` 运行期切换 |
+| `SAP_ADT_BASE_URL` | ❌ | `http://<ashost>:50000` | ADT 通道基地址（`/api/adt/**`、`/api/dumps*`、导航/测试/调试/cts）；显式空串禁用 ADT。按系统覆盖：`sap_systems.toml` 的 `[systems.<name>.adt]` |
+| `SAP_DRAIN_SECS` | ❌ | `5` | 优雅停机排空窗口（秒）：`/ready` 转 503 + `Retry-After`，在途请求跑完再退；`0` = 立即停机 |
+| `SAP_GATEWAY_FILE` | ❌ | `./sap_gateway.toml` | 热设置落盘文件（`PUT /api/settings` 写入处；明文存 API key——保持 0600） |
+| `SAP_OAUTH_STATE_FILE` | ❌ | `./sap_oauth_state.json` | OAuth authorization_code 的 refresh token 存放处（BTP trial 流程；0600） |
+| `SAP_SDK_HOST_PATH` | ❌ | — | 仅 Docker：Linux SDK 目录在**宿主机**的绝对路径，挂载进容器 `/app/nwrfcsdk`（见上文 Docker 一节） |
 
 > **生产部署提示**：不要把 `.env` 放进镜像层。用容器编排系统的密钥注入（K8s Secret / Docker Swarm secret）替代。
 
@@ -287,7 +293,7 @@ curl -H "Authorization: Bearer $SAP_API_KEY" \
   http://127.0.0.1:3000/api/functions/BAPI_USER_GETLIST
 ```
 
-> ⚠️ 一旦把服务暴露到网络（`SAP_LISTEN_ADDR=0.0.0.0` 或 Docker 部署），**务必**设置 `SAP_API_KEY`。否则任何能访问端口的人都能以 `SAP_USER` 的权限调用任意 RFC。失败返回 `401 {"code":401,"message":"..."}` + `WWW-Authenticate: Bearer`。
+> ⚠️ 一旦把服务暴露到网络（`SAP_LISTEN_ADDR=0.0.0.0` 或 Docker 部署），**务必**设置 `SAP_API_KEY`。否则任何能访问端口的人都能以 `SAP_USER` 的权限调用任意 RFC。失败返回 `401 {"error":{"code":401,"key":"AUTH_INVALID","message":"..."}}` + `WWW-Authenticate: Bearer`。
 
 ### 3.1 健康检查与就绪探针
 
@@ -327,10 +333,10 @@ curl -H "Authorization: Bearer $SAP_API_KEY" \
 ```json
 {
   "name": "sap-for-agents",
-  "version": "0.10.0",
-  "commit": "0fa6d6b",
-  "capabilities": { "auth": false, "read_only": false, "adt": true, "rate_limit_rps": null },
-  "latest": { "version": "0.11.0", "url": "https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.11.0", "update_available": true },
+  "version": "0.24.0",
+  "commit": "332f225",
+  "capabilities": { "mode": "full", "auth": false, "read_only": false, "adt": true, "debug": true, "registry": true, "setup": true, "rate_limit_rps": null },
+  "latest": { "version": "0.25.0", "url": "https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.25.0", "update_available": true },
   "sap": { "sysid": "A4H", "release": "816", "host": "vhcala4h", "os": "Linux", "destination": "vhcala4hci_A4H_00", "client": "001" }
 }
 ```
@@ -612,10 +618,13 @@ console.log(await r.json());
 | `403 Forbidden` | SAP 授权检查失败 | SAP 25 |
 | `404 Not Found` | 函数 / DDIC 不存在；路由不存在 | SAP 17，或 SAP 5 + key `FU_NOT_FOUND`/`NOT_FOUND`；网关 `ROUTE_NOT_FOUND` |
 | `405 Method Not Allowed` | 方法不匹配（如 POST 到 GET 端点） | 网关路由层 `METHOD_NOT_ALLOWED` |
+| `409 Conflict` | 对象被他人/他会话锁定（EU510）；交付端口签名漂移；setup 系统名已存在；对象不可经 ADT 修改；并发调试会话 | 网关 `OBJECT_LOCKED` / `SIGNATURE_STALE` / `SETUP_NAME_EXISTS` / `OBJECT_NOT_MODIFIABLE` / `DEBUG_SESSION_EXISTS` |
+| `412 Precondition Failed` | 无锁 DDIC 写入的 etag 冲突（读取后源码被改过；重读再试） | 网关 `ETAG_CONFLICT` |
 | `422 Unprocessable Entity` | 请求体缺必填字段 | axum 反序列化 `JSON_INVALID` |
 | `429 Too Many Requests` | 限流超限（`SAP_RATE_LIMIT_RPS`） | 网关限流层 `RATE_LIMITED` |
 | `500 Internal Server Error` | ABAP 运行时失败、内存不足、未知 | SAP 3/11 等 |
 | `502 Bad Gateway` | 通信失败、连接被对端关闭 | SAP 1/6 |
+| `503 Service Unavailable` | SAP 不可达 / 未配置 / SYSID 冲突隔离；ADT 未启用；连接池耗尽；未鉴权开放部署的 setup 写锁定 | 网关 `SYSTEM_UNREACHABLE` / `SYSTEM_NOT_CONFIGURED` / `SYSTEM_SYSID_CONFLICT` / `ADT_DISABLED` / `POOL_EXHAUSTED` / `SETUP_LOCKED` |
 | `504 Gateway Timeout` | SAP 侧超时；网关全局 / per-request 超时 | SAP 9；网关超时 |
 
 ### 6.2 错误响应体
@@ -625,9 +634,10 @@ console.log(await r.json());
 ```json
 {
   "error": {
-    "code": 404,
-    "key": "FU_NOT_FOUND",
-    "message": "..."
+    "code": 409,
+    "key": "SIGNATURE_STALE",
+    "message": "...",
+    "hint": "SDK 函数描述符缓存滞后于最新签名；调用 POST /api/admin/reload 刷新缓存（无需重启进程）"
   }
 }
 ```
@@ -637,6 +647,7 @@ console.log(await r.json());
 | `code` | **HTTP 状态码**（同响应状态行；调用方按此做粗粒度分流）。注意：不是 SAP 内部 RC |
 | `key` | 机器码：SAP 错误 key（如 `FU_NOT_FOUND`、`RFC_COMMUNICATION_FAILURE`）或网关 key（`AUTH_INVALID` / `JSON_INVALID` / `RATE_LIMITED` / `METHOD_NOT_ALLOWED` / `ROUTE_NOT_FOUND` / `PATTERN_EMPTY`） |
 | `message` | 人读描述（可能含 SAP 原始消息文本） |
+| `hint` | 可选的自愈提示（v0.23.1）：已知高频错误的下一步动作——`SIGNATURE_STALE` → `POST /api/admin/reload`；`OBJECT_LOCKED` → 对象可能已挂在另一个传输请求（传该号）或等锁释放；`ADT_DISABLED` → 配置该系统的 `adt.base_url`。无已知提示时缺省 |
 
 > 💡 `code` = HTTP 状态码（SAP 内部 RC 不暴露给调用方）。按 `code` 做粗粒度处理，按 `key` 做精细分支。
 
@@ -788,7 +799,7 @@ src/
 | 需求 | 状态 / 改造方向 |
 |---|---|
 | 鉴权 | ✅ 已实现（可选 `SAP_API_KEY` Bearer 鉴权，常量时间比对，`auth.rs`；探针与文档页始终免鉴权） |
-| 连接池 acquire 超时 | ✅ 已实现（`ACQUIRE_TIMEOUT=120s`，池耗尽时调用方不再永久挂起） |
+| 连接池 acquire 超时 | ✅ 已实现（acquire 上限 = `min(120s, 请求超时 − grace)`，池耗尽时以 `503 POOL_EXHAUSTED` 快速失败而非拖过请求超时） |
 | 表/结构体输出按真实类型读 | ✅ 已实现（`FieldSpec.auto=true` 时按 INT/FLOAT/INT8/Base64 读） |
 | HTTP 错误码语义化 | ✅ 已实现（按 SAP RC 映射 400/403/404/500/502/504，见 [§6.1](#61-http-状态码)） |
 | HTTP 输入校验 + DoS 防护 | ✅ 已实现（`validate_func_name` 格式/长度、`max_len` clamp、`table_inputs` 行数上界、`table_outputs`/`read_return` 输出行数上限 10000） |
@@ -817,20 +828,24 @@ src/
 
 ## 10. 发布新版本（维护者）
 
-1. 提交所有改动，本地构建确认通过：
+1. 提交所有改动，本地门禁全过（CI 逐条强制）：
    ```bash
-   cargo test                  # 单元测试（无需 SAP，CI 默认跑这个）
+   cargo fmt --check                          # 格式门禁（fmt job）
+   cargo clippy --all-targets -- -D warnings  # lint 门禁——cargo check/test 不报这些，必跑
+   cargo test                                 # 单元测试（无需 SAP）
    cargo build --release
+   python3 scripts/check_docs_bilingual.py    # README/AGENTS 中英一致性
    # 有真实 SAP 环境时，额外跑集成测试（tests/，标记 #[ignore]）：
    # DYLD_LIBRARY_PATH=./nwrfcsdk/lib/darwin-aarch64 cargo test -- --ignored
    ```
-2. 更新 `Cargo.toml` 里的 `version` 字段（如 `0.2.0` → `0.3.0`）
-3. 打 tag 并推送，CI 自动构建 Linux/macOS/Windows 二进制并上传到 GitHub Release：
+2. 在 [`CHANGELOG.md`](./CHANGELOG.md) 顶部追加一节（对齐既有条目格式）
+3. 更新 `Cargo.toml` 里的 `version` 字段（如 `0.2.0` → `0.3.0`）
+4. 打 tag 并推送，CI 自动构建 Linux/macOS/Windows 二进制并上传到 GitHub Release：
    ```bash
    git tag v0.3.0
    git push origin v0.3.0
    ```
-4. Windows 二进制由 CI 自动产出（`.def` + `lib.exe` 生成 stub 导入库绕过 MSVC 链接限制），
+5. Windows 二进制由 CI 自动产出（`.def` + `lib.exe` 生成 stub 导入库绕过 MSVC 链接限制），
    无需维护者手工构建。如需本地复现 CI 的 stub 链接，可在「x64 Native Tools Command Prompt」中：
    ```powershell
    lib /def:sapnwrfc.def /machine:x64 /out:nwrfcsdk\lib\windows-x86_64\sapnwrfc.lib

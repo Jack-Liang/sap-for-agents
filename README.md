@@ -109,7 +109,7 @@ cp .env.example .env        # then edit .env and fill in SAP connection params
 
 # 5. Verify (in a new terminal)
 curl http://127.0.0.1:3000/health
-# → {"status":"ok"}
+# → {"status":"ok","version":"0.24.0"}
 ```
 
 ### Option 2: Docker (deployment)
@@ -200,7 +200,7 @@ All configuration goes through environment variables, written to `.env` in the p
 | `SAP_LISTEN_ADDR` | ❌ | `127.0.0.1:3000` | HTTP service listen address |
 | `SAP_POOL_SIZE` | ❌ | `8` | SAP connection pool cap (number of concurrent calls), ≥1 |
 | `SAP_POOL_IDLE_VALIDATE_SECS` | ❌ | `30` | Idle-validate threshold in seconds: connections idle longer than this are `RFC_PING`-validated (zombie connections discarded and rebuilt) before being handed out, so the first requests after an idle period no longer hit `RFC_INVALID_HANDLE`. `0` disables validation. Background: connection death has nothing to do with SAP restarts — gateway idle-disconnect policies (`gw/conn_disconnect`, system-dependent), laptop sleep/wake, Docker/VM pause+resume, VPN reconnects and firewall/NAT idle timeouts all create **silent** half-open connections; the pool never gets notified |
-| `SAP_READ_ONLY` | ❌ | _(off)_ | Read-only mode (`1`/`true`/`yes`/`on`): the gateway's own write endpoints — `/api/objects` `PUT source` and `POST replace`, plus non-read `/api/adt` methods — return `403 READ_ONLY`. `POST syntax` (nothing stored) and `POST /api/rfc` are unaffected (RFC calls cannot be reliably classified as read/write; SAP-side authorizations remain the real boundary) |
+| `SAP_READ_ONLY` | ❌ | _(off)_ | Read-only mode (`1`/`true`/`yes`/`on`): the **SAP object plane goes deny-by-default** — everything except GET/HEAD under `/api/adt`, `/api/objects`, `/api/import`, `/api/cts` and `/api/abap/run` returns `403 READ_ONLY` (unknown POST actions included — fail-closed), plus debug variable writes. Explicitly read-only actions stay open: objects `syntax`/`grep`, `abap/format`, aunit/atc/osql/table-read, and the debug observe face (breakpoints/stack/stepping). The config plane (`/api/setup`, `/api/settings`, `/api/registry`, `/api/admin/**`) and SAP execution (`/api/rfc`, `/api/invokes`, `/mcp`) are **not** covered by this switch — gateway config has its own admin gate, and SAP-side authorizations remain the execution boundary. Runtime-switchable via `PUT /api/settings` |
 | `SAP_REQUEST_TIMEOUT_SECS` | ❌ | `60` | Global timeout in seconds for a single SAP call, ≥1; returns 504 on timeout. `/api/rfc` accepts a per-request `timeout_secs` in the body to override it |
 | `SAP_MODE` | ❌ | `full` | Runtime profile (`runtime`): shrinks the gateway to a pure consumer runtime — only `GET /api/registry`, `POST /api/invokes/{alias}` and public pages/probes stay; everything else under `/api/*` and `/mcp` returns `403 RUNTIME_MODE` (see `/api/version` → `capabilities.mode`). Default `full` = the agent workbench |
 | `SAP_REGISTRY_FILE` | ❌ | `./registry.json` | API registry file (v0.12, cross-session memory for agents): every remote-enabled FM successfully written through the gateway is auto-registered as a `draft` entry (`GET /api/registry`); deleting the FM tombstones its entry. Local JSON, survives restarts, independent of SAP; a corrupt file is backed up (`.corrupt-<ts>`) and the gateway starts with an empty registry |
@@ -211,6 +211,12 @@ All configuration goes through environment variables, written to `.env` in the p
 | `SAP_SYSTEMS_FILE` | ❌ | `./sap_systems.toml` | Multi-system config file (v0.16). Absent → single system synthesized from the `SAP_*` vars above (behavior identical to previous versions). Present → the set of systems is defined entirely by this file (the `SAP_ASHOST` family in `.env` is ignored; a startup log line notes this). See [Multiple systems](#multiple-systems-v016) below |
 | `SAP_SETUP` | ❌ | _(on)_ | Guided-setup switch (v0.17): `off`/`false`/`0`/`no` disables `POST /api/setup/system` (the write side of agent-guided configuration returns `403 SETUP_DISABLED`; the public `GET /api/setup` status stays). Lock down locked-down deployments |
 | `SAP_OPEN_BROWSER` | ❌ | _(on)_ | Auto-open the guided-setup page in the default browser (v0.17). Only ever fires in **unconfigured mode** (double-click the downloaded binary → browser opens `http://127.0.0.1:3000/setup` with copyable agent-handoff text); configured deployments never pop a browser. `off` disables for headless/server runs |
+| `SAP_API_KEY` | ❌ | _(off)_ | Bearer token for all `/api/*` (see [§3 Authentication](#authentication-optional)); set it on any non-loopback deployment. Runtime-switchable via `PUT /api/settings` |
+| `SAP_ADT_BASE_URL` | ❌ | `http://<ashost>:50000` | ADT channel base URL (`/api/adt/**`, `/api/dumps*`, navigation/tests/debug/cts); an explicit empty string disables ADT. Per-system override: `sap_systems.toml` `[systems.<name>.adt]` |
+| `SAP_DRAIN_SECS` | ❌ | `5` | Graceful-shutdown drain window (seconds): `/ready` answers 503 + `Retry-After` while in-flight requests finish; `0` = stop immediately |
+| `SAP_GATEWAY_FILE` | ❌ | `./sap_gateway.toml` | Hot-settings persistence file (`PUT /api/settings` writes here; holds the API key in plaintext — keep it 0600) |
+| `SAP_OAUTH_STATE_FILE` | ❌ | `./sap_oauth_state.json` | OAuth authorization_code refresh-token store (BTP trial flows; 0600) |
+| `SAP_SDK_HOST_PATH` | ❌ | — | Docker only: absolute **host** path of the Linux SDK directory, mounted into the container at `/app/nwrfcsdk` (see [Option 2: Docker](#option-2-docker-deployment)) |
 
 > **Production deployment tip**: do not bake `.env` into the image layer. Use your orchestration system's secret injection (K8s Secret / Docker Swarm secret) instead.
 
@@ -287,7 +293,7 @@ curl -H "Authorization: Bearer $SAP_API_KEY" \
   http://127.0.0.1:3000/api/functions/BAPI_USER_GETLIST
 ```
 
-> ⚠️ As soon as you expose the service to a network (`SAP_LISTEN_ADDR=0.0.0.0` or Docker deployment), **always** set `SAP_API_KEY`. Otherwise anyone who can reach the port can invoke any RFC with the privileges of `SAP_USER`. Failure returns `401 {"code":401,"message":"..."}` + `WWW-Authenticate: Bearer`.
+> ⚠️ As soon as you expose the service to a network (`SAP_LISTEN_ADDR=0.0.0.0` or Docker deployment), **always** set `SAP_API_KEY`. Otherwise anyone who can reach the port can invoke any RFC with the privileges of `SAP_USER`. Failure returns `401 {"error":{"code":401,"key":"AUTH_INVALID","message":"..."}}` + `WWW-Authenticate: Bearer`.
 
 ### 3.1 Liveness and readiness probes
 
@@ -327,10 +333,10 @@ One call answers everything an agent would otherwise learn by hitting 401/403/50
 ```json
 {
   "name": "sap-for-agents",
-  "version": "0.10.0",
-  "commit": "0fa6d6b",
-  "capabilities": { "auth": false, "read_only": false, "adt": true, "rate_limit_rps": null },
-  "latest": { "version": "0.11.0", "url": "https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.11.0", "update_available": true },
+  "version": "0.24.0",
+  "commit": "332f225",
+  "capabilities": { "mode": "full", "auth": false, "read_only": false, "adt": true, "debug": true, "registry": true, "setup": true, "rate_limit_rps": null },
+  "latest": { "version": "0.25.0", "url": "https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.25.0", "update_available": true },
   "sap": { "sysid": "A4H", "release": "816", "host": "vhcala4h", "os": "Linux", "destination": "vhcala4hci_A4H_00", "client": "001" }
 }
 ```
@@ -611,10 +617,13 @@ The server maps HTTP status codes by error source so callers can distinguish "ca
 | `403 Forbidden` | SAP authorization check failed | SAP 25 |
 | `404 Not Found` | Function / DDIC not found; route doesn't exist | SAP 17, or SAP 5 + key `FU_NOT_FOUND`/`NOT_FOUND`; gateway `ROUTE_NOT_FOUND` |
 | `405 Method Not Allowed` | Method mismatch (e.g. POST to a GET endpoint) | gateway routing layer `METHOD_NOT_ALLOWED` |
+| `409 Conflict` | Object locked by another editor/session (EU510); delivery-port signature drift; setup name exists; object not ADT-modifiable; concurrent debug session | gateway `OBJECT_LOCKED` / `SIGNATURE_STALE` / `SETUP_NAME_EXISTS` / `OBJECT_NOT_MODIFIABLE` / `DEBUG_SESSION_EXISTS` |
+| `412 Precondition Failed` | etag conflict on lock-free DDIC writes (source changed since your read; re-read and retry) | gateway `ETAG_CONFLICT` |
 | `422 Unprocessable Entity` | Request body missing a required field | axum deserialization `JSON_INVALID` |
 | `429 Too Many Requests` | Rate limit exceeded (`SAP_RATE_LIMIT_RPS`) | gateway rate-limit layer `RATE_LIMITED` |
 | `500 Internal Server Error` | ABAP runtime failure, out of memory, unknown | SAP 3/11 etc. |
 | `502 Bad Gateway` | Communication failure, connection closed by peer | SAP 1/6 |
+| `503 Service Unavailable` | SAP unreachable / not configured / SYSID-conflict quarantine; ADT disabled; pool exhausted; setup locked on open unauthenticated deployments | gateway `SYSTEM_UNREACHABLE` / `SYSTEM_NOT_CONFIGURED` / `SYSTEM_SYSID_CONFLICT` / `ADT_DISABLED` / `POOL_EXHAUSTED` / `SETUP_LOCKED` |
 | `504 Gateway Timeout` | SAP-side timeout; gateway global / per-request timeout | SAP 9; gateway timeout |
 
 ### 6.2 Error response body
@@ -624,9 +633,10 @@ All errors share the shape:
 ```json
 {
   "error": {
-    "code": 404,
-    "key": "FU_NOT_FOUND",
-    "message": "..."
+    "code": 409,
+    "key": "SIGNATURE_STALE",
+    "message": "...",
+    "hint": "SDK descriptor cache lags the latest signature; POST /api/admin/reload to refresh it (no process restart needed)"
   }
 }
 ```
@@ -636,6 +646,7 @@ All errors share the shape:
 | `code` | **HTTP status code** (same as the response status line; callers use this for coarse branching). Note: not the SAP internal RC |
 | `key` | Machine code: an SAP error key (e.g. `FU_NOT_FOUND`, `RFC_COMMUNICATION_FAILURE`) or a gateway key (`AUTH_INVALID` / `JSON_INVALID` / `RATE_LIMITED` / `METHOD_NOT_ALLOWED` / `ROUTE_NOT_FOUND` / `PATTERN_EMPTY`) |
 | `message` | Human-readable description (may include the original SAP message text) |
+| `hint` | Optional self-healing hint (v0.23.1): the actionable next step for known high-frequency errors — `SIGNATURE_STALE` → `POST /api/admin/reload`; `OBJECT_LOCKED` → the object may already sit in another transport (pass that number) or wait for the lock; `ADT_DISABLED` → configure the system's `adt.base_url`. Absent when no hint is known |
 
 > 💡 `code` = HTTP status code (the SAP internal RC is not exposed to callers). Branch coarsely on `code`, finely on `key`.
 
@@ -787,7 +798,7 @@ src/
 | Need | Status / Direction |
 |---|---|
 | Authentication | ✅ Implemented (optional `SAP_API_KEY` Bearer auth, constant-time compare, `auth.rs`; probes & doc pages always open) |
-| Connection-pool acquire timeout | ✅ Implemented (`ACQUIRE_TIMEOUT=120s`; callers no longer hang forever when the pool is exhausted) |
+| Connection-pool acquire timeout | ✅ Implemented (acquire cap = `min(120s, request timeout − grace)`; pool exhaustion fails fast with `503 POOL_EXHAUSTED` instead of outliving the request timeout) |
 | Read table/structure outputs by true type | ✅ Implemented (with `FieldSpec.auto=true`, read as INT/FLOAT/INT8/Base64) |
 | Semantic HTTP error codes | ✅ Implemented (maps SAP RC to 400/403/404/500/502/504; see [§6.1](#61-http-status-codes)) |
 | HTTP input validation + DoS protection | ✅ Implemented (`validate_func_name` format/length, `max_len` clamping, `table_inputs` row-count upper bound, `table_outputs`/`read_return` output row cap of 10,000) |
@@ -816,20 +827,24 @@ Full details (how it works, SM59 configuration, the webhook protocol, examples) 
 
 ## 10. Releasing a New Version (Maintainers)
 
-1. Commit all changes and confirm a local build passes:
+1. Commit all changes and pass the local gates (CI enforces each of these):
    ```bash
-   cargo test                  # unit tests (no SAP needed; CI runs these by default)
+   cargo fmt --check                          # format gate (fmt job)
+   cargo clippy --all-targets -- -D warnings  # lint gate — cargo check/test do NOT report these
+   cargo test                                 # unit tests (no SAP needed)
    cargo build --release
+   python3 scripts/check_docs_bilingual.py    # README/AGENTS EN↔zh-CN consistency
    # With a real SAP environment, additionally run integration tests (tests/, marked #[ignore]):
    # DYLD_LIBRARY_PATH=./nwrfcsdk/lib/darwin-aarch64 cargo test -- --ignored
    ```
-2. Bump the `version` field in `Cargo.toml` (e.g. `0.2.0` → `0.3.0`)
-3. Tag and push; CI automatically builds Linux/macOS/Windows binaries and uploads them to the GitHub Release:
+2. Add a section at the top of [`CHANGELOG.md`](./CHANGELOG.md) (match the existing entries' format)
+3. Bump the `version` field in `Cargo.toml` (e.g. `0.2.0` → `0.3.0`)
+4. Tag and push; CI automatically builds Linux/macOS/Windows binaries and uploads them to the GitHub Release:
    ```bash
    git tag v0.3.0
    git push origin v0.3.0
    ```
-4. Windows binaries are produced by CI automatically (a `.def` + `lib.exe` generates a stub import library to work around the MSVC linking restriction), so maintainers don't need to build by hand. To reproduce CI's stub linking locally, run this in an "x64 Native Tools Command Prompt":
+5. Windows binaries are produced by CI automatically (a `.def` + `lib.exe` generates a stub import library to work around the MSVC linking restriction), so maintainers don't need to build by hand. To reproduce CI's stub linking locally, run this in an "x64 Native Tools Command Prompt":
    ```powershell
    lib /def:sapnwrfc.def /machine:x64 /out:nwrfcsdk\lib\windows-x86_64\sapnwrfc.lib
    cargo build --release
