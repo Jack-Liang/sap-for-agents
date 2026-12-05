@@ -184,8 +184,7 @@ async fn list_requests_handler(
     {
         Ok(r) if (200..300).contains(&r.status) => {
             let xml = String::from_utf8_lossy(&r.body);
-            extract_cts_config_uri(&xml)
-                .filter(|u| crate::navigate::adt_rel_from_uri(u).is_ok())
+            extract_cts_config_uri(&xml).filter(|u| crate::navigate::adt_rel_from_uri(u).is_ok())
         }
         _ => None,
     };

@@ -122,9 +122,11 @@ mod tests {
         assert_eq!(truncate_at_boundary(&s3, 300), s3);
         // 恰好对齐但超上限：不回退、全量保留前 max_bytes 字节
         let s4 = "你".repeat(101); // 303 字节
-        assert_eq!(truncate_at_boundary(&s4, 300), format!("{}…", "你".repeat(100)));
+        assert_eq!(
+            truncate_at_boundary(&s4, 300),
+            format!("{}…", "你".repeat(100))
+        );
         // 全 ASCII 回归
         assert_eq!(truncate_at_boundary(&"x".repeat(400), 300).len(), 303); // 300 + 3 字节省略号
     }
-
 }

@@ -119,7 +119,9 @@ const OAUTH_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 /// 防止 `…/oauth/token/oauth/token` 这种双重拼接。
 pub(crate) fn oauth_token_base(token_url: &str) -> String {
     let base = token_url.trim_end_matches('/');
-    base.strip_suffix("/oauth/token").unwrap_or(base).to_string()
+    base.strip_suffix("/oauth/token")
+        .unwrap_or(base)
+        .to_string()
 }
 
 /// token 端点全 URL（`{base}/oauth/token`，base 见 [`oauth_token_base`]）。
@@ -554,7 +556,9 @@ impl AdtEndpoint {
     }
 
     /// 插件产物 → (额外请求头, 额外 Cookie 串)。非 Plugin 形态返回空。
-    pub(crate) async fn plugin_extras(&self) -> Result<(Vec<(String, String)>, Option<String>), RfcError> {
+    pub(crate) async fn plugin_extras(
+        &self,
+    ) -> Result<(Vec<(String, String)>, Option<String>), RfcError> {
         if !matches!(self.auth, AuthState::Plugin(..)) {
             return Ok((Vec::new(), None));
         }
@@ -811,15 +815,17 @@ impl AdtEndpoint {
     /// 401 重试（`get_raw` 内建）。200 级 = 可用；其余状态/网络错误 = 不可达。
     /// 不做语义校验——body 内容无关紧要，能拿到响应就是通道健康。
     pub(crate) async fn ping(&self) -> Result<(), RfcError> {
-        let (status, _, _) = self
-            .get_raw("discovery", "application/atomsvc+xml")
-            .await?;
+        let (status, _, _) = self.get_raw("discovery", "application/atomsvc+xml").await?;
         if (200..300).contains(&status) {
             Ok(())
         } else {
             Err(RfcError {
                 code: -1,
-                status: if status == 401 || status == 403 { 503 } else { 502 },
+                status: if status == 401 || status == 403 {
+                    503
+                } else {
+                    502
+                },
                 message: format!("ADT 探测失败（HTTP {status}）"),
                 key: "ADT_PING_FAILED".into(),
             })
@@ -1733,12 +1739,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ep = AdtEndpoint::new(
-            &format!("http://{addr}"),
-            "u",
-            "p",
-            Duration::from_secs(5),
-        );
+        let ep = AdtEndpoint::new(&format!("http://{addr}"), "u", "p", Duration::from_secs(5));
         assert!(ep.ping().await.is_ok(), "200 → ping Ok");
 
         // 500 mock → ping Err（ADT_PING_FAILED）
@@ -1749,12 +1750,7 @@ mod tests {
         let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
-        let ep2 = AdtEndpoint::new(
-            &format!("http://{addr2}"),
-            "u",
-            "p",
-            Duration::from_secs(5),
-        );
+        let ep2 = AdtEndpoint::new(&format!("http://{addr2}"), "u", "p", Duration::from_secs(5));
         let e = ep2.ping().await.unwrap_err();
         assert_eq!(e.key, "ADT_PING_FAILED");
         assert_eq!(e.status, 502);

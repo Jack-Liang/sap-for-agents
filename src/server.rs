@@ -10,24 +10,23 @@
 
 use crate::api::{InvokeRequest, InvokeResponse};
 use crate::error::RfcError;
-use crate::systems::{Sap, Scope};
-use axum::response::IntoResponse;
-use axum::{routing::post, Json, Router};
 use crate::runtime::{
     begin_drain, drain_secs, is_draining, metrics_render, rate_limit_check, run_blocking,
     run_invoke_and_log, runtime_mode_active, SharedState,
 };
-use std::sync::Arc;
-use std::time::Duration;
+use crate::server_functions::{
+    ddic_field_handler, ddic_type_handler, dump_detail_handler, dumps_grouped_handler,
+    dumps_list_handler, function_route_dispatcher, openapi_dynamic_handler, program_source_handler,
+    search_functions_handler, table_read_handler,
+};
 use crate::server_objects::{
     object_delete_handler, object_get_handler, object_post_handler, object_write_handler,
 };
-use crate::server_functions::{
-    ddic_field_handler, ddic_type_handler, dump_detail_handler, dumps_grouped_handler,
-    dumps_list_handler, function_route_dispatcher, openapi_dynamic_handler,
-    program_source_handler, search_functions_handler, table_read_handler,
-};
-
+use crate::systems::{Sap, Scope};
+use axum::response::IntoResponse;
+use axum::{routing::post, Json, Router};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// runtime 档位下该请求是否放行（纯函数，便于单测）。
 /// 放行面：注册表读（GET，消费方发现）+ 平坦调用；其余 /api/* 与 /mcp 全拦。
@@ -171,9 +170,6 @@ async fn read_only_guard(
     }
     Ok(next.run(req).await)
 }
-
-
-
 
 /// 仅静态路由（不依赖 SAP 连接池）：首页 / Agent 文档 / 健康检查。
 /// 供集成测试用，无需构造 pool 即可验证这几个端点。
@@ -1050,16 +1046,11 @@ async fn function_invoke_handler(
     Ok(resp)
 }
 
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-
-
 
     #[test]
     fn runtime_mode_allows_only_delivery_port() {
@@ -1086,7 +1077,6 @@ mod tests {
         assert!(!runtime_mode_allows(&post, "/mcp"));
         // 非业务路径（公开页）不经此守卫（挂载在 api 路由层内）
     }
-
 
     fn put_method() -> axum::http::Method {
         axum::http::Method::PUT
@@ -1263,46 +1253,176 @@ mod tests {
         // (期望拦截, 方法, 路径, 说明)
         let cases: &[(bool, Method, &str, &str)] = &[
             // —— /api/adt/**（代理：写方法全拦，读放行）——
-            (true, Method::POST, "/api/adt/oo/classes/zcl_x/source/main", "adt POST 写"),
+            (
+                true,
+                Method::POST,
+                "/api/adt/oo/classes/zcl_x/source/main",
+                "adt POST 写",
+            ),
             (true, Method::PUT, "/api/adt/oo/classes/zcl_x", "adt PUT"),
-            (true, Method::DELETE, "/api/adt/oo/classes/zcl_x", "adt DELETE"),
-            (true, Method::PATCH, "/api/adt/ddic/domains/zdom", "adt PATCH"),
-            (true, Method::POST, "/api/adt/activation", "adt POST 无例外（编排走内部通道不经此路由）"),
+            (
+                true,
+                Method::DELETE,
+                "/api/adt/oo/classes/zcl_x",
+                "adt DELETE",
+            ),
+            (
+                true,
+                Method::PATCH,
+                "/api/adt/ddic/domains/zdom",
+                "adt PATCH",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/adt/activation",
+                "adt POST 无例外（编排走内部通道不经此路由）",
+            ),
             // —— /api/objects/**（PUT/DELETE 全拦；POST 白名单外默认拦）——
-            (true, Method::PUT, "/api/objects/prog/Z/source", "objects 全量写"),
-            (true, Method::DELETE, "/api/objects/func/Z_FM?group=ZG", "objects 删除"),
-            (true, Method::POST, "/api/objects/prog/Z/replace", "objects replace"),
-            (true, Method::POST, "/api/objects/prog/Z/create", "objects create"),
-            (true, Method::POST, "/api/objects/activate", "objects 批量激活"),
-            (true, Method::POST, "/api/objects/srvb/ZUI/publish", "srvb publish"),
-            (true, Method::POST, "/api/objects/prog/Z/rename", "未知动作默认拦（fail-closed）"),
-            (false, Method::POST, "/api/objects/prog/Z/syntax", "syntax 不落库"),
+            (
+                true,
+                Method::PUT,
+                "/api/objects/prog/Z/source",
+                "objects 全量写",
+            ),
+            (
+                true,
+                Method::DELETE,
+                "/api/objects/func/Z_FM?group=ZG",
+                "objects 删除",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/objects/prog/Z/replace",
+                "objects replace",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/objects/prog/Z/create",
+                "objects create",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/objects/activate",
+                "objects 批量激活",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/objects/srvb/ZUI/publish",
+                "srvb publish",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/objects/prog/Z/rename",
+                "未知动作默认拦（fail-closed）",
+            ),
+            (
+                false,
+                Method::POST,
+                "/api/objects/prog/Z/syntax",
+                "syntax 不落库",
+            ),
             (false, Method::POST, "/api/objects/grep", "grep 只读"),
-            (false, Method::GET, "/api/objects/class/Z/meta", "objects 读"),
+            (
+                false,
+                Method::GET,
+                "/api/objects/class/Z/meta",
+                "objects 读",
+            ),
             // —— /api/import/**（POST 全拦；dry_run 预检放行）——
             (true, Method::POST, "/api/import/package/ZP", "导入整批写"),
-            (false, Method::POST, "/api/import/package/ZP?dry_run=true", "导入预检零写入"),
-            (true, Method::POST, "/api/import/package/ZP?activate=false", "非 dry_run 仍拦"),
+            (
+                false,
+                Method::POST,
+                "/api/import/package/ZP?dry_run=true",
+                "导入预检零写入",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/import/package/ZP?activate=false",
+                "非 dry_run 仍拦",
+            ),
             // —— /api/cts/**（非 GET 全拦）——
             (true, Method::POST, "/api/cts/requests", "CTS 建"),
             (true, Method::PUT, "/api/cts/requests/A4HK900123", "CTS 改"),
-            (true, Method::DELETE, "/api/cts/requests/A4HK900123", "CTS 删"),
-            (true, Method::POST, "/api/cts/requests/A4HK900123/release", "CTS release"),
-            (true, Method::POST, "/api/s/prd/cts/requests", "作用域形态同拦"),
+            (
+                true,
+                Method::DELETE,
+                "/api/cts/requests/A4HK900123",
+                "CTS 删",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/cts/requests/A4HK900123/release",
+                "CTS release",
+            ),
+            (
+                true,
+                Method::POST,
+                "/api/s/prd/cts/requests",
+                "作用域形态同拦",
+            ),
             (false, Method::GET, "/api/cts/requests", "CTS 读放行"),
             // —— */abap/run（创建即写）——
             (true, Method::POST, "/api/abap/run", "临时执行创建对象"),
             (true, Method::POST, "/api/s/prd/abap/run", "作用域形态同拦"),
-            (false, Method::POST, "/api/abap/format", "Pretty-Printer 无落盘"),
+            (
+                false,
+                Method::POST,
+                "/api/abap/format",
+                "Pretty-Printer 无落盘",
+            ),
             // —— /api/debug/**（观察放行，变量写拦）——
-            (true, Method::PUT, "/api/debug/sessions/dbg-1/variables/LV_X", "调试变量写"),
-            (true, Method::PUT, "/api/s/a4h/debug/sessions/dbg-1/variables/LV_X", "作用域变量写"),
+            (
+                true,
+                Method::PUT,
+                "/api/debug/sessions/dbg-1/variables/LV_X",
+                "调试变量写",
+            ),
+            (
+                true,
+                Method::PUT,
+                "/api/s/a4h/debug/sessions/dbg-1/variables/LV_X",
+                "作用域变量写",
+            ),
             (false, Method::POST, "/api/debug/sessions", "listen 观察"),
-            (false, Method::POST, "/api/debug/sessions/dbg-1/control", "步进观察"),
-            (false, Method::POST, "/api/debug/breakpoints", "断点集（观察面）"),
-            (false, Method::DELETE, "/api/debug/breakpoints?all=true", "断点清（清理）"),
-            (false, Method::DELETE, "/api/debug/sessions/dbg-1", "会话清理"),
-            (false, Method::GET, "/api/debug/sessions/dbg-1/stack", "栈读"),
+            (
+                false,
+                Method::POST,
+                "/api/debug/sessions/dbg-1/control",
+                "步进观察",
+            ),
+            (
+                false,
+                Method::POST,
+                "/api/debug/breakpoints",
+                "断点集（观察面）",
+            ),
+            (
+                false,
+                Method::DELETE,
+                "/api/debug/breakpoints?all=true",
+                "断点清（清理）",
+            ),
+            (
+                false,
+                Method::DELETE,
+                "/api/debug/sessions/dbg-1",
+                "会话清理",
+            ),
+            (
+                false,
+                Method::GET,
+                "/api/debug/sessions/dbg-1/stack",
+                "栈读",
+            ),
             // —— 执行面：不受 read_only 守卫（SAP 授权是边界）——
             (false, Method::POST, "/api/rfc", "RFC 调用"),
             (false, Method::POST, "/api/invokes/z_calc", "交付端口"),
@@ -1317,7 +1437,12 @@ mod tests {
             (false, Method::POST, "/api/setup/system", "引导配置"),
             (false, Method::PUT, "/api/setup/system/a4h", "系统编辑"),
             (false, Method::PUT, "/api/setup/default", "切默认系统"),
-            (false, Method::POST, "/api/setup/system/btp/authorize", "OAuth 授权"),
+            (
+                false,
+                Method::POST,
+                "/api/setup/system/btp/authorize",
+                "OAuth 授权",
+            ),
             (false, Method::POST, "/api/admin/reload", "运行时重载"),
             (false, Method::PUT, "/api/registry/z_calc", "注册表记忆"),
             (false, Method::DELETE, "/api/registry/z_calc", "注册表删除"),
@@ -1336,10 +1461,6 @@ mod tests {
             );
         }
     }
-
-
-
-
 
     /// 读取 axum 响应 body 为 String
     async fn body_string(body: axum::body::Body) -> String {
@@ -1398,7 +1519,6 @@ mod tests {
         assert!(spec["paths"]["/api/rfc"].is_object());
         assert!(spec["paths"]["/api/functions/search"].is_object());
     }
-
 
     #[tokio::test]
     async fn agents_md_returns_markdown() {
@@ -1529,7 +1649,7 @@ mod tests {
                     snc: None,
                 },
                 adt: None,
-            adt_only: false,
+                adt_only: false,
                 pool_size: None,
                 idle_validate: None,
                 request_timeout: None,
@@ -1539,7 +1659,7 @@ mod tests {
             SystemSpec {
                 name: "prd".into(),
                 is_default: false,
-            adt_only: false,
+                adt_only: false,
                 conn_params: direct(),
                 auth: crate::systems::AuthConfig {
                     primary: crate::systems::AuthPrimary::Basic {

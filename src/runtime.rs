@@ -29,7 +29,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-
 /// 停机排空标志：置位后 `/ready` 一律 503 + `Retry-After`。
 ///
 /// 为什么需要它：`with_graceful_shutdown` 一收到信号就**立即停止 accept**，
@@ -79,8 +78,8 @@ pub fn init_metrics() {
         // （几十 ms 到数十 s）全落 +Inf，分位数插值失效——曾出现
         // quantile 0..0.999 全部报 0 而 sum/count 正常的误导输出。
         .set_buckets(&[
-            1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
-            10000.0, 30000.0, 60000.0,
+            1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0,
+            30000.0, 60000.0,
         ])
         .and_then(|b| b.install_recorder())
     {
@@ -514,8 +513,6 @@ pub(crate) fn ensure_rfc_available(sys: &SystemHandle) -> Result<(), RfcError> {
 /// 渲染当前 Prometheus 指标文本（server.rs 的 /metrics handler 调用；
 /// 未初始化返回空串）。
 pub(crate) fn metrics_render() -> String {
-
-
     METRICS_HANDLE.get().map(|h| h.render()).unwrap_or_default()
 }
 
@@ -583,5 +580,4 @@ mod tests {
         let req = InvokeRequest::default();
         assert_eq!(summarize_params(&req), "(无参数)");
     }
-
 }

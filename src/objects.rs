@@ -1319,15 +1319,21 @@ async fn create_object_adt(
 
     let (rel, _, _) = obj_type.creation(group);
     // blueSource/MSAG 创建契约不含 responsible（服务端自动记创建用户），不带更稳
-    let responsible = if obj_type.is_blue_ddic()
-        || matches!(obj_type, ObjectType::Bdef | ObjectType::Msag)
-    {
-        None
-    } else {
-        responsible
-    };
+    let responsible =
+        if obj_type.is_blue_ddic() || matches!(obj_type, ObjectType::Bdef | ObjectType::Msag) {
+            None
+        } else {
+            responsible
+        };
     let body = create_body_simple(obj_type, name, group, spec, responsible);
-    create_post_adt(adt, &rel, &body, transport, obj_type.creation_content_type()).await
+    create_post_adt(
+        adt,
+        &rel,
+        &body,
+        transport,
+        obj_type.creation_content_type(),
+    )
+    .await
 }
 
 /// 去重的包候选列表（首项显式给出，后接 fallback）。
@@ -3346,7 +3352,10 @@ pub async fn publish_service_binding(
         return Err(RfcError {
             code: -1,
             status: meta_resp.status,
-            message: format!("Service Binding {upper} 读取失败（HTTP {}）", meta_resp.status),
+            message: format!(
+                "Service Binding {upper} 读取失败（HTTP {}）",
+                meta_resp.status
+            ),
             key: "SRVB_READ_FAILED".into(),
         });
     }
@@ -3382,7 +3391,11 @@ pub async fn publish_service_binding(
 </adtcore:objectReferences>",
         xml_attr_escape(&upper)
     );
-    let job_action = if publish { "publishjobs" } else { "unpublishjobs" };
+    let job_action = if publish {
+        "publishjobs"
+    } else {
+        "unpublishjobs"
+    };
 
     // ② 按绑定版本选择发布通道
     let (resp, via) = if binding_version == "V2" {
@@ -3418,7 +3431,11 @@ pub async fn publish_service_binding(
                 &rel_ps,
                 &[],
                 None,
-                if publish { Some("application/json") } else { None },
+                if publish {
+                    Some("application/json")
+                } else {
+                    None
+                },
                 "application/json, application/xml, */*",
                 &[],
                 None,
@@ -3462,7 +3479,11 @@ pub async fn publish_service_binding(
         return Err(RfcError {
             code: -1,
             status: if resp.status >= 400 { resp.status } else { 502 },
-            message: format!("{action}（ADT 返回 {}）: {}", resp.status, truncate(&text, 400)),
+            message: format!(
+                "{action}（ADT 返回 {}）: {}",
+                resp.status,
+                truncate(&text, 400)
+            ),
             key: "SRVB_PUBLISH_FAILED".into(),
         });
     }
@@ -3628,7 +3649,11 @@ pub async fn read_message_class(
         return Err(RfcError {
             code: -1,
             status: resp.status,
-            message: format!("读取消息类失败（HTTP {}）: {}", resp.status, truncate(&xml, 300)),
+            message: format!(
+                "读取消息类失败（HTTP {}）: {}",
+                resp.status,
+                truncate(&xml, 300)
+            ),
             key: "MSAG_READ_FAILED".into(),
         });
     }
@@ -3751,7 +3776,11 @@ pub async fn write_message_class(
         return Err(RfcError {
             code: -1,
             status: if resp.status >= 400 { resp.status } else { 502 },
-            message: format!("写入消息类失败（ADT 返回 {}）: {}", resp.status, truncate(&body_text, 400)),
+            message: format!(
+                "写入消息类失败（ADT 返回 {}）: {}",
+                resp.status,
+                truncate(&body_text, 400)
+            ),
             key: "MSAG_WRITE_FAILED".into(),
         });
     }
@@ -3784,7 +3813,7 @@ pub async fn write_message_class(
 mod orchestration_tests {
     use super::*;
     use crate::systems::SystemHandle;
-    use crate::test_support::{MockAdt, xml};
+    use crate::test_support::{xml, MockAdt};
     use axum::extract::{Query, State};
     use axum::http::Method;
     use axum::response::Response;
@@ -3897,7 +3926,11 @@ mod orchestration_tests {
   </asx:values>
 </asx:abap>"#,
             handle.unwrap_or(""),
-            if handle.is_some() { "NoModification" } else { "" },
+            if handle.is_some() {
+                "NoModification"
+            } else {
+                ""
+            },
         )
     }
 
@@ -3905,9 +3938,10 @@ mod orchestration_tests {
         match sc.lock {
             LockReply::Granted => xml(200, lock_doc(Some(H), sc.corrnr)),
             LockReply::Conflict(status) => xml(status, LOCK_CONFLICT),
-            LockReply::Failed(status) => {
-                xml(status, "<html><body>Service temporarily unavailable</body></html>")
-            }
+            LockReply::Failed(status) => xml(
+                status,
+                "<html><body>Service temporarily unavailable</body></html>",
+            ),
             LockReply::NoHandle => xml(200, lock_doc(None, sc.corrnr)),
             LockReply::MappingError => xml(500, URI_MAPPING_ERROR),
         }
@@ -3931,8 +3965,7 @@ mod orchestration_tests {
             Some("LOCK") => {
                 let reject_modify = {
                     let mut g = sc.lock().unwrap_or_else(|e| e.into_inner());
-                    let reject =
-                        g.reject_modify_once && access_mode.as_deref() == Some("MODIFY");
+                    let reject = g.reject_modify_once && access_mode.as_deref() == Some("MODIFY");
                     if reject {
                         g.reject_modify_once = false;
                     }
@@ -4047,15 +4080,31 @@ mod orchestration_tests {
         // 锁 / 写 / 解锁三步在**同一个**编排会话里：stateful 头 + 会话 cookie
         // + 建立会话时签发的 token，三者缺一都会在真实 ICF 上得到 423
         for c in &calls[1..4] {
-            assert_eq!(c.header("x-sap-adt-sessiontype"), Some("stateful"), "{}", c.method);
-            assert_eq!(c.header("x-csrf-token"), Some("mock-token-1"), "{}", c.method);
+            assert_eq!(
+                c.header("x-sap-adt-sessiontype"),
+                Some("stateful"),
+                "{}",
+                c.method
+            );
+            assert_eq!(
+                c.header("x-csrf-token"),
+                Some("mock-token-1"),
+                "{}",
+                c.method
+            );
             let cookie = c.header("cookie").expect("会话步骤必须回传 cookie");
-            assert!(cookie.contains("sap-contextid=mock-ctx-1"), "cookie: {cookie}");
+            assert!(
+                cookie.contains("sap-contextid=mock-ctx-1"),
+                "cookie: {cookie}"
+            );
         }
         // 写：源码原文即请求体；锁柄与传输请求号随 query
         let put = &calls[2];
         assert_eq!(put.body_text(), SOURCE);
-        assert_eq!(put.header("content-type"), Some("text/plain; charset=utf-8"));
+        assert_eq!(
+            put.header("content-type"),
+            Some("text/plain; charset=utf-8")
+        );
         assert_eq!(put.query_value("lockHandle"), Some(H));
         assert_eq!(put.query_value("corrNr"), Some("A4HK900123"));
         // 解锁：同一把锁柄
@@ -4064,7 +4113,10 @@ mod orchestration_tests {
         let end = &calls[4];
         assert_eq!(end.header("x-sap-adt-sessiontype"), Some("stateless"));
         assert_eq!(end.header("x-csrf-token"), None);
-        assert!(end.header("cookie").unwrap().contains("sap-contextid=mock-ctx-1"));
+        assert!(end
+            .header("cookie")
+            .unwrap()
+            .contains("sap-contextid=mock-ctx-1"));
         // 激活：无会话要求——用的是共享缓存的新 token（mock-token-2），不是
         // 已结束的编排会话的那一套；对象引用指向对象容器（不是 source 子资源）
         let act = &calls[6];
@@ -4097,7 +4149,9 @@ mod orchestration_tests {
 
         // ③ 调用方显式指定：覆盖锁携带的请求号
         let (mock, sys) = start(Scenario::granted("A4HK900123")).await;
-        let out = write(&sys, Some("A4HK900999"), true).await.expect("写入应成功");
+        let out = write(&sys, Some("A4HK900999"), true)
+            .await
+            .expect("写入应成功");
         assert_eq!(out.transport_used.as_deref(), Some("A4HK900999"));
         assert_eq!(
             mock.calls_of(Method::PUT)[0].query_value("corrNr"),
@@ -4153,7 +4207,10 @@ mod orchestration_tests {
         })
         .await;
         let err = write(&sys, None, true).await.unwrap_err();
-        assert_eq!((err.status, err.key.as_str()), (409, "OBJECT_NOT_MODIFIABLE"));
+        assert_eq!(
+            (err.status, err.key.as_str()),
+            (409, "OBJECT_NOT_MODIFIABLE")
+        );
         assert_eq!(mock.sequence(), vec![GET_OBJ.to_string(), LOCK.to_string()]);
     }
 
@@ -4204,13 +4261,19 @@ mod orchestration_tests {
         assert!(!act.activation_executed);
         assert_eq!(act.problems.len(), 1);
         // 行号取 href 片段（line 属性恒为 1）
-        assert!(act.problems[0].starts_with("Line 18: "), "{:?}", act.problems);
+        assert!(
+            act.problems[0].starts_with("Line 18: "),
+            "{:?}",
+            act.problems
+        );
         // 激活之前锁已释放、会话已结束
         assert_eq!(
             mock.sequence().last(),
             Some(&format!("POST activation{ACT_QUERY}"))
         );
-        assert!(mock.sequence().contains(&format!("POST {REL}?_action=UNLOCK&lockHandle={H}")));
+        assert!(mock
+            .sequence()
+            .contains(&format!("POST {REL}?_action=UNLOCK&lockHandle={H}")));
     }
 
     #[tokio::test]
@@ -4243,15 +4306,24 @@ mod orchestration_tests {
 
         let seq = mock.sequence();
         assert_eq!(seq[0], GET_OBJ);
-        assert_eq!(seq[1], "POST programs/programs/ZFOO?_action=LOCK&accessMode=MODIFY");
-        assert_eq!(seq[2], "POST programs/programs/ZFOO?_action=LOCK&accessMode=EXCLUSIVE");
+        assert_eq!(
+            seq[1],
+            "POST programs/programs/ZFOO?_action=LOCK&accessMode=MODIFY"
+        );
+        assert_eq!(
+            seq[2],
+            "POST programs/programs/ZFOO?_action=LOCK&accessMode=EXCLUSIVE"
+        );
         assert_eq!(seq.len(), 8, "{seq:#?}");
         // 两次锁请求仍在同一编排会话里（token / cookie 不变）
         let calls = mock.calls();
         for c in &calls[1..3] {
             assert_eq!(c.header("x-sap-adt-sessiontype"), Some("stateful"));
             assert_eq!(c.header("x-csrf-token"), Some("mock-token-1"));
-            assert!(c.header("cookie").unwrap().contains("sap-contextid=mock-ctx-1"));
+            assert!(c
+                .header("cookie")
+                .unwrap()
+                .contains("sap-contextid=mock-ctx-1"));
         }
     }
 
@@ -4284,7 +4356,9 @@ mod orchestration_tests {
         );
         let posts = mock.calls_of(Method::POST);
         let activation = posts.last().expect("应有激活调用");
-        assert!(activation.body_text().contains("adtcore:uri=\"/sap/bc/adt/programs/programs/zfoo\""));
+        assert!(activation
+            .body_text()
+            .contains("adtcore:uri=\"/sap/bc/adt/programs/programs/zfoo\""));
     }
 
     #[tokio::test]
@@ -4293,7 +4367,16 @@ mod orchestration_tests {
 
         // package 没有源码资源
         let err = write_object_source_in(
-            &sys, ObjectType::Package, "ZPKG", "", "", None, true, false, None, None,
+            &sys,
+            ObjectType::Package,
+            "ZPKG",
+            "",
+            "",
+            None,
+            true,
+            false,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -4349,7 +4432,10 @@ mod tests {
     #[test]
     fn inactive_uri_match_normalizes_prefix_case_slash() {
         let base = "ddic/structures/ZDEMO";
-        assert!(inactive_uri_matches(base, "/sap/bc/adt/ddic/structures/zdemo"));
+        assert!(inactive_uri_matches(
+            base,
+            "/sap/bc/adt/ddic/structures/zdemo"
+        ));
         assert!(inactive_uri_matches(
             "/sap/bc/adt/ddic/structures/zdemo",
             "ddic/structures/ZDEMO/"
@@ -4723,8 +4809,14 @@ mod tests {
 
     #[test]
     fn sources_equivalent_ignores_crlf_and_trailing_newlines() {
-        assert!(sources_equivalent("REPORT z.\r\nWRITE 1.\r\n", "REPORT z.\nWRITE 1."));
-        assert!(!sources_equivalent("REPORT z.\nWRITE 1.", "REPORT z.\nWRITE 2."));
+        assert!(sources_equivalent(
+            "REPORT z.\r\nWRITE 1.\r\n",
+            "REPORT z.\nWRITE 1."
+        ));
+        assert!(!sources_equivalent(
+            "REPORT z.\nWRITE 1.",
+            "REPORT z.\nWRITE 2."
+        ));
     }
 
     #[test]
@@ -4734,7 +4826,10 @@ mod tests {
         let s2 = inject_regen_marker(&s1, ObjectType::Program);
         assert_eq!(s2.matches("*& regenerated by sap-for-agents ").count(), 1);
 
-        let ddl = inject_regen_marker("define view entity ZV as select from t000 { key mandt }", ObjectType::CdsView);
+        let ddl = inject_regen_marker(
+            "define view entity ZV as select from t000 { key mandt }",
+            ObjectType::CdsView,
+        );
         assert!(ddl.contains("// regenerated by sap-for-agents "));
     }
 
@@ -4746,11 +4841,26 @@ mod tests {
         assert_eq!(ObjectType::parse("srvb"), Some(ObjectType::Srvb));
         assert_eq!(ObjectType::parse("msag"), Some(ObjectType::Msag));
 
-        assert_eq!(ObjectType::Dcl.base_rel("ZDCL_DEMO", ""), "acm/dcl/sources/zdcl_demo");
-        assert_eq!(ObjectType::Bdef.base_rel("ZBDEF_DEMO", ""), "bo/behaviordefinitions/zbdef_demo");
-        assert_eq!(ObjectType::Srvd.base_rel("ZSRVD_DEMO", ""), "ddic/srvd/sources/zsrvd_demo");
-        assert_eq!(ObjectType::Srvb.base_rel("ZSRVB_DEMO", ""), "businessservices/bindings/zsrvb_demo");
-        assert_eq!(ObjectType::Msag.base_rel("ZMSG_DEMO", ""), "messageclass/zmsg_demo");
+        assert_eq!(
+            ObjectType::Dcl.base_rel("ZDCL_DEMO", ""),
+            "acm/dcl/sources/zdcl_demo"
+        );
+        assert_eq!(
+            ObjectType::Bdef.base_rel("ZBDEF_DEMO", ""),
+            "bo/behaviordefinitions/zbdef_demo"
+        );
+        assert_eq!(
+            ObjectType::Srvd.base_rel("ZSRVD_DEMO", ""),
+            "ddic/srvd/sources/zsrvd_demo"
+        );
+        assert_eq!(
+            ObjectType::Srvb.base_rel("ZSRVB_DEMO", ""),
+            "businessservices/bindings/zsrvb_demo"
+        );
+        assert_eq!(
+            ObjectType::Msag.base_rel("ZMSG_DEMO", ""),
+            "messageclass/zmsg_demo"
+        );
 
         assert!(ObjectType::Dcl.has_source());
         assert!(ObjectType::Bdef.has_source());
@@ -4806,9 +4916,9 @@ mod tests {
     fn normalize_function_source_chinese_comment_lines_safe() {
         // 回归：每行都做 "FUNCTION " 前缀判定，`* ` + 中文注释的第 9 字节
         // 落在多字节字符中间（`*`1+空格1+3N 布局）——修复前 &t[..9] 切片 panic
-        let src = "* 中文注释验证：这一行的第 9 字节在字符内\nFUNCTION z_test.\n  RETURN.\nENDFUNCTION.";
+        let src =
+            "* 中文注释验证：这一行的第 9 字节在字符内\nFUNCTION z_test.\n  RETURN.\nENDFUNCTION.";
         let out = normalize_function_source(src); // 修复前此处 panic
         assert!(out.contains("FUNCTION z_test."));
     }
-
 }

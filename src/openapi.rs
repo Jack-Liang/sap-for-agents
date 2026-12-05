@@ -980,8 +980,8 @@ mod tests {
         let mut missing = Vec::new();
         for p in paths.keys() {
             let n = norm(p);
-            let matched = exact_routes.contains(&n)
-                || wild_prefixes.iter().any(|pref| n.starts_with(pref));
+            let matched =
+                exact_routes.contains(&n) || wild_prefixes.iter().any(|pref| n.starts_with(pref));
             if !matched {
                 missing.push(p.clone());
             }

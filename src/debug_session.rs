@@ -71,10 +71,14 @@ impl DebugSession {
             csrf: Mutex::new(None),
         };
         // ① 建上下文（set-cookie 落 jar）
-        s.request(Method::GET, "discovery", &DebugRequest {
-            accept: "application/atomsvc+xml",
-            ..Default::default()
-        })
+        s.request(
+            Method::GET,
+            "discovery",
+            &DebugRequest {
+                accept: "application/atomsvc+xml",
+                ..Default::default()
+            },
+        )
         .await?
         .expect_success("discovery", 200)?;
         // ② 同会话签发 CSRF（带 stateful 头——无状态 fetch 会把 stateful 上下文挤掉）
@@ -163,7 +167,10 @@ impl DebugSession {
         let auth = self.ep.auth_header().await?;
         let (plugin_hdrs, plugin_cookie) = self.ep.plugin_extras().await?;
         // 插件可自带 Authorization——它优先于计算出的 auth_header（与 adt.rs 同规）
-        let auth = if plugin_hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+        let auth = if plugin_hdrs
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        {
             None
         } else {
             auth
@@ -183,9 +190,7 @@ impl DebugSession {
             .await?;
 
         // 403 = token 过期（或会话旋转）：同会话重签一次重试。仅写方法走这条。
-        if resp.status() == axum::http::StatusCode::FORBIDDEN.as_u16()
-            && is_write_method(&method)
-        {
+        if resp.status() == axum::http::StatusCode::FORBIDDEN.as_u16() && is_write_method(&method) {
             tracing::debug!("调试会话写请求 403，同会话重签 CSRF 后重试");
             let fresh = self.refresh_csrf().await?;
             resp = self
@@ -264,10 +269,14 @@ impl DebugSession {
     /// 轻量续租：有状态上下文闲置即有被 ICM 回收的风险（本机已知会话型抖动），
     /// 周期性打一发只读请求保活。失败 = 会话已死（调用方标 `session_lost`）。
     pub(crate) async fn keepalive(&self) -> Result<(), RfcError> {
-        self.request(Method::GET, "debugger/breakpoints", &DebugRequest {
-            accept: "*/*",
-            ..Default::default()
-        })
+        self.request(
+            Method::GET,
+            "debugger/breakpoints",
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
+        )
         .await?
         .expect_success("keepalive", 200)?;
         Ok(())
@@ -294,12 +303,18 @@ impl DebugSession {
 
     /// 吸收响应 `set-cookie`（name=value 截断；空值 = 服务端删除该 cookie）。
     fn absorb_set_cookies(&self, resp: &reqwest::Response) {
-        let Ok(mut jar) = self.cookies.lock() else { return };
+        let Ok(mut jar) = self.cookies.lock() else {
+            return;
+        };
         for raw in resp.headers().get_all("set-cookie") {
             let Ok(s) = raw.to_str() else { continue };
-            let Some((pair, _attrs)) = s.split_once(';') else { continue };
+            let Some((pair, _attrs)) = s.split_once(';') else {
+                continue;
+            };
             let pair = pair.trim();
-            let Some((name, value)) = pair.split_once('=') else { continue };
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
             let name = name.trim();
             if name.is_empty() {
                 continue;
@@ -342,7 +357,11 @@ pub(crate) fn adt_error_subtype(body: &[u8]) -> Option<String> {
     let j = rest.find('>')?;
     let end = rest[j + 1..].find('<')?;
     let v = rest[j + 1..j + 1 + end].trim();
-    if v.is_empty() { None } else { Some(v.to_string()) }
+    if v.is_empty() {
+        None
+    } else {
+        Some(v.to_string())
+    }
 }
 
 impl DebugResponse {
@@ -409,8 +428,14 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.eq_ignore_ascii_case("stateful"))
                 .unwrap_or(false),
-            csrf: h.get("x-csrf-token").and_then(|v| v.to_str().ok()).map(String::from),
-            cookie: h.get("cookie").and_then(|v| v.to_str().ok()).map(String::from),
+            csrf: h
+                .get("x-csrf-token")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from),
+            cookie: h
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from),
         }
     }
 
@@ -431,13 +456,20 @@ mod tests {
                     // 首次签发 contextid
                     let fresh = {
                         let mut c = st_disc.has_context.lock().unwrap();
-                        if *c { None } else { *c = true; Some("CTX1") }
+                        if *c {
+                            None
+                        } else {
+                            *c = true;
+                            Some("CTX1")
+                        }
                     };
                     let mut resp = "OK".into_response();
                     if let Some(ctx) = fresh {
                         resp.headers_mut().append(
                             "set-cookie",
-                            format!("sap-contextid={ctx}; Path=/; HttpOnly").parse().unwrap(),
+                            format!("sap-contextid={ctx}; Path=/; HttpOnly")
+                                .parse()
+                                .unwrap(),
                         );
                     }
                     resp
@@ -450,12 +482,14 @@ mod tests {
                     st_get.log.lock().unwrap().push(rec.clone());
                     // 上下文检查：无 stateful 头或无 cookie → 模拟 ICM 丢弃上下文
                     if !rec.stateful || !rec.cookie.map(|c| c.contains("CTX1")).unwrap_or(false) {
-                        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no session").into_response();
+                        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no session")
+                            .into_response();
                     }
                     if rec.csrf.as_deref() == Some("Fetch") {
                         let tok = st_get.token.lock().unwrap().clone();
                         let mut resp = "".into_response();
-                        resp.headers_mut().insert("x-csrf-token", tok.parse().unwrap());
+                        resp.headers_mut()
+                            .insert("x-csrf-token", tok.parse().unwrap());
                         return resp;
                     }
                     (axum::http::StatusCode::OK, "").into_response()
@@ -467,7 +501,8 @@ mod tests {
                     let rec = rec_from(&req);
                     st_post.log.lock().unwrap().push(rec.clone());
                     if !rec.stateful {
-                        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no session").into_response();
+                        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no session")
+                            .into_response();
                     }
                     let cur = st_post.token.lock().unwrap().clone();
                     match rec.csrf.as_deref() {
@@ -495,18 +530,32 @@ mod tests {
         let (st, base) = spawn_mock().await;
         let s = open_session(&base).await;
         // GET：带 cookie、带 stateful、无 CSRF
-        let r = s.request(Method::GET, "debugger/breakpoints", &DebugRequest {
-            accept: "*/*",
-            ..Default::default()
-        }).await.unwrap();
+        let r = s
+            .request(
+                Method::GET,
+                "debugger/breakpoints",
+                &DebugRequest {
+                    accept: "*/*",
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status, 200);
         // POST：带 CSRF（走默认 token T1）
-        let r = s.request(Method::POST, "debugger/breakpoints", &DebugRequest {
-            accept: "*/*",
-            content_type: Some("application/xml"),
-            body: Some(b"<x/>".as_slice()),
-            ..Default::default()
-        }).await.unwrap();
+        let r = s
+            .request(
+                Method::POST,
+                "debugger/breakpoints",
+                &DebugRequest {
+                    accept: "*/*",
+                    content_type: Some("application/xml"),
+                    body: Some(b"<x/>".as_slice()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status, 200);
 
         let log = st.log.lock().unwrap();
@@ -515,7 +564,11 @@ mod tests {
         assert!(disc.stateful, "discovery 必须带 stateful 头");
         for (i, rec) in log.iter().enumerate().skip(1) {
             assert!(rec.stateful, "第 {i} 个请求缺 stateful 头: {}", rec.path);
-            assert!(rec.cookie.as_deref().unwrap_or("").contains("CTX1"), "第 {i} 个请求缺 contextid cookie: {}", rec.path);
+            assert!(
+                rec.cookie.as_deref().unwrap_or("").contains("CTX1"),
+                "第 {i} 个请求缺 contextid cookie: {}",
+                rec.path
+            );
         }
         let gets: Vec<_> = log.iter().filter(|r| r.method == "GET").collect();
         // GET 不携带真 token（None = discovery 首跳；"Fetch" = CSRF 签发）
@@ -526,7 +579,11 @@ mod tests {
         );
         let posts: Vec<_> = log.iter().filter(|r| r.method == "POST").collect();
         assert_eq!(posts.len(), 1);
-        assert_eq!(posts[0].csrf.as_deref(), Some("T1"), "POST 必须带会话内签发的 CSRF");
+        assert_eq!(
+            posts[0].csrf.as_deref(),
+            Some("T1"),
+            "POST 必须带会话内签发的 CSRF"
+        );
     }
 
     /// 403 → 同会话重签 CSRF → 重试成功（token 已被服务端旋转到 T2）。
@@ -536,12 +593,19 @@ mod tests {
         let s = open_session(&base).await;
         // 服务端旋转 token：T1 → T2
         *st.token.lock().unwrap() = "T2".into();
-        let r = s.request(Method::POST, "debugger/breakpoints", &DebugRequest {
-            accept: "*/*",
-            content_type: Some("application/xml"),
-            body: Some(b"<x/>".as_slice()),
-            ..Default::default()
-        }).await.unwrap();
+        let r = s
+            .request(
+                Method::POST,
+                "debugger/breakpoints",
+                &DebugRequest {
+                    accept: "*/*",
+                    content_type: Some("application/xml"),
+                    body: Some(b"<x/>".as_slice()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status, 200, "403 后同会话重签应恢复");
         // 日志里应有 403 + 二次 Fetch + 重试成功
         let log = st.log.lock().unwrap();
@@ -567,10 +631,16 @@ mod tests {
     #[ignore]
     async fn live_a4h_channel_smoke() {
         let _ = dotenvy::dotenv();
-        let base = std::env::var("SAP_ADT_LIVE_BASE").unwrap_or_else(|_| "http://localhost:50000".into());
+        let base =
+            std::env::var("SAP_ADT_LIVE_BASE").unwrap_or_else(|_| "http://localhost:50000".into());
         let user = std::env::var("SAP_USER").unwrap_or_else(|_| "DEVELOPER".into());
         let passwd = std::env::var("SAP_PASSWD").expect("需要 SAP_PASSWD");
-        let ep = Arc::new(AdtEndpoint::new(&base, &user, &passwd, Duration::from_secs(30)));
+        let ep = Arc::new(AdtEndpoint::new(
+            &base,
+            &user,
+            &passwd,
+            Duration::from_secs(30),
+        ));
         let s = DebugSession::open(ep).await.expect("建会话");
         let ctx_before = s
             .cookies
@@ -600,15 +670,26 @@ mod tests {
             )
             .await
             .expect("断点 POST");
-        assert_eq!(r.status, 200, "断点 POST 应 200: {}", String::from_utf8_lossy(&r.body));
+        assert_eq!(
+            r.status,
+            200,
+            "断点 POST 应 200: {}",
+            String::from_utf8_lossy(&r.body)
+        );
 
         // 60s+ 慢速保活（4 × 15s，跨过常见 60s 闲置回收窗）
         for i in 0..4 {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            s.keepalive().await.unwrap_or_else(|e| panic!("保活第 {} 拍失败: {}", i + 1, e.message));
+            s.keepalive()
+                .await
+                .unwrap_or_else(|e| panic!("保活第 {} 拍失败: {}", i + 1, e.message));
         }
         let ctx_after = s.cookies.lock().unwrap().get("sap-contextid").cloned();
-        assert_eq!(ctx_after.as_deref(), Some(ctx_before.as_str()), "contextid 应全程不变");
+        assert_eq!(
+            ctx_after.as_deref(),
+            Some(ctx_before.as_str()),
+            "contextid 应全程不变"
+        );
 
         // 清场：POST 空断点集合（覆盖语义 = 清光），DELETE listener
         let clear = format!(
@@ -633,7 +714,10 @@ mod tests {
             .request(
                 Method::DELETE,
                 "debugger/listeners?debuggingMode=user&requestUser=DEVELOPER",
-                &DebugRequest { accept: "*/*", ..Default::default() },
+                &DebugRequest {
+                    accept: "*/*",
+                    ..Default::default()
+                },
             )
             .await
             .expect("摘 listener");

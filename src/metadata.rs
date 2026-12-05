@@ -148,7 +148,10 @@ impl MetadataCache {
     pub fn fill_fii(&self, func_name: &str, params: Vec<crate::api::FunctionParam>) {
         if let Ok(mut map) = self.fii.lock() {
             evict_if_full(&mut map, "FII 契约");
-            map.insert(func_name.to_uppercase(), (std::time::Instant::now(), params));
+            map.insert(
+                func_name.to_uppercase(),
+                (std::time::Instant::now(), params),
+            );
         }
     }
 
@@ -415,7 +418,10 @@ mod tests {
         assert_eq!(cache.fii_params("Z_A").unwrap().len(), 1);
         // 写钩子失效：签名变更后 TTL 内的旧契约不能再回给消费者
         cache.invalidate_function("z_a");
-        assert!(cache.fii_params("z_a").is_none(), "invalidate 应清 FII 条目");
+        assert!(
+            cache.fii_params("z_a").is_none(),
+            "invalidate 应清 FII 条目"
+        );
         // reload 全清
         cache.fill_fii("z_b", vec![param("IV_B")]);
         let _ = cache.clear_all();

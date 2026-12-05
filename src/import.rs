@@ -714,9 +714,10 @@ fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, String>, RfcError> {
         }
         // zip 9：name() 返回 Result<Cow<str>>（RUSTSEC-2026-0548 修复——
         // 本地头文件名可能与中央目录不一致），解码失败按坏 zip 拒收
-        let name = f.name().map(|n| n.trim_start_matches("./").to_string()).map_err(|e| {
-            import_err("IMPORT_ZIP_INVALID", &format!("zip 条目名解码失败: {}", e))
-        })?;
+        let name = f
+            .name()
+            .map(|n| n.trim_start_matches("./").to_string())
+            .map_err(|e| import_err("IMPORT_ZIP_INVALID", &format!("zip 条目名解码失败: {}", e)))?;
         let mut content = String::new();
         use std::io::Read as _;
         f.read_to_string(&mut content).map_err(|e| {

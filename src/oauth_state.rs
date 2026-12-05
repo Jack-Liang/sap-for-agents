@@ -26,7 +26,9 @@ pub fn init(path: PathBuf) {
 }
 
 fn path() -> PathBuf {
-    PATH.get().cloned().unwrap_or_else(|| PathBuf::from("sap_oauth_state.json"))
+    PATH.get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("sap_oauth_state.json"))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -80,11 +82,14 @@ fn write_store(store: &Store) -> Result<(), String> {
 pub fn store_refresh(system: &str, token: &str) -> Result<(), String> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = read_store().unwrap_or_default();
-    let entry = store.systems.entry(system.to_string()).or_insert_with(|| SystemEntry {
-        refresh_token: String::new(),
-        user: None,
-        authorized_at: None,
-    });
+    let entry = store
+        .systems
+        .entry(system.to_string())
+        .or_insert_with(|| SystemEntry {
+            refresh_token: String::new(),
+            user: None,
+            authorized_at: None,
+        });
     entry.refresh_token = token.to_string();
     write_store(&store)
 }
@@ -114,7 +119,10 @@ pub fn load_refresh(system: &str) -> Option<String> {
 
 /// 授权状态元数据（`GET /api/setup/system/{name}` 的 oauth 展示）。
 pub fn entry_info(system: &str) -> Option<(Option<String>, Option<String>)> {
-    read_store()?.systems.get(system).map(|e| (e.user.clone(), e.authorized_at.clone()))
+    read_store()?
+        .systems
+        .get(system)
+        .map(|e| (e.user.clone(), e.authorized_at.clone()))
 }
 
 /// 系统删除时清理对应条目（与 toml 删除同节奏；无条目静默）。

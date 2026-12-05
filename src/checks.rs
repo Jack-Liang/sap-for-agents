@@ -81,8 +81,7 @@ struct AunitBody {
 const AUNIT_RUN_CONTENT_TYPE: &str = "application/vnd.sap.adt.api.abapunit.run.v2+xml";
 const ACCEPT_AUNIT_RESULTS: &str = "application/vnd.sap.adt.api.abapunit.run-result.v1+xml";
 const ACCEPT_JUNIT_RESULTS: &str = "application/vnd.sap.adt.api.junit.run-result.v1+xml";
-const AUNIT_TESTRUNS_CONTENT_TYPE: &str =
-    "application/vnd.sap.adt.abapunit.testruns.config.v4+xml";
+const AUNIT_TESTRUNS_CONTENT_TYPE: &str = "application/vnd.sap.adt.abapunit.testruns.config.v4+xml";
 const ACCEPT_AUNIT_TESTRUNS: &str =
     "application/vnd.sap.adt.abapunit.testruns.result.v2+xml, application/xml, */*";
 const AUNIT_DEFAULT_TIMEOUT: u64 = 120;
@@ -930,10 +929,9 @@ fn parse_coverage_statements_xml(xml: &str) -> Vec<CoverageStatementsBlock> {
                 cur_stmt_executed = Some(exec);
             }
             "objectReference" if cur_name.is_some() && e.parent_is("statement") => {
-                if let (Some(exec), Some(line)) = (
-                    cur_stmt_executed,
-                    e.attr("uri").and_then(parse_start_line),
-                ) {
+                if let (Some(exec), Some(line)) =
+                    (cur_stmt_executed, e.attr("uri").and_then(parse_start_line))
+                {
                     if exec {
                         cur_exec.insert(line);
                     } else {

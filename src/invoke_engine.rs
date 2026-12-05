@@ -5,12 +5,12 @@
 //! 的独立模块只为 3 个包装函数不值得）。
 
 use crate::api::{
-    validate_func_name, InvokeRequest, InvokeResponse, ScalarValue, MAX_OUTPUT_ROWS,
-    MAX_TABLE_ROWS, DEFAULT_CHAR_LEN,
+    validate_func_name, InvokeRequest, InvokeResponse, ScalarValue, DEFAULT_CHAR_LEN,
+    MAX_OUTPUT_ROWS, MAX_TABLE_ROWS,
 };
-use crate::function::RfcFunction;
 use crate::connection::RfcConnection;
 use crate::error::RfcError;
+use crate::function::RfcFunction;
 use crate::systems::SystemHandle;
 use base64::{engine::general_purpose, Engine as _};
 use std::collections::HashMap;
@@ -466,7 +466,6 @@ fn resolve_meta(
 mod tests {
     use super::*;
     use crate::api::{TypedScalar, TypedScalarKind};
-
 
     /// 记录读取操作的 mock reader，按预置值返回。
     struct MockReader {

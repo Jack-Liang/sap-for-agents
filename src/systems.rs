@@ -75,15 +75,26 @@ pub struct SncConfig {
 impl SncConfig {
     /// 是否至少给了一个字段（空表 = 没配）。
     fn is_present(&self) -> bool {
-        self.qop.is_some() || self.myname.is_some() || self.partnername.is_some() || self.lib.is_some()
+        self.qop.is_some()
+            || self.myname.is_some()
+            || self.partnername.is_some()
+            || self.lib.is_some()
     }
     /// 拼 SDK 键值对（给出哪个拼哪个）。
     fn to_conn_params(&self) -> Vec<(&'static str, String)> {
         let mut v = Vec::new();
-        if let Some(x) = &self.qop { v.push(("SNC_QOP", x.clone())); }
-        if let Some(x) = &self.myname { v.push(("SNC_MYNAME", x.clone())); }
-        if let Some(x) = &self.partnername { v.push(("SNC_PARTNERNAME", x.clone())); }
-        if let Some(x) = &self.lib { v.push(("SNC_LIB", x.clone())); }
+        if let Some(x) = &self.qop {
+            v.push(("SNC_QOP", x.clone()));
+        }
+        if let Some(x) = &self.myname {
+            v.push(("SNC_MYNAME", x.clone()));
+        }
+        if let Some(x) = &self.partnername {
+            v.push(("SNC_PARTNERNAME", x.clone()));
+        }
+        if let Some(x) = &self.lib {
+            v.push(("SNC_LIB", x.clone()));
+        }
         v
     }
 }
@@ -149,7 +160,6 @@ impl AuthConfig {
             })
             .unwrap_or_else(|| "AGENT".to_string())
     }
-
 }
 
 /// ADT 通道 TLS 素材（与鉴权正交）。
@@ -361,7 +371,11 @@ impl AuthConfig {
             let token_url = interpolate(&o.token_url, ctx)?;
             let client_id = interpolate(&o.client_id, ctx)?;
             let client_secret = interpolate(&o.client_secret, ctx)?;
-            for (k, v) in [("token_url", &token_url), ("client_id", &client_id), ("client_secret", &client_secret)] {
+            for (k, v) in [
+                ("token_url", &token_url),
+                ("client_id", &client_id),
+                ("client_secret", &client_secret),
+            ] {
                 if v.trim().is_empty() {
                     return Err(format!("{ctx}.oauth.{k} 为空串"));
                 }
@@ -719,14 +733,13 @@ fn synth_from_env(cfg: &AppConfig) -> SystemSpec {
             // env 语义（config.rs 已解析）：None=禁用 → spec 里显式 Some("")
             base_url: cfg.adt_base_url.clone().or_else(|| Some(String::new())),
             // 凭据与连接一致 → None = 继承系统级 auth；不同 → 覆盖
-            auth: adt_overridden
-                .then(|| AuthConfig {
-                    primary: AuthPrimary::Basic {
-                        user: cfg.adt_user.clone(),
-                        passwd: cfg.adt_passwd.clone(),
-                    },
-                    snc: None,
-                }),
+            auth: adt_overridden.then(|| AuthConfig {
+                primary: AuthPrimary::Basic {
+                    user: cfg.adt_user.clone(),
+                    passwd: cfg.adt_passwd.clone(),
+                },
+                snc: None,
+            }),
             tls: None,
         })
     } else {
@@ -947,7 +960,11 @@ impl SystemHandle {
     /// RFC 侧是 lazy 池（只记录参数，首次借出才建连——不触 FFI）；`adt`
     /// 通常指向进程内 mock（见 `test_support::MockAdt`）。
     #[cfg(test)]
-    pub(crate) fn for_test(name: &str, host: &str, adt: Option<Arc<crate::adt::AdtEndpoint>>) -> Self {
+    pub(crate) fn for_test(
+        name: &str,
+        host: &str,
+        adt: Option<Arc<crate::adt::AdtEndpoint>>,
+    ) -> Self {
         let params = vec![
             ("ASHOST", host.to_string()),
             ("SYSNR", "00".to_string()),
@@ -957,7 +974,11 @@ impl SystemHandle {
         ];
         Self {
             name: name.into(),
-            pool: Arc::new(RfcConnectionPool::lazy(params.clone(), 2, Duration::from_secs(30))),
+            pool: Arc::new(RfcConnectionPool::lazy(
+                params.clone(),
+                2,
+                Duration::from_secs(30),
+            )),
             adt,
             adt_only: false,
             adt_connected: AtomicBool::new(false),
@@ -1082,8 +1103,7 @@ impl SystemHandle {
     /// [`crate::string_utils::truncate_at_boundary`]——字节直切多字节中文
     /// 会 panic，gw3000.log 实证 316 次）。
     pub fn set_connect_error(&self, err: Option<String>) {
-        let truncated =
-            err.map(|e| crate::string_utils::truncate_at_boundary(&e, 300));
+        let truncated = err.map(|e| crate::string_utils::truncate_at_boundary(&e, 300));
         if let Ok(mut slot) = self.last_connect_error.write() {
             *slot = truncated;
         }
@@ -1442,7 +1462,11 @@ pub(crate) fn make_handle(spec: &SystemSpec, cfg: &AppConfig) -> Arc<SystemHandl
         meta: crate::metadata::MetadataCache::new(),
         read_only,
         // ADT-only 系统：合成占位 auth（basic）不外显——如实用 "adt-only"
-        auth: if spec.adt_only { "adt-only" } else { spec.auth.mode() },
+        auth: if spec.adt_only {
+            "adt-only"
+        } else {
+            spec.auth.mode()
+        },
         adt_only: spec.adt_only,
         adt_connected: AtomicBool::new(false),
         request_timeout: spec.request_timeout,
@@ -1601,9 +1625,7 @@ pub async fn probe_system(sys: Arc<SystemHandle>) {
     let s = sys.clone();
     let info = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || {
-            s.pool.with_connection(|conn| conn.system_info())
-        }),
+        tokio::task::spawn_blocking(move || s.pool.with_connection(|conn| conn.system_info())),
     )
     .await;
     match info {
@@ -1910,8 +1932,14 @@ passwd = "pw"
         assert!(!specs[0].is_default);
         // 单系统未标记 → 隐式默认（load_specs 的规则，这里模拟同一分支）
         specs[0].is_default = true;
-        assert!(specs[0].conn_params.iter().any(|(k, v)| *k == "ASHOST" && v == "vhcala4h"));
-        assert!(specs[0].conn_params.iter().any(|(k, v)| *k == "USER" && v == "dev"));
+        assert!(specs[0]
+            .conn_params
+            .iter()
+            .any(|(k, v)| *k == "ASHOST" && v == "vhcala4h"));
+        assert!(specs[0]
+            .conn_params
+            .iter()
+            .any(|(k, v)| *k == "USER" && v == "dev"));
         assert_eq!(specs[0].auth.mode(), "basic");
     }
 
@@ -2001,11 +2029,16 @@ ashost = "h"
         };
         const BASIC: &str = "[systems.ok.auth.basic]\nuser=\"u\"\npasswd=\"p\"\n";
         // 名字非法（大写）
-        assert!(mk("[systems.Bad]\n[BAD.auth.basic]\nuser=\"u\"\npasswd=\"p\"\nashost=\"h\"\nsysnr=\"00\"").is_err());
+        assert!(mk(
+            "[systems.Bad]\n[BAD.auth.basic]\nuser=\"u\"\npasswd=\"p\"\nashost=\"h\"\nsysnr=\"00\""
+        )
+        .is_err());
         // 缺 auth 块
         assert!(mk("[systems.ok]\nashost=\"h\"\nsysnr=\"00\"").is_err());
         // auth 块缺 basic
-        assert!(mk("[systems.ok]\nashost=\"h\"\nsysnr=\"00\"\n[systems.ok.auth]\nsnc = {}").is_err());
+        assert!(
+            mk("[systems.ok]\nashost=\"h\"\nsysnr=\"00\"\n[systems.ok.auth]\nsnc = {}").is_err()
+        );
         // ASHOST 无 SYSNR
         assert!(mk(format!("[systems.ok]\nashost=\"h\"\n{BASIC}").as_str()).is_err());
         // 无连接目标
@@ -2063,18 +2096,21 @@ ashost = "h"
             assert!(probe_due(&sys, interval), "fails={fails} 应到期");
         }
         // 失败第 4 次 → 退避 ×2 个周期：刚失败完不到 2 个周期 → 跳过；满 2 个周期 → 到期
-        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 1, Ordering::SeqCst);
+        sys.probe_fails
+            .store(PROBE_BACKOFF_AFTER + 1, Ordering::SeqCst);
         *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
         assert!(!probe_due(&sys, interval), "×2 退避期内应跳过");
         *sys.probe_last_at.write().unwrap() =
             Some(std::time::Instant::now() - Duration::from_secs(121));
         assert!(probe_due(&sys, interval), "退避期满应到期");
         // 指数增长：第 6 次失败 → ×8；第 7 次起封顶 ×10
-        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 3, Ordering::SeqCst);
+        sys.probe_fails
+            .store(PROBE_BACKOFF_AFTER + 3, Ordering::SeqCst);
         *sys.probe_last_at.write().unwrap() =
             Some(std::time::Instant::now() - Duration::from_secs(60 * 7));
         assert!(!probe_due(&sys, interval), "×8 退避期内应跳过");
-        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 4, Ordering::SeqCst);
+        sys.probe_fails
+            .store(PROBE_BACKOFF_AFTER + 4, Ordering::SeqCst);
         *sys.probe_last_at.write().unwrap() =
             Some(std::time::Instant::now() - Duration::from_secs(599));
         assert!(!probe_due(&sys, interval), "封顶 ×10 = 600s 未满应跳过");
@@ -2212,16 +2248,14 @@ ashost = "h"
         sso2.adt = Some(AdtConfig {
             base_url: None,
             auth: Some(AuthConfig {
-                primary: AuthPrimary::Sso2 {
-                    ticket: "t".into(),
-                },
+                primary: AuthPrimary::Sso2 { ticket: "t".into() },
                 snc: None,
             }),
             tls: None,
         });
         assert!(build_adt(&sso2, Duration::from_secs(5)).is_some());
     }
-        #[test]
+    #[test]
     fn replace_remove_and_set_default_mutate_registry() {
         let cfg = test_cfg(vec![]);
         let reg = build_registry(vec![], &cfg);
@@ -2299,9 +2333,7 @@ mod auth_tests {
         };
         assert_eq!(basic.mode(), "basic");
         let sso2_snc = AuthConfig {
-            primary: AuthPrimary::Sso2 {
-                ticket: "t".into(),
-            },
+            primary: AuthPrimary::Sso2 { ticket: "t".into() },
             snc: Some(SncConfig {
                 partnername: Some("p:CN=x".into()),
                 ..Default::default()
@@ -2345,9 +2377,7 @@ mod auth_tests {
                 user: "u".into(),
                 passwd: "p".into(),
             }),
-            sso2: Some(Sso2Raw {
-                ticket: "t".into(),
-            }),
+            sso2: Some(Sso2Raw { ticket: "t".into() }),
             plugin: None,
             oauth: None,
             snc: None,
@@ -2393,9 +2423,13 @@ mod auth_tests {
         assert_eq!(cfg.mode(), "sso2+snc");
         let mut params = cfg.primary_conn_params();
         params.extend(cfg.snc.as_ref().unwrap().to_conn_params());
-        assert!(params.iter().any(|(k, v)| *k == "MYSAPSSO2" && v == "ticket-value"));
+        assert!(params
+            .iter()
+            .any(|(k, v)| *k == "MYSAPSSO2" && v == "ticket-value"));
         assert!(params.iter().any(|(k, _)| *k == "SNC_QOP"));
-        assert!(params.iter().any(|(k, v)| *k == "SNC_PARTNERNAME" && v == "p:CN=A4H"));
+        assert!(params
+            .iter()
+            .any(|(k, v)| *k == "SNC_PARTNERNAME" && v == "p:CN=A4H"));
         unsafe { std::env::remove_var("SAP_T") };
     }
 
@@ -2462,11 +2496,7 @@ mod auth_tests {
 
     /// oauth 块在 `[systems.x.adt.auth.oauth]`（系统级 oauth 被 build_spec 刻意
     /// 拒绝——RFC 无 OAuth）。oauth 凭据断言走 `spec.adt.auth.primary`。
-    fn mk_oauth_sys(
-        grant: Option<&str>,
-        user: Option<&str>,
-        passwd: Option<&str>,
-    ) -> RawSystem {
+    fn mk_oauth_sys(grant: Option<&str>, user: Option<&str>, passwd: Option<&str>) -> RawSystem {
         let mut raw = mk_raw(AuthRaw {
             basic: Some(BasicRaw {
                 user: "u".into(),
@@ -2507,7 +2537,12 @@ mod auth_tests {
         let raw = mk_oauth_sys(None, None, None);
         let spec = build_spec("btp", &raw).expect("oauth spec");
         match adt_oauth_primary(&spec) {
-            AuthPrimary::OAuth { grant, user, passwd, .. } => {
+            AuthPrimary::OAuth {
+                grant,
+                user,
+                passwd,
+                ..
+            } => {
                 assert_eq!(*grant, crate::adt::OAuthGrant::ClientCredentials);
                 assert!(user.is_none() && passwd.is_none());
             }
@@ -2570,7 +2605,10 @@ mod auth_tests {
             crate::adt::OAuthGrant::AuthorizationCode
         );
         let err = crate::adt::OAuthGrant::parse("browser", "t").unwrap_err();
-        assert!(err.contains("client_credentials, authorization_code"), "got: {err}");
+        assert!(
+            err.contains("client_credentials, authorization_code"),
+            "got: {err}"
+        );
     }
 
     // ---------------- ADT-only 系统（v0.23：BTP/ABAP Cloud） ----------------
@@ -2657,13 +2695,16 @@ mod auth_tests {
         let err = build_spec("classic", &raw).unwrap_err();
         assert!(err.contains("缺少 auth 配置"), "got: {err}");
         // ② auth 块存在但空 → "缺主通道"
-        let err2 = build_spec("classic2", &mk_raw(AuthRaw {
-            basic: None,
-            sso2: None,
-            plugin: None,
-            oauth: None,
-            snc: None,
-        }));
+        let err2 = build_spec(
+            "classic2",
+            &mk_raw(AuthRaw {
+                basic: None,
+                sso2: None,
+                plugin: None,
+                oauth: None,
+                snc: None,
+            }),
+        );
         assert!(err2.unwrap_err().contains("缺主通道"));
     }
 
@@ -2714,13 +2755,7 @@ mod auth_tests {
         let spec = build_spec("ovr", &raw).unwrap();
         let adt = spec.adt.as_ref().unwrap();
         assert!(adt.auth.is_some());
-        assert!(adt
-            .auth
-            .as_ref()
-            .unwrap()
-            .primary
-            .basic_ref()
-            .is_none());
+        assert!(adt.auth.as_ref().unwrap().primary.basic_ref().is_none());
         // 继承路径：无 adt.auth 时 build_adt 应可用（basic）
         let inherit = build_spec("inherit", &raw).unwrap();
         assert!(build_adt(&inherit, Duration::from_secs(5)).is_some());

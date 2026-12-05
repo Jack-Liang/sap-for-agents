@@ -49,7 +49,11 @@ pub(crate) fn split_object_path_opts(
             "create" => "create",
             "messages" => "messages",
             "publish" => "publish",
-            _ => return Err(bad("动作须为 source/meta/replace/syntax/create/messages/publish")),
+            _ => {
+                return Err(bad(
+                    "动作须为 source/meta/replace/syntax/create/messages/publish",
+                ))
+            }
         };
         (n, act)
     };
@@ -193,7 +197,9 @@ pub(crate) async fn object_write_handler(
         let body: MsagWriteBody = serde_json::from_value(raw).map_err(|e| RfcError {
             code: -1,
             status: 400,
-            message: format!("messages 字段非法（需为 [{{number, text, self_explanatory?}}]）: {e}"),
+            message: format!(
+                "messages 字段非法（需为 [{{number, text, self_explanatory?}}]）: {e}"
+            ),
             key: "JSON_INVALID".into(),
         })?;
         let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
@@ -211,7 +217,10 @@ pub(crate) async fn object_write_handler(
         return Err(RfcError {
             code: -1,
             status: 400,
-            message: format!("PUT 仅支持 /source 与 msag 的 /messages；/{} 请用 POST", action),
+            message: format!(
+                "PUT 仅支持 /source 与 msag 的 /messages；/{} 请用 POST",
+                action
+            ),
             key: "METHOD_ACTION_MISMATCH".into(),
         });
     }
@@ -322,7 +331,15 @@ pub(crate) async fn object_write_handler(
 /// 以及两段式 `versions/{id}`（兼容带 `/NS/` 命名空间的对象名）。
 pub(crate) fn split_object_get_path(
     path: &str,
-) -> Result<(crate::objects::ObjectType, String, &'static str, Option<String>), RfcError> {
+) -> Result<
+    (
+        crate::objects::ObjectType,
+        String,
+        &'static str,
+        Option<String>,
+    ),
+    RfcError,
+> {
     let bad = |msg: &str| RfcError {
         code: -1,
         status: 400,
@@ -346,7 +363,10 @@ pub(crate) fn split_object_get_path(
             ver_id => {
                 // 两段式 versions/{id}：剥离倒数第二段 "versions"
                 if let Some((obj_name, "versions")) = prefix.rsplit_once('/') {
-                    if ver_id.is_empty() || ver_id.contains("..") || ver_id.chars().any(|c| c.is_control()) {
+                    if ver_id.is_empty()
+                        || ver_id.contains("..")
+                        || ver_id.chars().any(|c| c.is_control())
+                    {
                         return Err(bad("版本号非法"));
                     }
                     (obj_name, "version_source", Some(ver_id.to_string()))
@@ -432,25 +452,15 @@ pub(crate) async fn object_get_handler(
             let sys = sap.arc();
             let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
             let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-            let v = crate::navigate::object_outline(
-                adt,
-                obj_type,
-                &name,
-                &group,
-                q.version.as_deref(),
-            )
-            .await?;
+            let v =
+                crate::navigate::object_outline(adt, obj_type, &name, &group, q.version.as_deref())
+                    .await?;
             Ok(Json(v))
         }
         "hierarchy" => {
             let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-            let v = crate::navigate::object_hierarchy(
-                adt,
-                obj_type,
-                &name,
-                q.direction.as_deref(),
-            )
-            .await?;
+            let v = crate::navigate::object_hierarchy(adt, obj_type, &name, q.direction.as_deref())
+                .await?;
             Ok(Json(v))
         }
         "context" => {
@@ -730,7 +740,8 @@ pub(crate) async fn object_post_handler(
                         .unwrap_or("0")
                         .to_string(),
                 };
-                let out = crate::objects::create_srvb_object(adt, &name, &srvb_spec, activate).await?;
+                let out =
+                    crate::objects::create_srvb_object(adt, &name, &srvb_spec, activate).await?;
                 return Ok(Json(out));
             }
             let spec = crate::objects::CreateSpec {
@@ -911,28 +922,51 @@ mod tests {
     fn split_object_get_path_handles_nav_actions_and_namespaces() {
         use crate::objects::ObjectType;
         let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/where-used").unwrap();
-        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "where-used", None));
+        assert_eq!(
+            (t, n.as_str(), a, sub),
+            (ObjectType::Class, "CL_RUNTIME_ERROR", "where-used", None)
+        );
 
         let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/outline").unwrap();
-        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "outline", None));
+        assert_eq!(
+            (t, n.as_str(), a, sub),
+            (ObjectType::Class, "CL_RUNTIME_ERROR", "outline", None)
+        );
 
         let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/hierarchy").unwrap();
-        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "hierarchy", None));
+        assert_eq!(
+            (t, n.as_str(), a, sub),
+            (ObjectType::Class, "CL_RUNTIME_ERROR", "hierarchy", None)
+        );
 
         let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/versions").unwrap();
-        assert_eq!((t, n.as_str(), a, sub), (ObjectType::Class, "CL_RUNTIME_ERROR", "versions", None));
+        assert_eq!(
+            (t, n.as_str(), a, sub),
+            (ObjectType::Class, "CL_RUNTIME_ERROR", "versions", None)
+        );
 
-        let (t, n, a, sub) = split_object_get_path("class/CL_RUNTIME_ERROR/versions/00000").unwrap();
+        let (t, n, a, sub) =
+            split_object_get_path("class/CL_RUNTIME_ERROR/versions/00000").unwrap();
         assert_eq!(
             (t, n.as_str(), a, sub.as_deref()),
-            (ObjectType::Class, "CL_RUNTIME_ERROR", "version_source", Some("00000"))
+            (
+                ObjectType::Class,
+                "CL_RUNTIME_ERROR",
+                "version_source",
+                Some("00000")
+            )
         );
 
         // 命名空间对象 + 两段式 versions/{id}
         let (t, n, a, sub) = split_object_get_path("class//NS/CL_DEMO/versions/00001").unwrap();
         assert_eq!(
             (t, n.as_str(), a, sub.as_deref()),
-            (ObjectType::Class, "/NS/CL_DEMO", "version_source", Some("00001"))
+            (
+                ObjectType::Class,
+                "/NS/CL_DEMO",
+                "version_source",
+                Some("00001")
+            )
         );
 
         assert!(split_object_get_path("class/CL_FOO/unknown").is_err());

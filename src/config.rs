@@ -327,8 +327,7 @@ fn warn_world_readable_secrets(cfg: &AppConfig) {
                         let p = format!("{path}.{k}");
                         match v {
                             toml::Value::String(sv)
-                                if SECRET_KEYS.contains(&k.as_str())
-                                    && !sv.starts_with("${") =>
+                                if SECRET_KEYS.contains(&k.as_str()) && !sv.starts_with("${") =>
                             {
                                 hits.push(p)
                             }

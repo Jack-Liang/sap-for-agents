@@ -177,9 +177,17 @@ async fn bp_channel<'a>(
     // （tokio MutexGuard: Send），宏在 body 期间持它正是所需的独占语义。
     let mut g = slot.bp_chan.lock().await;
     if g.is_none() {
-        let ep = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?.clone();
+        let ep = sap
+            .adt
+            .as_ref()
+            .ok_or_else(crate::adt::adt_disabled)?
+            .clone();
         let fresh = DebugSession::open(ep).await.map_err(|e| {
-            slot_err(502, "ADT_DEBUG_SESSION_FAILED", format!("调试通道建立失败: {}", e.message))
+            slot_err(
+                502,
+                "ADT_DEBUG_SESSION_FAILED",
+                format!("调试通道建立失败: {}", e.message),
+            )
         })?;
         *g = Some(fresh);
     }
@@ -223,11 +231,13 @@ fn adt_user(sap: &Sap) -> Result<String, RfcError> {
 fn slot_for(system: &str) -> Result<Arc<Slot>, RfcError> {
     let mut m = SLOTS.lock().map_err(|_| poisoned())?;
     Ok(m.entry(system.to_string())
-        .or_insert_with(|| Arc::new(Slot {
+        .or_insert_with(|| {
+            Arc::new(Slot {
                 run: Mutex::new(None),
                 bps: Mutex::new(Vec::new()),
                 bp_chan: Arc::new(tokio::sync::Mutex::new(None)),
-            }))
+            })
+        })
         .clone())
 }
 
@@ -283,7 +293,11 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
         set_phase(
             &run,
             Phase::Lost,
-            Some(format!("listen 失败: ADT {}{}", lr.status, sub.map(|s| format!(" ({s})")).unwrap_or_default())),
+            Some(format!(
+                "listen 失败: ADT {}{}",
+                lr.status,
+                sub.map(|s| format!(" ({s})")).unwrap_or_default()
+            )),
         );
         return;
     }
@@ -291,7 +305,9 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
         set_phase(
             &run,
             Phase::Finished,
-            Some(format!("listener 等待 {listen_secs}s 无 debuggee 命中（先设断点，再触发同用户代码）")),
+            Some(format!(
+                "listener 等待 {listen_secs}s 无 debuggee 命中（先设断点，再触发同用户代码）"
+            )),
         );
         return;
     }
@@ -304,7 +320,9 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
     let position = Position {
         program: xml_text(&body, "PRG_CURR").unwrap_or_default(),
         include: xml_text(&body, "INCL_CURR").unwrap_or_default(),
-        line: xml_text(&body, "LINE_CURR").and_then(|s| s.trim().parse().ok()).unwrap_or(0),
+        line: xml_text(&body, "LINE_CURR")
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0),
         uri: xml_text(&body, "URI").unwrap_or_default(),
     };
 
@@ -316,11 +334,18 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
         .request(
             Method::POST,
             &attach_q,
-            &DebugRequest { accept: "*/*", ..Default::default() },
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
         )
         .await;
     if let Err(e) = ar {
-        set_phase(&run, Phase::Lost, Some(format!("attach 失败: {}", e.message)));
+        set_phase(
+            &run,
+            Phase::Lost,
+            Some(format!("attach 失败: {}", e.message)),
+        );
         return;
     }
     let ar = ar.unwrap();
@@ -329,7 +354,11 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
         set_phase(
             &run,
             Phase::Lost,
-            Some(format!("attach 失败: ADT {}{}", ar.status, sub.map(|s| format!(" ({s})")).unwrap_or_default())),
+            Some(format!(
+                "attach 失败: ADT {}{}",
+                ar.status,
+                sub.map(|s| format!(" ({s})")).unwrap_or_default()
+            )),
         );
         return;
     }
@@ -357,7 +386,11 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
             }
             metrics::counter!("sap_debug_catches_total").increment(1);
         }
-        Err(e) => set_phase(&run, Phase::Lost, Some(format!("attach 后读栈失败: {}", e.message))),
+        Err(e) => set_phase(
+            &run,
+            Phase::Lost,
+            Some(format!("attach 后读栈失败: {}", e.message)),
+        ),
     }
 }
 
@@ -368,7 +401,10 @@ async fn fetch_stack(chan: &mut DebugSession) -> Result<Vec<StackFrame>, RfcErro
         .request(
             Method::GET,
             q,
-            &DebugRequest { accept: "*/*", ..Default::default() },
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
         )
         .await?;
     if r.status == 200 {
@@ -391,7 +427,10 @@ async fn fetch_stack(chan: &mut DebugSession) -> Result<Vec<StackFrame>, RfcErro
         .request(
             Method::POST,
             "debugger?method=getStack&emode=_&semanticURIs=true",
-            &DebugRequest { accept: "*/*", ..Default::default() },
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
         )
         .await?;
     if r2.status != 200 {
@@ -432,7 +471,10 @@ async fn step_and_refresh(
         .request(
             Method::POST,
             &format!("debugger?method={method}"),
-            &DebugRequest { accept: "*/*", ..Default::default() },
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
         )
         .await?;
     let sub = adt_error_subtype(&r.body);
@@ -657,7 +699,10 @@ fn xml_attr(s: &str, tag: &str, attr: &str) -> Option<String> {
 /// 平铺块切分：按起始标签切段（自闭合属性型标签用）。
 fn xml_split_tags(s: &str, tag: &str) -> Vec<String> {
     let open = format!("<{tag}");
-    s.split(&open).skip(1).map(|c| format!("<{tag}{c}")).collect()
+    s.split(&open)
+        .skip(1)
+        .map(|c| format!("<{tag}{c}"))
+        .collect()
 }
 
 fn unescape_xml(s: &str) -> String {
@@ -728,8 +773,7 @@ fn parse_variables(s: &str) -> Vec<DebugVariable> {
                 value: xml_text(&b, "VALUE").unwrap_or_default(),
                 declared_type: xml_text(&b, "DECLARED_TYPE_NAME").unwrap_or_default(),
                 actual_type: xml_text(&b, "ACTUAL_TYPE_NAME").unwrap_or_default(),
-                table_lines: xml_text(&b, "TABLE_LINES")
-                    .and_then(|t| t.trim().parse().ok()),
+                table_lines: xml_text(&b, "TABLE_LINES").and_then(|t| t.trim().parse().ok()),
                 incomplete: xml_text(&b, "IS_VALUE_INCOMPLETE")
                     .map(|t| t.trim().eq_ignore_ascii_case("true"))
                     .unwrap_or(false),
@@ -782,11 +826,19 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
 fn take_run(system: &str, sid: &str) -> Result<Arc<Run>, RfcError> {
     let m = SLOTS.lock().map_err(|_| poisoned())?;
     let slot = m.get(system).ok_or_else(|| {
-        slot_err(409, "DEBUG_NO_SESSION", "该系统没有活动调试会话（先 POST /api/debug/sessions）")
+        slot_err(
+            409,
+            "DEBUG_NO_SESSION",
+            "该系统没有活动调试会话（先 POST /api/debug/sessions）",
+        )
     })?;
     let run = slot.run.lock().map_err(|_| poisoned())?;
     let r = run.as_ref().ok_or_else(|| {
-        slot_err(409, "DEBUG_NO_SESSION", "该系统没有活动调试会话（先 POST /api/debug/sessions）")
+        slot_err(
+            409,
+            "DEBUG_NO_SESSION",
+            "该系统没有活动调试会话（先 POST /api/debug/sessions）",
+        )
     })?;
     if r.sid != sid {
         return Err(slot_err(
@@ -820,7 +872,9 @@ fn require_stopped(run: &Run) -> Result<(), RfcError> {
         format!(
             "会话状态为 {}（仅 stopped 可操作）{}",
             phase.as_str(),
-            note.as_deref().map(|n| format!("：{n}")).unwrap_or_default()
+            note.as_deref()
+                .map(|n| format!("：{n}"))
+                .unwrap_or_default()
         ),
     ))
 }
@@ -859,9 +913,11 @@ fn bp_uri(t: &BpTarget) -> Result<String, RfcError> {
     // ADT 调试器断点资源的 URI-mapping **大小写敏感**（P0/P2 实证：大写类名
     // "URI-Mapping cannot be performed"，小写规范形可落位）——统一小写化。
     let name = |n: &Option<String>, what: &str| {
-        n.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).ok_or_else(|| {
-            slot_err(400, "DEBUG_BP_TARGET_INVALID", format!("{what} 缺 name"))
-        })
+        n.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+            .ok_or_else(|| slot_err(400, "DEBUG_BP_TARGET_INVALID", format!("{what} 缺 name")))
     };
     // 断点资源要求完整 ADT URI（缺 /sap/bc/adt/ 前缀 → "URI-Mapping cannot be performed"）
     let full = |rel: String| {
@@ -890,9 +946,18 @@ fn bp_uri(t: &BpTarget) -> Result<String, RfcError> {
         ))),
         Some("fm") => {
             let fm = name(&t.name, "fm")?;
-            let group = t.group.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                slot_err(400, "DEBUG_BP_TARGET_INVALID", "kind=fm 需要 group（函数组名）")
-            })?;
+            let group = t
+                .group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    slot_err(
+                        400,
+                        "DEBUG_BP_TARGET_INVALID",
+                        "kind=fm 需要 group（函数组名）",
+                    )
+                })?;
             Ok(full(format!(
                 "functions/groups/{}/fmodules/{}/source/main",
                 group.to_lowercase(),
@@ -950,12 +1015,15 @@ async fn bp_replace(
             xml_escape(&full)
         ));
     }
-    let sysattr = if system_debug { " systemDebugging=\"true\"" } else { "" };
+    let sysattr = if system_debug {
+        " systemDebugging=\"true\""
+    } else {
+        ""
+    };
     let body = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <dbg:breakpoints xmlns:dbg="http://www.sap.com/adt/debugger" xmlns:adtcore="http://www.sap.com/adt/core" debuggingMode="user" scope="external" requestUser="{}" terminalId="{TERMINAL_ID}" ideId="{IDE_ID}"{}>{items}</dbg:breakpoints>"#,
-        user,
-        sysattr,
+        user, sysattr,
     );
     let r = chan
         .request(
@@ -996,7 +1064,12 @@ async fn bp_replace(
             .and_then(|l| l.parse().ok())
             .unwrap_or(0);
         if !id.is_empty() {
-            placed.push(Bp { id, uri, line, error: None });
+            placed.push(Bp {
+                id,
+                uri,
+                line,
+                error: None,
+            });
         } else {
             placed.push(Bp {
                 id: String::new(),
@@ -1015,8 +1088,17 @@ pub(crate) async fn bp_set_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let user = adt_user(&sap)?;
     let slot = slot_for(sap.name.as_str())?;
-    let placed = with_bp_chan!(&sap, &slot, chan, bp_replace(chan, &user, &body.targets, body.system_debug).await)?;
-    let ok: Vec<Bp> = placed.iter().filter(|b| b.error.is_none()).cloned().collect();
+    let placed = with_bp_chan!(
+        &sap,
+        &slot,
+        chan,
+        bp_replace(chan, &user, &body.targets, body.system_debug).await
+    )?;
+    let ok: Vec<Bp> = placed
+        .iter()
+        .filter(|b| b.error.is_none())
+        .cloned()
+        .collect();
     let rejected: Vec<&Bp> = placed.iter().filter(|b| b.error.is_some()).collect();
     *slot.bps.lock().unwrap() = ok.clone();
     Ok(axum::Json(json!({
@@ -1032,14 +1114,19 @@ pub(crate) async fn bp_list_handler(sap: Sap) -> Result<axum::response::Response
     let slot = slot_for(sap.name.as_str())?;
     let ledger = slot.bps.lock().unwrap().clone();
     // 尝试向 SAP 复核（GET 常回空体——空体时回台账）
-    let r = with_bp_chan!(&sap, &slot, chan,
-        chan
-            .request(
-                Method::GET,
-                "debugger/breakpoints?scope=external&debuggingMode=user",
-                &DebugRequest { accept: "*/*", ..Default::default() },
-            )
-            .await
+    let r = with_bp_chan!(
+        &sap,
+        &slot,
+        chan,
+        chan.request(
+            Method::GET,
+            "debugger/breakpoints?scope=external&debuggingMode=user",
+            &DebugRequest {
+                accept: "*/*",
+                ..Default::default()
+            },
+        )
+        .await
     )?;
     let bps = if r.status == 200 && !r.body.is_empty() {
         let s = String::from_utf8_lossy(&r.body).into_owned();
@@ -1050,8 +1137,17 @@ pub(crate) async fn bp_list_handler(sap: Sap) -> Result<axum::response::Response
                 let uri = xml_attr(&chunk, "breakpoint", "adtcore:uri")
                     .or_else(|| xml_attr(&chunk, "breakpoint", "uri"))
                     .unwrap_or_default();
-                let line = uri.rsplit("#start=").next().and_then(|l| l.parse().ok()).unwrap_or(0);
-                Some(Bp { id, uri, line, error: None })
+                let line = uri
+                    .rsplit("#start=")
+                    .next()
+                    .and_then(|l| l.parse().ok())
+                    .unwrap_or(0);
+                Some(Bp {
+                    id,
+                    uri,
+                    line,
+                    error: None,
+                })
             })
             .collect();
         if list.is_empty() {
@@ -1098,11 +1194,24 @@ pub(crate) async fn bp_delete_handler(
         })
         .collect();
     if keep.len() == cur.iter().filter(|b| !b.id.is_empty()).count() {
-        return Err(slot_err(404, "DEBUG_BP_UNKNOWN", format!("断点 {id} 不在本会话台账中")));
+        return Err(slot_err(
+            404,
+            "DEBUG_BP_UNKNOWN",
+            format!("断点 {id} 不在本会话台账中"),
+        ));
     }
     let user = adt_user(&sap)?;
-    let placed = with_bp_chan!(&sap, &slot, chan, bp_replace(chan, &user, &keep, false).await)?;
-    *slot.bps.lock().unwrap() = placed.iter().filter(|b| b.error.is_none()).cloned().collect();
+    let placed = with_bp_chan!(
+        &sap,
+        &slot,
+        chan,
+        bp_replace(chan, &user, &keep, false).await
+    )?;
+    *slot.bps.lock().unwrap() = placed
+        .iter()
+        .filter(|b| b.error.is_none())
+        .cloned()
+        .collect();
     Ok(axum::Json(json!({ "deleted": id, "remaining": keep.len() })).into_response())
 }
 
@@ -1124,23 +1233,29 @@ pub(crate) async fn session_create_handler(
     sap: Sap,
     body: Option<axum::Json<SessionCreateBody>>,
 ) -> Result<axum::response::Response, RfcError> {
-    let SessionCreateBody { listen_secs } = body.map(|axum::Json(b)| b).unwrap_or(SessionCreateBody {
-        listen_secs: DEFAULT_LISTEN_SECS,
-    });
+    let SessionCreateBody { listen_secs } =
+        body.map(|axum::Json(b)| b).unwrap_or(SessionCreateBody {
+            listen_secs: DEFAULT_LISTEN_SECS,
+        });
     let listen_secs = listen_secs.clamp(1, 600);
-    let ep = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?.clone();
+    let ep = sap
+        .adt
+        .as_ref()
+        .ok_or_else(crate::adt::adt_disabled)?
+        .clone();
 
     // 每系统一个槽
     let slot = {
         let mut m = SLOTS.lock().map_err(|_| poisoned())?;
-        m.entry(sap.name.clone()).or_insert_with(|| {
-            Arc::new(Slot {
-                run: Mutex::new(None),
-                bps: Mutex::new(Vec::new()),
-                bp_chan: Arc::new(tokio::sync::Mutex::new(None)),
+        m.entry(sap.name.clone())
+            .or_insert_with(|| {
+                Arc::new(Slot {
+                    run: Mutex::new(None),
+                    bps: Mutex::new(Vec::new()),
+                    bp_chan: Arc::new(tokio::sync::Mutex::new(None)),
+                })
             })
-        })
-        .clone()
+            .clone()
     };
     {
         let cur = slot.run.lock().map_err(|_| poisoned())?;
@@ -1157,11 +1272,13 @@ pub(crate) async fn session_create_handler(
 
     let sid = new_sid();
     let run_ep = ep.clone();
-    let chan = DebugSession::open(ep).await.map_err(|e| slot_err(
-        502,
-        "ADT_DEBUG_SESSION_FAILED",
-        format!("调试会话建立失败: {}", e.message),
-    ))?;
+    let chan = DebugSession::open(ep).await.map_err(|e| {
+        slot_err(
+            502,
+            "ADT_DEBUG_SESSION_FAILED",
+            format!("调试会话建立失败: {}", e.message),
+        )
+    })?;
     let user = chan_user(&chan);
     let run = Arc::new(Run {
         sid: sid.clone(),
@@ -1301,18 +1418,29 @@ async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
                 .request(
                     Method::POST,
                     "debugger?method=detach",
-                    &DebugRequest { accept: "*/*", timeout: Some(Duration::from_secs(10)), ..Default::default() },
+                    &DebugRequest {
+                        accept: "*/*",
+                        timeout: Some(Duration::from_secs(10)),
+                        ..Default::default()
+                    },
                 )
                 .await;
             let clean = matches!(&det, Ok(r) if r.status == 200 || r.status == 404)
-                || det.as_ref().map(|r| adt_error_subtype(&r.body).as_deref() == Some("noSessionAttached")).unwrap_or(false);
+                || det
+                    .as_ref()
+                    .map(|r| adt_error_subtype(&r.body).as_deref() == Some("noSessionAttached"))
+                    .unwrap_or(false);
             if !clean {
                 // 回落 stepContinue（10s）；ended/noSessionAttached = 干净
                 if let Ok(r2) = chan
                     .request(
                         Method::POST,
                         "debugger?method=stepContinue",
-                        &DebugRequest { accept: "*/*", timeout: Some(Duration::from_secs(10)), ..Default::default() },
+                        &DebugRequest {
+                            accept: "*/*",
+                            timeout: Some(Duration::from_secs(10)),
+                            ..Default::default()
+                        },
                     )
                     .await
                 {
@@ -1328,16 +1456,24 @@ async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
 /// 按用户单键摘 listener（10s 短超时；200/204/404 都算干净——404 = 本就没登记）。
 async fn listener_delete(chan: &DebugSession, q: &str) -> Result<(), RfcError> {
     let r = chan
-        .request(Method::DELETE, q, &DebugRequest {
-            accept: "*/*",
-            timeout: Some(Duration::from_secs(10)),
-            ..Default::default()
-        })
+        .request(
+            Method::DELETE,
+            q,
+            &DebugRequest {
+                accept: "*/*",
+                timeout: Some(Duration::from_secs(10)),
+                ..Default::default()
+            },
+        )
         .await?;
     if (200..300).contains(&r.status) || r.status == 404 {
         Ok(())
     } else {
-        Err(slot_err(r.status, "ADT_DEBUG_FAILED", format!("摘 listener 失败: ADT {}", r.status)))
+        Err(slot_err(
+            r.status,
+            "ADT_DEBUG_FAILED",
+            format!("摘 listener 失败: ADT {}", r.status),
+        ))
     }
 }
 
@@ -1366,7 +1502,12 @@ pub(crate) async fn session_status_handler(
     let run = take_run(sap.name.as_str(), &sid)?;
     let (phase, pos, note, stack_len) = {
         let st = run.st.lock().unwrap();
-        (st.phase, st.position.clone(), st.note.clone(), st.stack.len())
+        (
+            st.phase,
+            st.position.clone(),
+            st.note.clone(),
+            st.stack.len(),
+        )
     };
     let mut out = json!({
         "sid": run.sid,
@@ -1395,7 +1536,11 @@ pub(crate) async fn session_close_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let run = take_run(sap.name.as_str(), &sid)?;
     let _ = teardown(&run.system, &run).await;
-    set_phase(&run, Phase::Finished, Some("已显式关闭（detach + 摘 listener + 清断点）".into()));
+    set_phase(
+        &run,
+        Phase::Finished,
+        Some("已显式关闭（detach + 摘 listener + 清断点）".into()),
+    );
     // 摘 listener = 结束该用户外部调试，断点被 SAP 连带清空（契约 §3）——台账同步清
     if let Ok(m) = SLOTS.lock() {
         if let Some(slot) = m.get(&run.system) {
@@ -1459,7 +1604,10 @@ async fn switch_frame(
         slot_err(
             404,
             "DEBUG_FRAME_UNKNOWN",
-            format!("帧 {target} 不在调用栈中（0..={}）", frames.len().saturating_sub(1)),
+            format!(
+                "帧 {target} 不在调用栈中（0..={}）",
+                frames.len().saturating_sub(1)
+            ),
         )
     })?;
     let rel = f
@@ -1572,7 +1720,11 @@ pub(crate) async fn session_control_handler(
     drop(chan);
     metrics::counter!("sap_debug_steps_total", "action" => body.action.clone()).increment(1);
     if ended {
-        set_phase(&run, Phase::Finished, Some("debuggee 已结束（resume）".into()));
+        set_phase(
+            &run,
+            Phase::Finished,
+            Some("debuggee 已结束（resume）".into()),
+        );
         return Ok(axum::Json(json!({
             "action": body.action,
             "ended": true,
@@ -1623,7 +1775,10 @@ pub(crate) async fn shutdown_all() {
             let _ = teardown(&name, &run).await;
         });
     }
-    if tokio::time::timeout(Duration::from_secs(20), set.join_all()).await.is_err() {
+    if tokio::time::timeout(Duration::from_secs(20), set.join_all())
+        .await
+        .is_err()
+    {
         tracing::warn!("停机清理调试会话超时（20s），放弃剩余清理");
     }
 }
@@ -1676,7 +1831,10 @@ mod tests {
     #[test]
     fn extracts_error_subtype() {
         let s = r#"<exc:exception xmlns:exc="http://www.sap.com/abapxml/types/communicationframework"><properties><entry key="com.sap.adt.communicationFramework.subType">noSessionAttached</entry></properties></exc:exception>"#;
-        assert_eq!(adt_error_subtype(s.as_bytes()).as_deref(), Some("noSessionAttached"));
+        assert_eq!(
+            adt_error_subtype(s.as_bytes()).as_deref(),
+            Some("noSessionAttached")
+        );
         assert_eq!(adt_error_subtype(b""), None);
     }
 
@@ -1710,10 +1868,18 @@ mod tests {
             bp_uri(&t("fm", "z_fm", Some("zgrp"))).unwrap(),
             "/sap/bc/adt/functions/groups/zgrp/fmodules/z_fm/source/main"
         );
-        assert!(bp_uri(&t("fm", "z_fm", None)).is_err(), "fm 缺 group 必须报错");
+        assert!(
+            bp_uri(&t("fm", "z_fm", None)).is_err(),
+            "fm 缺 group 必须报错"
+        );
         // uri 形态：全路径原样、缺前缀自动补
         assert_eq!(
-            bp_uri(&t("uri", "/sap/bc/adt/programs/programs/X/source/main", None)).unwrap(),
+            bp_uri(&t(
+                "uri",
+                "/sap/bc/adt/programs/programs/X/source/main",
+                None
+            ))
+            .unwrap(),
             "/sap/bc/adt/programs/programs/X/source/main"
         );
         assert_eq!(

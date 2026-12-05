@@ -363,7 +363,12 @@ async fn debug_resp_json(resp: axum::response::Response) -> Result<Value, RfcErr
     let (_parts, body) = resp.into_parts();
     let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024)
         .await
-        .map_err(|e| RfcError { code: -1, status: 502, message: format!("调试响应读取失败: {e}"), key: "ADT_INTERNAL".into() })?;
+        .map_err(|e| RfcError {
+            code: -1,
+            status: 502,
+            message: format!("调试响应读取失败: {e}"),
+            key: "ADT_INTERNAL".into(),
+        })?;
     serde_json::from_slice(&bytes).map_err(|e| RfcError {
         code: -1,
         status: 502,
@@ -538,8 +543,8 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             // 与 /api/rfc 共用「执行 + 审计环 + rc 指标 + 签名漂移提示」路径
             // （此前绕过审计与指标、自带一份 timeout clamp 复制品，2026-11-05
             // 审计 P1）。MCP 无 per-IP 语义，审计 caller 记为 "mcp"。
-            let out =
-                crate::runtime::run_invoke_and_log(sys, "mcp".to_string(), req, "mcp", None).await?;
+            let out = crate::runtime::run_invoke_and_log(sys, "mcp".to_string(), req, "mcp", None)
+                .await?;
             serde_json::to_value(out.0).map_err(|e| RfcError {
                 code: -1,
                 status: 500,
@@ -724,7 +729,8 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             })?;
             crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint)
+                    .await?;
 
             if tool == "create_object" {
                 // SRVB 专用创建路径（元数据型对象，需 service_definition）
@@ -879,7 +885,8 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             })?;
             crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint)
+                    .await?;
             let outcome =
                 crate::objects::delete_object(&sys, obj_type, &name, &group, transport.as_deref())
                     .await?;
@@ -940,7 +947,8 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             })?;
             crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint)
+                    .await?;
             let base = obj_type.base_rel(&name, &group);
             // FM 语法检查同样按 SEDI 形态（与写入口径一致）
             let source = if obj_type == ObjectType::Function {

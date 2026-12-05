@@ -2928,7 +2928,10 @@ fn debug_session_full_loop() {
     assert_eq!(r.status(), 200, "设断点失败: {}", r.text().unwrap());
     let bp: serde_json::Value = r.json().unwrap();
     assert_eq!(bp["count"], 1, "断点应落位: {bp}");
-    assert!(!bp["breakpoints"][0]["id"].as_str().unwrap_or("").is_empty(), "断点应有 id");
+    assert!(
+        !bp["breakpoints"][0]["id"].as_str().unwrap_or("").is_empty(),
+        "断点应有 id"
+    );
 
     // 3) 建会话（listen 30s；也是 debuggee 的等待窗）
     let r = c
@@ -2962,7 +2965,10 @@ fn debug_session_full_loop() {
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut status = serde_json::Value::Null;
     loop {
-        assert!(Instant::now() < deadline, "25s 内未命中断点（state={status}）");
+        assert!(
+            Instant::now() < deadline,
+            "25s 内未命中断点（state={status}）"
+        );
         status = c
             .get(format!("{base}/api/debug/sessions/{sid}"))
             .send()
@@ -2975,7 +2981,10 @@ fn debug_session_full_loop() {
         assert_eq!(status["state"], "listening", "意外状态: {status}");
         std::thread::sleep(Duration::from_millis(400));
     }
-    assert_eq!(status["position"]["line"], 12, "命中位置应为断点行: {status}");
+    assert_eq!(
+        status["position"]["line"], 12,
+        "命中位置应为断点行: {status}"
+    );
 
     // 6) 栈：帧 0 = 测试类 run 方法
     let r = c
@@ -3000,7 +3009,11 @@ fn debug_session_full_loop() {
         .find(|v| v["name"] == "LV_X")
         .expect("本地变量应含 LV_X")
         .clone();
-    assert_eq!(lvx["value"].as_str().unwrap().trim(), "1", "步进前 LV_X 应为 1");
+    assert_eq!(
+        lvx["value"].as_str().unwrap().trim(),
+        "1",
+        "步进前 LV_X 应为 1"
+    );
 
     // 8) 写变量 99（写后回读确认）
     let r = c
@@ -3035,7 +3048,11 @@ fn debug_session_full_loop() {
         .iter()
         .find(|v| v["name"] == "LV_X")
         .expect("LV_X 仍在");
-    assert_eq!(lvx["value"].as_str().unwrap().trim(), "100", "99 + 1 = 100（写入真实生效）");
+    assert_eq!(
+        lvx["value"].as_str().unwrap().trim(),
+        "100",
+        "99 + 1 = 100（写入真实生效）"
+    );
 
     // 11) 放行（debuggee 结束）
     let r = c

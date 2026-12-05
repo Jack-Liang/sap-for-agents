@@ -21,7 +21,6 @@ use axum::response::IntoResponse;
 use axum::Json;
 use std::sync::Arc;
 
-
 // ========================================================================
 // 面向 AI 的元数据查询 handler（端点 ①~⑤）
 // ========================================================================
@@ -147,7 +146,9 @@ pub(crate) fn default_lang() -> String {
 }
 
 /// 把 ParamInfo 转成 FieldDef，STRUCTURE/TABLE 类型递归展开子字段（深度上限由 get_field_infos 的句柄链决定）。
-pub(crate) fn param_info_to_field_def(p: &crate::connection::ParamInfo) -> Result<FieldDef, RfcError> {
+pub(crate) fn param_info_to_field_def(
+    p: &crate::connection::ParamInfo,
+) -> Result<FieldDef, RfcError> {
     let fields = if p.type_ == crate::ffi::RFCTYPE_TABLE || p.type_ == crate::ffi::RFCTYPE_STRUCTURE
     {
         if let Some(handle) = p.type_desc_handle {
@@ -874,7 +875,6 @@ pub(crate) async fn dump_detail_handler(
     Ok(Json(detail))
 }
 
-
 /// ⑤ GET /api/functions/:name/doc —— 查函数文档（短文本 + SE37 长文本 + 参数说明）
 pub(crate) async fn function_doc_handler(
     sap: Sap,
@@ -912,7 +912,6 @@ pub(crate) async fn function_doc_handler(
     .await?;
     Ok(Json(result))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1093,5 +1092,4 @@ mod tests {
         assert_eq!(abap_builtin_type("FLAG"), None, "数据元素不算内建");
         assert_eq!(abap_builtin_type("BAPIRET2"), None);
     }
-
 }

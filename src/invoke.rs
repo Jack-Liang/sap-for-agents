@@ -425,24 +425,26 @@ async fn flat_invoke_handler(
     // 签名变更后它落在后面）
     let func = entry.func_name.clone();
     let meta_sys = Arc::clone(&sys);
-    let (params, sdk_param_set) = crate::runtime::run_blocking(Arc::clone(&meta_sys), move |conn| {
-        let params = match meta_sys.meta.fii_params(&func) {
-            Some(p) => p,
-            None => {
-                let view = crate::server_functions::collect_function_params(&meta_sys, conn, &func)?;
-                meta_sys.meta.fill_fii(&func, view.params.clone());
-                view.params
-            }
-        };
-        let sdk = meta_sys.meta.get_metadata(conn, &func).ok().map(|m| {
-            m.scalars
-                .keys()
-                .cloned()
-                .collect::<std::collections::HashSet<String>>()
-        });
-        Ok((params, sdk))
-    })
-    .await?;
+    let (params, sdk_param_set) =
+        crate::runtime::run_blocking(Arc::clone(&meta_sys), move |conn| {
+            let params = match meta_sys.meta.fii_params(&func) {
+                Some(p) => p,
+                None => {
+                    let view =
+                        crate::server_functions::collect_function_params(&meta_sys, conn, &func)?;
+                    meta_sys.meta.fill_fii(&func, view.params.clone());
+                    view.params
+                }
+            };
+            let sdk = meta_sys.meta.get_metadata(conn, &func).ok().map(|m| {
+                m.scalars
+                    .keys()
+                    .cloned()
+                    .collect::<std::collections::HashSet<String>>()
+            });
+            Ok((params, sdk))
+        })
+        .await?;
     let contract = derive_contract(&params);
     if contract.inputs.is_empty() && contract.outputs.is_empty() {
         return Err(RfcError {

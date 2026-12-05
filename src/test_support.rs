@@ -101,12 +101,7 @@ impl MockAdt {
 
     /// 指向本 mock 的 ADT 端点（Basic 形态）。
     pub(crate) fn endpoint(&self) -> AdtEndpoint {
-        AdtEndpoint::new(
-            &self.base_url,
-            "TESTER",
-            "secret",
-            Duration::from_secs(5),
-        )
+        AdtEndpoint::new(&self.base_url, "TESTER", "secret", Duration::from_secs(5))
     }
 
     /// 到目前为止的全部请求（按到达顺序）。
@@ -193,8 +188,8 @@ async fn record_and_issue_csrf(
     if wants_csrf && resp.headers().get("x-csrf-token").is_none() {
         let n = log.tokens_issued.fetch_add(1, Ordering::SeqCst) + 1;
         let token = HeaderValue::from_str(&format!("mock-token-{n}")).expect("token 头值合法");
-        let cookie =
-            HeaderValue::from_str(&format!("sap-contextid=mock-ctx-{n}; path=/")).expect("cookie 头值合法");
+        let cookie = HeaderValue::from_str(&format!("sap-contextid=mock-ctx-{n}; path=/"))
+            .expect("cookie 头值合法");
         resp.headers_mut().insert("x-csrf-token", token);
         resp.headers_mut().append("set-cookie", cookie);
     }
@@ -274,7 +269,10 @@ mod tests {
         let ep = mock.endpoint();
 
         // 带 Fetch 的请求拿回 token 与会话 cookie
-        let (token, cookies) = ep.establish_stateful("programs/programs/ZFOO").await.unwrap();
+        let (token, cookies) = ep
+            .establish_stateful("programs/programs/ZFOO")
+            .await
+            .unwrap();
         assert!(token.starts_with("mock-token-"), "got: {token}");
         assert_eq!(
             cookies,

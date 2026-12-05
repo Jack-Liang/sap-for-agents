@@ -261,8 +261,8 @@ fn field_schema() -> serde_json::Value {
          "description": "登录客户端号（三位数字，如开发 001 / 生产 100）", "example": "001"},
         {"name": "auth", "required": true,
          "description": "鉴权块（主通道互斥四选一 + 可选 snc 叠加）：auth.basic={user,passwd} 经典账密 | auth.sso2={ticket} 登录票据 | \
-auth.oauth={token_url,client_id,client_secret,grant?}（仅 ADT 通道；grant=\"authorization_code\" 时配置后还要 POST /api/setup/system/{n}/authorize 完成浏览器授权——BTP trial 适用） | \
-auth.plugin={command,params?,cache_secs?} 外部插件；auth.snc={qop?,myname?,partnername?,lib?} 叠加。\n密码/票据一律支持 ${VAR} 引用（推荐）",
+    auth.oauth={token_url,client_id,client_secret,grant?}（仅 ADT 通道；grant=\"authorization_code\" 时配置后还要 POST /api/setup/system/{n}/authorize 完成浏览器授权——BTP trial 适用） | \
+    auth.plugin={command,params?,cache_secs?} 外部插件；auth.snc={qop?,myname?,partnername?,lib?} 叠加。\n密码/票据一律支持 ${VAR} 引用（推荐）",
          "example": {"basic": {"user": "DEVELOPER", "passwd": "${SAP_A4H_PASSWD}"}},
          "variants": ["basic", "sso2", "oauth(adt-only)", "plugin(adt-only)", "snc(overlay)"]},
         {"name": "lang", "required": false,
@@ -965,7 +965,9 @@ fn generate_state_token() -> String {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9E3779B97F4A7C15);
         for chunk in bytes.chunks_mut(8) {
-            acc ^= std::collections::hash_map::RandomState::new().build_hasher().finish();
+            acc ^= std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
             acc ^= acc << 13;
             acc ^= acc >> 7;
             acc ^= acc << 17;
@@ -1061,7 +1063,16 @@ pub async fn authorize_handler(
                 .redirect_uri
                 .clone()
                 .unwrap_or_else(|| default_redirect_uri(&state));
-            let result = complete_authorization(&state, &name, &token_url, &client_id, &client_secret, code, &redirect).await?;
+            let result = complete_authorization(
+                &state,
+                &name,
+                &token_url,
+                &client_id,
+                &client_secret,
+                code,
+                &redirect,
+            )
+            .await?;
             return Ok((axum::http::StatusCode::OK, Json(result)));
         }
     }
@@ -1071,19 +1082,19 @@ pub async fn authorize_handler(
     let st = generate_state_token();
     prune_pending();
     let now = std::time::Instant::now();
-    PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            st.clone(),
-            PendingFlow {
-                system: name.clone(),
-                redirect_uri: redirect.clone(),
-                created: now,
-            },
-        );
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        st.clone(),
+        PendingFlow {
+            system: name.clone(),
+            redirect_uri: redirect.clone(),
+            created: now,
+        },
+    );
     let authorize_url = reqwest::Url::parse_with_params(
-        &format!("{}/oauth/authorize", crate::adt::oauth_token_base(&token_url)),
+        &format!(
+            "{}/oauth/authorize",
+            crate::adt::oauth_token_base(&token_url)
+        ),
         &[
             ("response_type", "code"),
             ("client_id", client_id.as_str()),
@@ -1167,7 +1178,11 @@ async fn exchange_authorization_code(
     if !status.is_success() {
         return Err(RfcError {
             code: -1,
-            status: if status.as_u16() == 400 || status.as_u16() == 401 { 401 } else { 502 },
+            status: if status.as_u16() == 400 || status.as_u16() == 401 {
+                401
+            } else {
+                502
+            },
             message: format!(
                 "authorization_code 换 token 失败（HTTP {}）——code 一次性且 10 分钟内有效，\
                  重新起流再授权。XSUAA 响应: {}",
@@ -1195,8 +1210,8 @@ async fn complete_authorization(
     code: &str,
     redirect_uri: &str,
 ) -> Result<serde_json::Value, RfcError> {
-    let data =
-        exchange_authorization_code(token_url, client_id, client_secret, code, redirect_uri).await?;
+    let data = exchange_authorization_code(token_url, client_id, client_secret, code, redirect_uri)
+        .await?;
     let access = data
         .get("access_token")
         .and_then(|v| v.as_str())
@@ -1319,7 +1334,10 @@ pub async fn oauth_callback_handler(
             q.error_description.as_deref().unwrap_or("")
         ));
     }
-    let (Some(code), Some(st)) = (q.code.as_deref().map(str::trim), q.state.as_deref().map(str::trim)) else {
+    let (Some(code), Some(st)) = (
+        q.code.as_deref().map(str::trim),
+        q.state.as_deref().map(str::trim),
+    ) else {
         return fail("缺少 code/state 参数");
     };
     // 单次取出：unknown/过期即拒（重放与猜测都无意义）
@@ -1353,10 +1371,7 @@ pub async fn oauth_callback_handler(
 
 /// 回调完成时从 toml 重新解析该系统的 oauth 凭据（起流后配置被删/改的
 /// 中途失效也要有干净的失败面）。返回 (token_url, client_id, client_secret)。
-fn oauth_creds_of(
-    state: &SharedState,
-    system: &str,
-) -> Result<(String, String, String), String> {
+fn oauth_creds_of(state: &SharedState, system: &str) -> Result<(String, String, String), String> {
     let ctx = format!("systems.{system}");
     read_system_raw(state.cfg(), system)
         .map_err(|e| format!("读取系统 '{system}' 配置失败: {e}"))?
@@ -1627,10 +1642,13 @@ fn spec_to_raw(spec: &SystemSpec) -> RawSystem {
     let adt = spec.adt.as_ref().map(|a| crate::systems::AdtRaw {
         base_url: a.base_url.clone(),
         auth: a.auth.as_ref().map(|aa| crate::systems::AuthRaw {
-            basic: aa.primary.basic_ref().map(|(u, p)| crate::systems::BasicRaw {
-                user: u.to_string(),
-                passwd: p.to_string(),
-            }),
+            basic: aa
+                .primary
+                .basic_ref()
+                .map(|(u, p)| crate::systems::BasicRaw {
+                    user: u.to_string(),
+                    passwd: p.to_string(),
+                }),
             sso2: None,
             plugin: None,
             oauth: None,
@@ -1662,7 +1680,6 @@ fn spec_to_raw(spec: &SystemSpec) -> RawSystem {
         conn,
     }
 }
-
 
 /// 从 `sap_systems.toml` 删除一个系统条目；删空则整个文件移除（重启后回到
 /// 未配置/`.env` 合成模式）。返回 (条目是否删除, 文件是否被整体移除)；
@@ -1921,7 +1938,12 @@ fn spec_to_table(spec: &SystemSpec, is_default: bool) -> toml::Value {
         );
         bt.insert(
             "passwd".into(),
-            toml::Value::from(spec.passwd_ref.clone().or_else(|| get("PASSWD")).unwrap_or_default()),
+            toml::Value::from(
+                spec.passwd_ref
+                    .clone()
+                    .or_else(|| get("PASSWD"))
+                    .unwrap_or_default(),
+            ),
         );
         a.insert("basic".into(), toml::Value::Table(bt));
         if let Some(snc) = &spec.auth.snc {

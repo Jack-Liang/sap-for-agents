@@ -31,7 +31,10 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             "/api/objects/activate",
             axum::routing::post(objects_activate_batch_handler),
         )
-        .route("/api/objects/grep", axum::routing::post(objects_grep_handler))
+        .route(
+            "/api/objects/grep",
+            axum::routing::post(objects_grep_handler),
+        )
 }
 
 // ========================================================================
@@ -583,10 +586,7 @@ fn parse_hierarchy_xml(xml: &str) -> (Option<String>, Vec<HierarchyEntry>) {
                 }
                 current = Some(HierarchyEntry {
                     name: e.attr("name").unwrap_or("").to_string(),
-                    typ: e
-                        .attr("type")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string),
+                    typ: e.attr("type").filter(|s| !s.is_empty()).map(str::to_string),
                     description: e
                         .attr("description")
                         .filter(|s| !s.is_empty())
@@ -803,7 +803,10 @@ fn pick_versions_href(meta_xml: &str, include: Option<&str>) -> Option<String> {
     }
     if let Some(inc) = include.map(str::trim).filter(|s| !s.is_empty()) {
         let needle = format!("includes/{}/versions", inc.to_ascii_lowercase());
-        if let Some(found) = links.iter().find(|h| h.to_ascii_lowercase().contains(&needle)) {
+        if let Some(found) = links
+            .iter()
+            .find(|h| h.to_ascii_lowercase().contains(&needle))
+        {
             return Some(found.clone());
         }
     }
@@ -1161,7 +1164,10 @@ pub async fn activate_objects_batch(
         return Err(RfcError {
             code: -1,
             status: 400,
-            message: format!("单次批量激活上限为 {BATCH_ACTIVATE_MAX} 个对象，收到 {}", items.len()),
+            message: format!(
+                "单次批量激活上限为 {BATCH_ACTIVATE_MAX} 个对象，收到 {}",
+                items.len()
+            ),
             key: "ACTIVATE_TOO_MANY_OBJECTS".into(),
         });
     }
@@ -1196,9 +1202,13 @@ pub async fn activate_objects_batch(
         }
         let name = item.name.trim().to_uppercase();
         crate::server_objects::validate_object_name(&name)?;
-        let group =
-            crate::server_objects::resolve_group_if_needed(sys, obj_type, &name, item.group.clone())
-                .await?;
+        let group = crate::server_objects::resolve_group_if_needed(
+            sys,
+            obj_type,
+            &name,
+            item.group.clone(),
+        )
+        .await?;
         let base = obj_type.base_rel(&name, &group);
         if seen.insert(base.clone()) {
             targets.push(ResolvedTarget {
@@ -1319,7 +1329,10 @@ pub(crate) fn strip_class_to_public_api(source: &str, max_lines: usize) -> (Stri
     for line in &lines {
         let upper = line.trim().to_ascii_uppercase();
         if !in_def {
-            if upper.starts_with("CLASS ") && upper.contains("DEFINITION") && !upper.contains("DEFERRED") {
+            if upper.starts_with("CLASS ")
+                && upper.contains("DEFINITION")
+                && !upper.contains("DEFERRED")
+            {
                 in_def = true;
             } else if upper.starts_with("CLASS ") && upper.contains("IMPLEMENTATION") {
                 truncated = true;
@@ -1480,12 +1493,22 @@ fn scan_abap_dependencies(
             match tokens[i] {
                 "INTERFACES" | "NEW" => {
                     if let Some(&sym) = tokens.get(i + 1) {
-                        push_sym(sym.to_string(), DepHintKind::TypeOrObject, &mut out, &mut seen);
+                        push_sym(
+                            sym.to_string(),
+                            DepHintKind::TypeOrObject,
+                            &mut out,
+                            &mut seen,
+                        );
                     }
                 }
                 "INHERITING" if tokens.get(i + 1) == Some(&"FROM") => {
                     if let Some(&sym) = tokens.get(i + 2) {
-                        push_sym(sym.to_string(), DepHintKind::TypeOrObject, &mut out, &mut seen);
+                        push_sym(
+                            sym.to_string(),
+                            DepHintKind::TypeOrObject,
+                            &mut out,
+                            &mut seen,
+                        );
                     }
                 }
                 "TYPE" | "LIKE" => {
@@ -1510,7 +1533,12 @@ fn scan_abap_dependencies(
                             // 拆掉 `TYPE zif_foo=>ty_bar` 中的 `=>` 后半截，只留外部对象名
                             let base = tok.split("=>").next().unwrap_or(tok);
                             let base = base.split('-').next().unwrap_or(base);
-                            push_sym(base.to_string(), DepHintKind::TypeOrObject, &mut out, &mut seen);
+                            push_sym(
+                                base.to_string(),
+                                DepHintKind::TypeOrObject,
+                                &mut out,
+                                &mut seen,
+                            );
                             break;
                         }
                     }
@@ -1649,7 +1677,10 @@ pub async fn object_context(
                 } else {
                     let lines: Vec<&str> = raw.lines().collect();
                     let take = lines.len().min(CONTEXT_DEP_MAX_LINES);
-                    (lines[..take].join("\n"), lines.len() > CONTEXT_DEP_MAX_LINES)
+                    (
+                        lines[..take].join("\n"),
+                        lines.len() > CONTEXT_DEP_MAX_LINES,
+                    )
                 }
             }
             _ => (
@@ -1887,9 +1918,13 @@ async fn objects_grep_handler(
         }
         let name = item.name.trim().to_uppercase();
         crate::server_objects::validate_object_name(&name)?;
-        let group =
-            crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, item.group.clone())
-                .await?;
+        let group = crate::server_objects::resolve_group_if_needed(
+            &sys,
+            obj_type,
+            &name,
+            item.group.clone(),
+        )
+        .await?;
         let base = obj_type.base_rel(&name, &group);
         let uri = format!("{ADT_PREFIX}{base}");
         if seen_uri.insert(uri.clone()) {
@@ -2157,13 +2192,19 @@ mod tests {
 </usagereferences:usageReferenceResult>"#;
         let (total, desc, refs) = parse_usage_references_xml(xml);
         assert_eq!(total, 2);
-        assert_eq!(desc.as_deref(), Some("[A4H] Where-Used List: CL_RUNTIME_ERROR"));
+        assert_eq!(
+            desc.as_deref(),
+            Some("[A4H] Where-Used List: CL_RUNTIME_ERROR")
+        );
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0].name, "SNAP_ENTRIES");
         assert_eq!(refs[0].typ.as_deref(), Some("TTYP/DA"));
         assert_eq!(refs[0].package.as_deref(), Some("SABP_RABAX"));
         assert_eq!(refs[0].responsible.as_deref(), Some("SAP"));
-        assert_eq!(refs[0].identifier.as_deref(), Some("ABAPFullName;SNAP_ENTRIES"));
+        assert_eq!(
+            refs[0].identifier.as_deref(),
+            Some("ABAPFullName;SNAP_ENTRIES")
+        );
         assert_eq!(refs[1].name, "MY_METHOD");
         assert_eq!(refs[1].package.as_deref(), Some("ZPKG"));
     }
