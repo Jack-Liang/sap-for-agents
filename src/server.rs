@@ -541,7 +541,7 @@ async fn systems_handler(
                 "adt": s.adt.is_some(),
                 "sysid": s.sysid(),
                 "quarantined": s.is_quarantined(),
-                // OAuth refresh token 已失效（ADT-only 系统，v0.24 优化）：
+                // OAuth refresh token 已失效（ADT-only 系统，v0.25 优化）：
                 // true = 探测已静默，走 authorize 流程恢复
                 "needs_reauth": s.needs_reauth(),
                 // 连接状态（探测任务维护，60s 刷新）：connected=false 时看

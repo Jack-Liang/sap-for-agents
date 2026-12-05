@@ -1,4 +1,4 @@
-//! RFC 调用引擎（从 api.rs 抽出，v0.24 结构优化）：
+//! RFC 调用引擎（从 api.rs 抽出，v0.25 结构优化）：
 //! `execute_invoke` 完成「填参数 → invoke → 读结果」全过程，`ResolvedMeta`
 //! 描述元数据回调产物，`RfcInvokeConn` 抽象连接能力（测试可替身）。
 //! 末尾的 `execute_collect*` 是系统感知薄壳（原 executor.rs 并入——99 行

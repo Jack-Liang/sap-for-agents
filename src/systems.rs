@@ -1043,12 +1043,20 @@ impl SystemHandle {
         self.last_connect_error.read().ok()?.clone()
     }
 
-    /// 写入/清除连接失败原因（探测任务与调用期上报共用）。超长截断到 300 字符，
+    /// 写入/清除连接失败原因（探测任务与调用期上报共用）。超长截断到 ~300 字节，
     /// 避免整段 RFC 栈回灌进状态面 JSON。
+    ///
+    /// 截断必须回退到字符边界：SAP 错误消息含多字节中文（3 字节/字），
+    /// `String::truncate` 切在字符中间会 panic（gw3000.log 实证 316 次——
+    /// 每次都白白杀死当时的探测/调用任务，错误还丢失）。
     pub fn set_connect_error(&self, err: Option<String>) {
         let truncated = err.map(|mut e| {
             if e.len() > 300 {
-                e.truncate(300);
+                let mut cut = 300;
+                while !e.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                e.truncate(cut);
                 e.push('…');
             }
             e
@@ -2037,6 +2045,20 @@ ashost = "h"
             probe_last_at: std::sync::RwLock::new(None),
             needs_reauth: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn set_connect_error_truncates_on_char_boundary() {
+        // 多字节（中文 3 字节/字）长消息按字节截断会切进字符中间——
+        // String::truncate 直接 panic（gw3000.log 实证 316 次）。回归护栏。
+        let sys = mk_handle("t", "host-t");
+        let long = format!("连接失败：{}", "错".repeat(200)); // 200×3=600 字节 > 300
+        sys.set_connect_error(Some(long.clone())); // 修复前此处 panic
+        let got = sys.connect_error().unwrap();
+        assert!(got.len() <= 301 + 3, "应截断到 ~300 字节: {}", got.len());
+        assert!(got.ends_with('…'));
+        // 截断点必须是合法字符边界（整串仍是有效 UTF-8 即证明）
+        let _ = got.chars().count();
     }
 
     #[test]

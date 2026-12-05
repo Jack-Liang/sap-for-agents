@@ -1,7 +1,7 @@
 //! ABAP 对象写编排 handler domain（`/api/objects/**`：create/replace/source
 //! 读写/meta/delete、批量动作与函数文档）。
 //!
-//! Split from `server.rs`（v0.24 优化：按域拆分 server_*.rs）。完整写编排
+//! Split from `server.rs`（v0.25 优化：按域拆分 server_*.rs）。完整写编排
 //! 流水线（状态会话 → LOCK → PUT → UNLOCK → activate）实现在
 //! [`crate::objects`]，本模块只做 HTTP 面：路径解析、请求体校验、
 //! `run_blocking` 调度与响应组装。
