@@ -1045,15 +1045,18 @@ impl AdtEndpoint {
             if let Some(pc) = extra_cookie {
                 cookie_parts.push(pc.clone());
             }
-            if let Some((token, cookie)) = csrf {
+            if let Some((token, _)) = &csrf {
                 req = req.header("X-CSRF-Token", token);
-                // 编排会话的 Cookie 优先（含 sap-contextid），否则用共享缓存会话
-                let cookie = cookie_override
-                    .map(str::to_string)
-                    .or_else(|| cookie.clone());
-                if let Some(c) = cookie {
-                    cookie_parts.push(c);
-                }
+            }
+            // 编排会话的 Cookie 优先（含 sap-contextid），否则用共享缓存会话。
+            // 无 token 的请求（GET）同样要带：结束 stateful 会话是 stateless GET，
+            // 没有 CSRF token 可发——但不指明 sap-contextid 服务端就无从知道要
+            // 结束**哪个** ABAP 会话（abap-adt-api/vsp 靠 cookie jar 天然达成）。
+            let cookie = cookie_override
+                .map(str::to_string)
+                .or_else(|| csrf.as_ref().and_then(|(_, c)| c.clone()));
+            if let Some(c) = cookie {
+                cookie_parts.push(c);
             }
             if !cookie_parts.is_empty() {
                 req = req.header("Cookie", cookie_parts.join("; "));
