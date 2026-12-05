@@ -943,6 +943,40 @@ pub struct ReloadReport {
 }
 
 impl SystemHandle {
+    /// 测试专用构造：句柄字段多为私有，其他模块的测试无法用字面量构造。
+    /// RFC 侧是 lazy 池（只记录参数，首次借出才建连——不触 FFI）；`adt`
+    /// 通常指向进程内 mock（见 `test_support::MockAdt`）。
+    #[cfg(test)]
+    pub(crate) fn for_test(name: &str, host: &str, adt: Option<Arc<crate::adt::AdtEndpoint>>) -> Self {
+        let params = vec![
+            ("ASHOST", host.to_string()),
+            ("SYSNR", "00".to_string()),
+            ("CLIENT", "001".to_string()),
+            ("USER", "u".to_string()),
+            ("PASSWD", "p".to_string()),
+        ];
+        Self {
+            name: name.into(),
+            pool: Arc::new(RfcConnectionPool::lazy(params.clone(), 2, Duration::from_secs(30))),
+            adt,
+            adt_only: false,
+            adt_connected: AtomicBool::new(false),
+            meta: crate::metadata::MetadataCache::new(),
+            read_only: false,
+            auth: "basic",
+            request_timeout: Some(Duration::from_secs(5)),
+            backend: backend_key(&params),
+            sysid: OnceLock::new(),
+            quarantined: AtomicBool::new(false),
+            last_connect_error: std::sync::RwLock::new(None),
+            sap_info: tokio::sync::RwLock::new(None),
+            sap_info_err: tokio::sync::RwLock::new(None),
+            probe_fails: AtomicU64::new(0),
+            probe_last_at: std::sync::RwLock::new(None),
+            needs_reauth: AtomicBool::new(false),
+        }
+    }
+
     /// 让该系统"像刚重启过"：连接池换代 + 清空元数据缓存 + **点名移除 SDK
     /// 描述符缓存条目**。
     ///
@@ -2003,37 +2037,7 @@ ashost = "h"
 
     /// 构造测试句柄（lazy 池不触 FFI）。host 决定后端标识。
     fn mk_handle(name: &str, host: &str) -> SystemHandle {
-        let params = vec![
-            ("ASHOST", host.to_string()),
-            ("SYSNR", "00".to_string()),
-            ("CLIENT", "001".to_string()),
-            ("USER", "u".to_string()),
-            ("PASSWD", "p".to_string()),
-        ];
-        SystemHandle {
-            name: name.into(),
-            pool: Arc::new(RfcConnectionPool::lazy(
-                params.clone(),
-                2,
-                Duration::from_secs(30),
-            )),
-            adt: None,
-            adt_only: false,
-            adt_connected: std::sync::atomic::AtomicBool::new(false),
-            meta: crate::metadata::MetadataCache::new(),
-            read_only: false,
-            auth: "basic",
-            request_timeout: Some(Duration::from_secs(5)),
-            backend: backend_key(&params),
-            sysid: OnceLock::new(),
-            quarantined: AtomicBool::new(false),
-            last_connect_error: std::sync::RwLock::new(None),
-            sap_info: tokio::sync::RwLock::new(None),
-            sap_info_err: tokio::sync::RwLock::new(None),
-            probe_fails: std::sync::atomic::AtomicU64::new(0),
-            probe_last_at: std::sync::RwLock::new(None),
-            needs_reauth: std::sync::atomic::AtomicBool::new(false),
-        }
+        SystemHandle::for_test(name, host, None)
     }
 
     #[test]

@@ -53,4 +53,8 @@ pub mod string_utils;
 pub mod systems;
 pub mod version;
 
+/// 进程内测试夹具（仅测试编译；不是公开 API）
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use bootstrap::run;
