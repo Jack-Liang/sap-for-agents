@@ -5,4 +5,4 @@
 [toolchain]
 channel = "1.100.0"
 profile = "minimal"
-components = ["clippy"]
+components = ["clippy", "rustfmt"]
