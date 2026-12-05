@@ -4,6 +4,34 @@
 新版本发布时在对应位置追加一节，格式与既有条目保持一致。
 历史版本（v0.4.x–v0.9.x）的发布说明较简短，原文照录。
 
+## [v0.25.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.25.0) — 工程化：可测性、故障面收敛与门禁体系（2026-12-05）
+
+本版本是工程化批次：写编排进程内端到端测试进 CI、修复一个真实缺陷（结束 ADT 会话不带 cookie）、lib/bin 拆分、只读守卫默认拒绝、调试状态机并锁，并落齐 fmt / 双语检查 / CHANGELOG 三条门禁。337 单测 + **64/64 真机集成**全绿（A4H 816）。
+
+### 🐛 修复
+
+- **结束 ADT 会话从未携带会话 cookie**：`request_raw` 的 `cookie_override` 嵌在 CSRF 分支内拼装，无 token 的 GET 静默丢失 cookie——结束 stateful 会话的 stateless GET 裸发，服务端无从知道要终结哪个 ABAP 会话；`fm_set_rfc_enabled` 的会话内元数据读取同受影响。修复后 A4H 真机实测：prog 编排两轮 + rfc_enabled FM 建立即调全部成功。
+- 多字节截断 panic 全类扫尾：`set_connect_error` / explore / objects 三处字节切片遇中文消息 panic（gw3000.log 实证 316 次），统一收口 `string_utils::truncate_at_boundary`。
+- 连接毒化修复：SYNTAX_ERROR 不再丢弃连接；**探针退避**——连续失败超阈值后按指数退避（封顶 ~10 分钟/次），死系统不再每分钟刷一整块 SDK 错误日志（dev_rfc.log 实证单日 183K 行）。
+
+### 🧪 可测性（单测 322 → 337）
+
+- **lib/bin 拆分**：`src/lib.rs` + `bootstrap.rs` 组合根，main.rs 收缩为 6 行 shim；单元测试随库编译，集成测试子进程驱动不受影响。
+- **MockAdt 进程内夹具 + 11 个写编排端到端测试**：绑定回环端口的 mock SAP ADT（记录每请求 + 签发 CSRF token），断言锁→写→解锁→激活的调用序列、会话 cookie/token 传递、锁冲突/写失败/激活拒绝三族失败路径的清理语义（无孤儿锁）、accessMode 与 uriMappingError 降级链、传输请求号三级解析——零 SAP 依赖进 CI。
+- **只读守卫改默认拒绝（fail-closed）**：SAP 对象面（`/api/adt`、`/api/objects`、`/api/import`、`/api/cts`、`/api/abap/run`、`/api/debug`）上非 GET/HEAD 默认拦截，未知 POST 动作也拦；只读动作（syntax/grep/format/aunit/atc/osql、调试观察面）显式放行；附全量路由清单测试。**⚠️ 拦截面较 v0.24 扩大**（cts 写、abap/run、import、objects create/activate/publish/DELETE、调试变量写新增被拦）。
+- debug 运行态 7 锁并 1（`RunState`），消除 status 端点的撕裂读；`run_blocking_with_timeout` 委托去重，`sap_blocking_tasks_current` gauge 覆盖全部阻塞调用。
+
+### 🏗️ 结构与门禁
+
+- server.rs 按域拆分（4624→2065 行），业务模块零依赖 HTTP 面；runtime↔settings 拆环。
+- **CHANGELOG.md 建档**（36 版回填自 GitHub Releases）；**README/AGENTS 双语一致性检查**进 CI（端点集合 + 标题结构两不变量）；**rustfmt 格式门禁**生效（CI fmt job + 钉住工具链自带 rustfmt）。
+- README 过时内容双侧清理 9 处（状态码表补 503/409/412、错误体补 `hint` 字段、配置表补 6 个缺失变量、`/api/version` capabilities 示例补全 8 键等）。
+
+### ⚡ 性能
+
+- FII 接口读取 15s TTL 缓存（突发调用吸收，漂移最迟一个窗口可见）。
+- release `opt-level 2`（zip 包导出耗时 -40%，v0.24 基准实测；+3.7MB 二进制）。
+
 ## [v0.24.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.24.0) — 全对象代码导航、上下文打包、AUnit 覆盖率、跨对象源码 Grep、批量激活与现代 RAP/MSAG 对象支持（2026-12-03）
 
 本版本新增 14 个面向 AI Agent 研发闭环的 ADT 端点与 3 个 MCP 工具（OpenAPI 扩展至 **62 条路径**，MCP 扩展至 **24 个工具**），全部经过 SAP A4H 816 端到端实测验证。
