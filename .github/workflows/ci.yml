@@ -105,15 +105,15 @@ jobs:
       - name: Check bilingual doc consistency
         run: python3 scripts/check_docs_bilingual.py
 
-  # 格式门禁（待启用）：`cargo fmt --check` 全树零 diff 才放行。启用前须先落
-  # 一个纯格式的 `style: rustfmt 全树` 提交（2026-12-05 实测 216 hunk，约
-  # +1116/−466 行，全部为换行重排，无语义变化），否则本 job 恒红。
-  # 启用方式：去掉下面注释即可；rustfmt 已进 rust-toolchain.toml components，
-  # 本地与 CI 用同一格式化器版本，不会出现决策漂移。
-  # fmt:
-  #   runs-on: ubuntu-24.04
-  #   steps:
-  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-  #     - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-  #     - name: Check formatting
-  #       run: cargo fmt --check
+  # 格式门禁：`cargo fmt --check` 全树零 diff 才放行（09de65d 已全树归一，
+  # 此后任何未格式化的提交在此先红）。rustfmt 在 rust-toolchain.toml
+  # components 里——dtolnay action 无 toolchain 输入时读它，本地与 CI
+  # 用同一格式化器版本，不会出现决策漂移。
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust toolchain (pinned, with rustfmt)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Check formatting
+        run: cargo fmt --check
