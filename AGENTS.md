@@ -6,7 +6,7 @@ This file guides AI/Agents on how to use the sap-for-agents service.
 
 ## What it is
 
-sap-for-agents is a **SAP NWRFC → REST gateway**: it exposes SAP RFC/BAPI function modules as HTTP endpoints. Through it, you (the AI) can search, inspect, and invoke function modules in an SAP system without installing an SAP client.
+sap-for-agents is an **AI-native SAP gateway** (SAP NWRFC → REST): through it, you (the AI) can search, inspect, and invoke any RFC/BAPI function module — and go beyond invocation: write ABAP code (objects/RAP/MSAG with full lock → write → activate orchestration), run ABAP Unit/ATC checks, analyze ST22 dumps, manage CTS transports, export/import packages, read tables via OpenSQL, and debug remotely. All of it over HTTP, without installing an SAP client.
 
 - **Project**: https://github.com/Jack-Liang/sap-for-agents
 - **Issues**: https://github.com/Jack-Liang/sap-for-agents/issues

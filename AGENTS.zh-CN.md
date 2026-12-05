@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-sap-for-agents 是一个 **SAP NWRFC → REST 网关**：把 SAP 的 RFC/BAPI 函数暴露为 HTTP 接口。你（AI）通过它能在不安装 SAP 客户端的情况下，搜索、查询、调用 SAP 系统里的函数模块。
+sap-for-agents 是一个 **AI 原生的 SAP 网关**（SAP NWRFC → REST）：你（AI）通过它能搜索、查询、调用任意 RFC/BAPI 函数——并能超越调用：编写 ABAP 代码（objects/RAP/MSAG，完整锁→写→激活编排）、跑 ABAP Unit/ATC 检查、分析 ST22 转储、管理 CTS 传输请求、导入导出包、经 OpenSQL 读表、远程调试。全部走 HTTP，无需安装 SAP 客户端。
 
 - **项目地址**：https://github.com/Jack-Liang/sap-for-agents
 - **问题反馈**：https://github.com/Jack-Liang/sap-for-agents/issues

@@ -2,12 +2,14 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-把 SAP NWRFC SDK 封装成长驻 HTTP 服务，任意 SAP RFC/BAPI 都能以 RESTful 接口暴露。其他服务无需安装 SDK 即可调用 SAP——一个 JSON POST 搞定。
+AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HTTP 客户端——端到端地操作 SAP 系统。调用任意 RFC/BAPI、读取表数据与 ST22 转储、导航并**编写 ABAP 代码**、跑测试、管理传输请求、导入导出包、乃至远程调试——调用方无需安装 SAP 客户端，也无需 NWRFC SDK。
 
-- **技术栈**：Rust（标准库 FFI 直连 `sapnwrfc.dll`）+ axum + tokio + serde
-- **客户端零依赖**：调用方只需要会发 HTTP POST
-- **通用接口**：一个端点 `/api/rfc` 描述任意 BAPI——没有 per-BAPI 胶水代码
-- **对 AI 友好**：60+ 元数据与操作端点——自描述、函数/对象搜索、接口/文档/源码、全对象导航（where-used/outline/hierarchy/versions/context/grep）、透明表 + OpenSQL、DDIC 语义、短转储分诊、**ABAP/RAP/MSAG 代码修改编排**（create/replace/syntax/meta/批量激活/格式化）、abap/run、AUnit（含覆盖率）/ATC、CTS 传输请求、包导出+导入、远程调试（断点/栈/变量/单步）——让 Agent 自助探索与操作。面向 AI 的操作手册在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)
+- **技术栈**：Rust（SAP NWRFC SDK 之上的手写 FFI）+ axum + tokio + serde
+- **一个端点通吃任意 BAPI**：`/api/rfc` 用 JSON 描述调用——没有 per-BAPI 胶水代码，调用方无需安装 SDK
+- **不只是调用方，是开发工作台**：ABAP/RAP/MSAG 写编排（锁→写→激活一次请求完成）、全对象导航（where-used/outline/hierarchy/versions/context/grep）、AUnit（含覆盖率）/ATC、CTS 传输请求、包导入导出、结构化转储分诊、远程调试
+- **为 Agent 而设计**：自描述 + 60+ 端点、MCP 服务器（24 个工具）、跨会话 API 注册表 + 面向外部消费方的平坦交付端口、多系统（一个网关 ↔ N 个 SAP 系统）、首次启动零配置引导
+
+面向 AI 的操作手册在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)。
 
 ![网关 Web UI 截图：可粘给 AI 的 agents.md 链接、连通性检查与端点清单](docs/images/demo.jpg)
 

@@ -2,12 +2,14 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-Wraps the SAP NWRFC SDK into a long-running HTTP service that exposes any SAP RFC / BAPI through a RESTful interface. Other services can invoke SAP without installing the SDK — a single JSON POST does the job.
+An AI-native SAP gateway: a long-running HTTP service that lets AI agents — and any HTTP client — operate an SAP system end to end. Invoke any RFC/BAPI, read tables and ST22 dumps, navigate and **write ABAP code**, run tests, manage transports, export/import packages, even debug remotely — no SAP client, no SDK on the caller's machine.
 
-- **Stack**: Rust (standard-library FFI linking directly to `sapnwrfc.dll`) + axum + tokio + serde
-- **Zero-SDK clients**: callers only need to send an HTTP POST
-- **Generic interface**: one endpoint, `/api/rfc`, describes any BAPI — no per-BAPI glue code
-- **AI-friendly**: 60+ metadata & action endpoints — self-description, function/object search, interface/doc/source, all-object navigation (where-used/outline/hierarchy/versions/context/grep), transparent tables + OpenSQL, DDIC semantics, short-dump triage, **ABAP/RAP/MSAG code-edit orchestration** (create/replace/syntax/meta/batch-activate/format), abap/run, AUnit (+ coverage)/ATC, CTS transports, package export+import, and remote debugging (breakpoints/stack/variables/step) — let agents explore and act self-service. The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md)
+- **Stack**: Rust (hand-written FFI over the SAP NWRFC SDK) + axum + tokio + serde
+- **One endpoint for any BAPI**: `/api/rfc` describes the call in JSON — no per-BAPI glue code, no SDK install for callers
+- **A development workbench, not just a caller**: ABAP/RAP/MSAG write orchestration (lock → write → activate in one request), all-object navigation (where-used/outline/hierarchy/versions/context/grep), AUnit (+ coverage)/ATC, CTS transports, package export/import, structured ST22 dump triage, remote debugging
+- **Agent-shaped**: self-description + 60+ endpoints, MCP server (24 tools), cross-session API registry with a flat delivery port for external consumers, multi-system (one gateway ↔ N SAP systems), guided setup on first boot
+
+The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 
 ![Web UI of the gateway: the agents.md link to paste into your AI, a connectivity check, and the endpoint lists](docs/images/demo.jpg)
 
