@@ -766,8 +766,24 @@ pub async fn read_object_meta(
     if !state.exists {
         return Ok(meta_absent(obj_type, name));
     }
-    // 2) 锁探测（blue DDIC/package 返回 None 锁语义）
-    let probe = crate::objects::probe_lock_state(adt, obj_type, name, &group).await?;
+    // 2) 锁探测（blue DDIC/package 返回 None 锁语义）。探测失败**降级不致命**：
+    //    `locked` 只有这一个来源，但会话上限/ICM 拒绝时（新会话握手被拒——
+    //    故障风暴的泄漏放大形态）其余字段全部照常可得——显式标注降级而非整体
+    //    502，「缺口可见不静默」。
+    let probe = match crate::objects::probe_lock_state(adt, obj_type, name, &group).await {
+        Ok(p) => p,
+        Err(e) => {
+            // stateless GET（step 1）的数据照常带上——只有 locked 缺失。
+            // reason 经清理：ICM/ADT 层错误是单行 HTML 页，取 title 即可读
+            return Ok(lock_probe_degraded_meta(
+                obj_type,
+                name,
+                &group,
+                &state,
+                clean_lock_probe_reason(&e.message),
+            ));
+        }
+    };
     // 3) 目录信息 + REPOSRC 兜底（闭包要求 'static：name/group 克隆进阻塞任务）
     let name_c = name.to_string();
     let group_c = group.clone();
@@ -807,6 +823,7 @@ pub async fn read_object_meta(
         "locked": probe.locked,
         "lock_mode": probe.mode,
         "lock_message": probe.message,
+        "lock_probe_degraded": false,
         "active": active,
         "active_check": active_check,
         "changed_by": not_str(&changed_by),
@@ -816,6 +833,64 @@ pub async fn read_object_meta(
         "created_on": not_str(&info.tadir_created_on),
         "author_via": if info.tadir_author.trim().is_empty() { "none" } else { "tadir" },
     }))
+}
+
+/// 锁探测降级形态：`locked` 无法探测但其余字段语义不变——exists 已在上游
+/// 短路（只对存在的对象走到这），所以这里要补齐 active/author 等"还没查"的
+/// 占位（与 meta_absent 的空语义一致），locked 显式 null + degraded 标注。
+/// ICM/ADT 层拒绝的响应体常是**单行** HTML 错误页——first_line 无效。优先取
+/// `<title>` 文本（"Service cannot be reached"），无 title 再按首行。
+fn clean_lock_probe_reason(msg: &str) -> String {
+    if let Some(start) = msg.find("<title>") {
+        let after = &msg[start + "<title>".len()..];
+        if let Some(end) = after.find("</title>") {
+            return after[..end].to_string();
+        }
+    }
+    crate::explore::first_line(msg).to_string()
+}
+
+fn lock_probe_degraded_meta(
+    obj_type: ObjectType,
+    name: &str,
+    group: &str,
+    state: &crate::objects::AdtObjectState,
+    reason: String,
+) -> serde_json::Value {
+    let lock_mode = if obj_type.is_blue_ddic() {
+        "etag"
+    } else if matches!(obj_type, ObjectType::Package) {
+        "none"
+    } else {
+        "adt_lock"
+    };
+    let not_str = |s: &str| -> serde_json::Value {
+        let t = s.trim();
+        if t.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(t)
+        }
+    };
+    serde_json::json!({
+        "type": obj_type.api_name(),
+        "name": name.trim().to_uppercase(),
+        "group": (obj_type.needs_group() && !group.is_empty()).then(|| group.to_uppercase()),
+        "exists": true,
+        "locked": null,
+        "lock_mode": lock_mode,
+        "lock_message": format!("锁探测降级: {reason}"),
+        "lock_probe_degraded": true,
+        // stateless GET 的数据完整保留（降级只牺牲 locked 一个字段）
+        "active": if state.version.trim().is_empty() { None } else { Some(state.version.trim() == "active") },
+        "active_check": if state.version.trim().is_empty() { "not_checked" } else { "adt" },
+        "changed_by": not_str(&state.changed_by),
+        "changed_on": not_str(&state.changed_at),
+        "changed_by_via": "adt",
+        "author": null,
+        "created_on": null,
+        "author_via": "none",
+    })
 }
 
 /// 不存在对象的 meta 形态（全部探测字段空语义）。
@@ -853,6 +928,22 @@ fn meta_absent(obj_type: ObjectType, name: &str) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 锁探测降级的 reason 清理 ----
+
+    #[test]
+    fn clean_reason_extracts_title_from_html_error_page() {
+        let msg = "锁定对象失败（ADT 返回 400）: <html><head><title>Service cannot be reached</title><style>body{}</style></head></html>";
+        assert_eq!(clean_lock_probe_reason(msg), "Service cannot be reached");
+    }
+
+    #[test]
+    fn clean_reason_falls_back_to_first_line() {
+        assert_eq!(
+            clean_lock_probe_reason("exc:exception real message\nsecond line"),
+            "exc:exception real message"
+        );
+    }
 
     // ---- devclass 校验 ----
 

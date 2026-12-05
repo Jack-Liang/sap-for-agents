@@ -16,6 +16,10 @@
 - fixtures 体系：`tests/fixtures/abapgit/` 收 A4H 真机 abapGit 序列化 19 文件（六族 + 大类压力样例），单测直接以 fixtures 为输入；采集/验证脚本 `scripts/capture_abapgit_fixtures.py` + `scripts/roundtrip_check.py`。
 - 包级导出 FUGR include 命名对齐 abapGit 布局：`{组}.fugr.{include}.{ext}`（原 `.incl.` 有偏差；包级导入按清单 path 键控，旧 zip 不受影响）。
 
+### 韧性
+
+- **meta 锁探测降级**：`GET /api/objects/{type}/{name}/meta` 的 `locked` 是唯一需要 stateful 会话的字段——会话创建被拒（ICM 压力下会话上限，风暴泄漏的放大形态）时端点答 200 + `lock_probe_degraded:true` + `locked:null`，stateless 字段（exists/active/changed_by）完整保留，不再整体 502。
+
 ### 已知边界（全部显式 warnings，不静默）
 
 - TPOOL / CLAS 方法描述 / SOTR / 表技术设置（DD09L）/ 组 include **内容**不迁移——本版本 ADT 无组 include 写通道（abapGit 自己也靠 SAP 端 `INSERT REPORT`，非 remote）；描述仅新建时写入。

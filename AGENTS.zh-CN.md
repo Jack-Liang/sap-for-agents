@@ -525,6 +525,7 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 
 - `exists`——ADT base GET 探测；`false` 时短路（其余字段为空语义，不报错）。
 - `locked`——非破坏性探测（LOCK 成功立刻 UNLOCK，会话随即丢弃）：`false` = 当前可写；`true` = 他人持锁（`lock_message` 带 SAP 一手原因，EU510）。无编辑锁概念的对象返回 `null`：tabl/stru（`lock_mode:"etag"`——走 etag 乐观并发）与 package（`lock_mode:"none"`）。
+- `lock_probe_degraded`——`true` 表示锁探测未能执行（ICM 压力下会话创建被拒等）：`locked` 返回 `null`、`lock_message` 带原因，而全部 stateless 字段（`exists`/`active`/`changed_by`/…）照常完整返回——端点答 200 而非整体失败。锁探测是唯一需要 stateful 会话的字段；这是「缺口可见不静默」纪律在 meta 面的应用。
 - `active`——`true` 表示无待激活的未激活版本。主判据是 ADT 对象节点自身（`adtcore:version`，`active_check:"adt"`——与存在性同一次 GET，A4H 实证语义：写后不激活 → `"inactive"`）；属性缺失时按类型回退 REPOSRC（`active_check:"reposrc"`，仅 prog/incl/fugr）；其余返回 `null` + `active_check:"unsupported_type"`。这是"我上次激活是否失败了"的读侧答案（写响应本就带 `activated.success`）。
 - `changed_by`/`changed_on`——最后修改者来自 ADT 对象节点（`adtcore:changedBy/changedAt`，全类型可用——包括 REPOSRC 映射在表池表里读不到的 func）；属性缺失时按类型回退 REPOSRC（prog/incl/fugr）。`author`/`created_on`——TADIR 创建信息（全类型可用）。`*_via` 字段标注来源通道（`adt` / `reposrc` / `tadir` / `none`）。
 - func：传 `?group=` 可跳过组反解；反解失败按 `exists:false` 应答（FM 找不到），不报错。
