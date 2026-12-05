@@ -167,39 +167,10 @@ where
     F: FnMut(&RfcConnection) -> Result<R, RfcError> + Send + 'static,
     R: Send + 'static,
 {
-    sys.check_available()?;
-    ensure_rfc_available(&sys)?;
-    let pool = Arc::clone(&sys.pool);
-    let hook_sys = Arc::clone(&sys);
-    let mut f = f;
-    let join = tokio::task::spawn_blocking(move || {
-        pool.with_connection_opts(true, Some(timeout), |conn| {
-            let r = f(conn);
-            if r.is_ok() && hook_sys.sysid().is_none() {
-                match conn.system_info() {
-                    Ok(info) => {
-                        if let Err(owner) = hook_sys.record_sysid(&info.sysid) {
-                            tracing::error!(
-                                system = %hook_sys.name,
-                                conflict_with = %owner,
-                                sysid = %info.sysid,
-                                "SYSID 冲突，系统已隔离（SDK 描述符缓存按 SYSID 分区）"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            system = %hook_sys.name,
-                            msg = %e.message,
-                            "连接属性读取失败，SYSID 登记推迟到下次调用"
-                        );
-                    }
-                }
-            }
-            r
-        })
-    });
-    finish_blocking_join(join, timeout).await
+    // 委托到 _opts（retry=true = 通信类错误自动换连重试的默认语义）。此前这里
+    // 是一份独立实现，两处漂移：SYSID 登记钩子各写一份，且 `sap_blocking_tasks_current`
+    // gauge 只在 _opts 路径计数——默认路径的全部流量在阻塞堆积指标里不可见。
+    run_blocking_with_timeout_opts(sys, timeout, true, f).await
 }
 
 /// spawn_blocking JoinHandle 收尾：到时返回 504。FFI 不可取消（NWRFC 固有
