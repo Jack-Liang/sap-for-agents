@@ -4,6 +4,29 @@
 新版本发布时在对应位置追加一节，格式与既有条目保持一致。
 历史版本（v0.4.x–v0.9.x）的发布说明较简短，原文照录。
 
+## [Unreleased] — 单对象 abapGit 导出/导入（混合引擎，v0.26.0 候选）
+
+单对象粒度的 abapGit 序列化往返：**abapGit 作可选项**——装了就直调其序列化器（字节级正典、类型覆盖 100+ 种），没装走网关原生（永远基本可用）。运行时零依赖：SAP 端零开发、零传输、零持久对象（abapgit 引擎经临时 classrun 类随建随删，是编排不是开发）。全部真机实测（A4H 816，六族 round-trip 全绿）。
+
+### 新增
+
+- **`GET /api/export/object/{type}/{name}`**（`?format=json|zip|xml&engine=auto|abapgit|native`）：单对象导出。abapgit 引擎 classrun 直调 `zcl_abapgit_objects=>serialize`（字节级完美，类型覆盖 = abapGit 全部支持类型）；native 引擎全类型源文件导出 + ddls 元数据 XML，缺口显式 `warnings[]`。`func` 入参自动解析组返回全组文件集。探测缓存按系统持久（正探）/10 分钟（负探）；`GET /api/systems` 卡片带 `abapgit: true|false|null`。
+- **`POST /api/import/object/{devclass}`**（`?overwrite&activate&dry_run&transport`）：单对象导入，**永远网关原生**（不调 abapGit deserialize——绕过网关写钩子的代价：registry 自动注册/缓存失效会丢）。三种 body 全收：JSON files map / zip / 纯 XML 文本（仅自含类型）。族语义：CLAS/INTF/PROG 主源直写、DDLS 写 `.ddls.asddls`、TABL 从 abapGit XML **重建 `define table` DDL**（DD03P→DDL 内建类型映射）、FUGR 组壳+FM 逐个（`REMOTE_CALL=R` → rfc_enabled）。**回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」产品化。
+- 传输协议（实测纪律）：classrun 输出通道对 `&` 做 XML 实体转义（A4H 实证 `&&`→`&amp;&amp;`），文件内容走 base64(xstring) + `BYTES=` 逐文件校验——转义/截断类通道噪声现形即报。
+- fixtures 体系：`tests/fixtures/abapgit/` 收 A4H 真机 abapGit 序列化 19 文件（六族 + 大类压力样例），单测直接以 fixtures 为输入；采集/验证脚本 `scripts/capture_abapgit_fixtures.py` + `scripts/roundtrip_check.py`。
+- 包级导出 FUGR include 命名对齐 abapGit 布局：`{组}.fugr.{include}.{ext}`（原 `.incl.` 有偏差；包级导入按清单 path 键控，旧 zip 不受影响）。
+
+### 已知边界（全部显式 warnings，不静默）
+
+- TPOOL / CLAS 方法描述 / SOTR / 表技术设置（DD09L）/ 组 include **内容**不迁移——本版本 ADT 无组 include 写通道（abapGit 自己也靠 SAP 端 `INSERT REPORT`，非 remote）；描述仅新建时写入。
+- 描述更新走 ADT 建壳通道——对象已存在时 XML 描述变更不应用（warning 提示）。
+
+### 实测结论（A4H 816）
+
+- 六族（CLAS/INTF/PROG/TABL/DDLS/FUGR 含 func）export→import→回读全绿；TABL 重建路径回读不一致为 SAP 规范化形态（`#LIMITED`→`#RESTRICTED` 等），以 `reconstructed:true` 标注不报错。
+- classrun 大对象输出：46KB 源码 + 12KB 测试类逐字节无损（~80KB 输出上限内；更大对象未触顶）。
+- trial 系统 ICM 会话风暴红线再次实证：连续 20+ classrun 会话可压住 trial ICM（时间自愈）——引擎侧无重试风暴，探测/导出单发。
+
 ## [v0.25.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.25.0) — 工程化：可测性、故障面收敛与门禁体系（2026-12-05）
 
 本版本是工程化批次：写编排进程内端到端测试进 CI、修复一个真实缺陷（结束 ADT 会话不带 cookie）、lib/bin 拆分、只读守卫默认拒绝、调试状态机并锁，并落齐 fmt / 双语检查 / CHANGELOG 三条门禁。337 单测 + **64/64 真机集成**全绿（A4H 816）。

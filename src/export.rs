@@ -183,7 +183,7 @@ pub(crate) fn validate_devclass(raw: &str) -> Result<String, RfcError> {
 
 /// 导出条目的分类结果（R3TR 目录类型 → 网关类型/文件形态）。
 #[derive(Debug, Clone, PartialEq)]
-enum ExportKind {
+pub(crate) enum ExportKind {
     Program,
     Include,
     Class,
@@ -439,7 +439,7 @@ async fn fetch_sources(adt: &crate::adt::AdtEndpoint, inv: &mut Inventory) {
 
 /// 命名空间名 → 文件名标记：`/NS/REST` → `#ns#rest`，普通名 → 小写。
 /// 包目录（FULL 逻辑）与对象名共用——abapGit filename_logic 同款映射。
-fn ns_token(name: &str) -> String {
+pub(crate) fn ns_token(name: &str) -> String {
     let n = name.trim().trim_start_matches('/').to_uppercase();
     match n.split_once('/') {
         Some((ns, tail)) if !ns.is_empty() => {
@@ -451,28 +451,41 @@ fn ns_token(name: &str) -> String {
 }
 
 /// 包 → 文件夹（FULL 逻辑：文件夹 = 小写完整包名）。
-fn package_folder(devclass: &str) -> String {
+pub(crate) fn package_folder(devclass: &str) -> String {
     ns_token(devclass)
 }
 
 /// 文件名主体转义：`%` → `%25`（`#` 是命名空间标记保留——ABAP 命名空间名
 /// 不含 %/#，其余特殊字符对 Z 命名不会出现）。
-fn escape_name_token(n: &str) -> String {
+pub(crate) fn escape_name_token(n: &str) -> String {
     n.replace('%', "%25")
 }
 
 /// 对象 → zip 相对路径 `src/{包目录}/{小写名}.{类型}.{扩展}`。
+/// 函数组成员 include 用 abapGit 正确命名 `{组}.fugr.{include}.{扩展}`
+/// （此前 `.incl.` 与 abapGit 布局有偏差，v0.26 单对象导出对齐后同步修正——
+/// 包级导入按清单 path 键控，旧 zip 不受影响）。
 /// 无独立文件（Fugr/Package/Skipped）→ None。
-fn object_rel_path(kind: &ExportKind, name: &str, devclass: &str) -> Option<String> {
+pub(crate) fn object_rel_path(
+    kind: &ExportKind,
+    name: &str,
+    group: &str,
+    devclass: &str,
+) -> Option<String> {
     let (token, ext) = kind.file_token()?;
     let folder = package_folder(devclass);
-    Some(format!(
-        "src/{}/{}.{}.{}",
-        folder,
-        escape_name_token(&ns_token(name)),
-        token,
-        ext
-    ))
+    // 函数组成员 include：abapGit 布局 `{group}.fugr.{include}.{ext}`（无 incl token）
+    let stem = if matches!(kind, ExportKind::Include) && !group.trim().is_empty() {
+        format!(
+            "{}.fugr.{}.{}",
+            escape_name_token(&ns_token(group)),
+            escape_name_token(&ns_token(name)),
+            ext
+        )
+    } else {
+        format!("{}.{}.{}", escape_name_token(&ns_token(name)), token, ext)
+    };
+    Some(format!("src/{}/{}", folder, stem))
 }
 
 // ========================================================================
@@ -497,7 +510,8 @@ fn collect_files(inv: &Inventory) -> Vec<ReadyFile> {
             content: devc_xml(&pkg.devclass, &pkg.ctext, &pkg.parent),
         });
         for obj in &pkg.objects {
-            let Some(path) = object_rel_path(&obj.kind, &obj.name, &pkg.devclass) else {
+            let Some(path) = object_rel_path(&obj.kind, &obj.name, &obj.group, &pkg.devclass)
+            else {
                 continue;
             };
             let Some(content) = obj.content.as_deref() else {
@@ -517,7 +531,7 @@ fn collect_files(inv: &Inventory) -> Vec<ReadyFile> {
 }
 
 /// 文本归一（abapGit 文件纪律：LF 行尾 + 末尾换行；本版不写 BOM）。
-fn normalize_text(s: &str) -> String {
+pub(crate) fn normalize_text(s: &str) -> String {
     let s = s.replace("\r\n", "\n");
     if s.ends_with('\n') {
         s
@@ -587,7 +601,7 @@ fn manifest_value(sys: &Arc<SystemHandle>, root: &str, inv: &Inventory) -> serde
                     _ => "exported",
                 }
             };
-            let path = object_rel_path(&obj.kind, &obj.name, &pkg.devclass);
+            let path = object_rel_path(&obj.kind, &obj.name, &obj.group, &pkg.devclass);
             let not_str = |s: &String| -> serde_json::Value {
                 if s.trim().is_empty() {
                     serde_json::Value::Null
@@ -869,32 +883,32 @@ mod tests {
     #[test]
     fn object_paths_follow_abapgit_convention() {
         assert_eq!(
-            object_rel_path(&ExportKind::Program, "ZFOO", "ZAGT_TEST").unwrap(),
+            object_rel_path(&ExportKind::Program, "ZFOO", "", "ZAGT_TEST").unwrap(),
             "src/zagt_test/zfoo.prog.abap"
         );
         assert_eq!(
-            object_rel_path(&ExportKind::Func, "ZAGT_ADD", "ZAGT_TEST").unwrap(),
+            object_rel_path(&ExportKind::Func, "ZAGT_ADD", "", "ZAGT_TEST").unwrap(),
             "src/zagt_test/zagt_add.func.abap"
         );
         assert_eq!(
-            object_rel_path(&ExportKind::Cds, "ZC_Foo", "ZAGT_TEST").unwrap(),
+            object_rel_path(&ExportKind::Cds, "ZC_Foo", "", "ZAGT_TEST").unwrap(),
             "src/zagt_test/zc_foo.cds.ddl"
         );
         assert_eq!(
-            object_rel_path(&ExportKind::Structure, "ZS_X", "ZAGT_TEST").unwrap(),
+            object_rel_path(&ExportKind::Structure, "ZS_X", "", "ZAGT_TEST").unwrap(),
             "src/zagt_test/zs_x.stru.ddl"
         );
         // 命名空间对象：/NS/ 保留在路径里（包目录已是 #ns#）
         assert_eq!(
-            object_rel_path(&ExportKind::Program, "/NS/ZFOO", "/NS/PKG").unwrap(),
+            object_rel_path(&ExportKind::Program, "/NS/ZFOO", "", "/NS/PKG").unwrap(),
             "src/#ns#pkg/#ns#zfoo.prog.abap"
         );
         // 无独立文件的类型
-        assert!(object_rel_path(&ExportKind::Fugr, "ZG", "ZAGT_TEST").is_none());
-        assert!(object_rel_path(&ExportKind::Skipped("SOTR".into()), "X", "Z").is_none());
+        assert!(object_rel_path(&ExportKind::Fugr, "ZG", "", "ZAGT_TEST").is_none());
+        assert!(object_rel_path(&ExportKind::Skipped("SOTR".into()), "X", "", "Z").is_none());
         // % 转义
         assert_eq!(
-            object_rel_path(&ExportKind::Program, "Z%FOO", "ZP").unwrap(),
+            object_rel_path(&ExportKind::Program, "Z%FOO", "", "ZP").unwrap(),
             "src/zp/z%25foo.prog.abap"
         );
     }

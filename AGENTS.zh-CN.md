@@ -63,8 +63,10 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 想**读**对象源码（保留原文大小写；含 incl / intf / cds / fugr） | `GET /api/objects/{type}/{name}/source` |
 | 想**删除**对象（删 fugr 会连带其中函数模块） | `DELETE /api/objects/{type}/{name}?group=&transport=` |
 | 想**快照一个包**为 abapGit 风格文件树（git 友好 zip；备份 / SAP↔本地 diff） | `GET /api/export/package/{devclass}` |
+| 想**快照单个对象**为 abapGit 文件集（装了 abapGit 则字节级正典；改完可导回） | `GET /api/export/object/{type}/{name}` |
 | 想在**写之前**拿到对象的 exists / locked / active / 作者（一次往返） | `GET /api/objects/{type}/{name}/meta` |
 | 想把**导出的 zip 装回系统**（round-trip；依赖序 + 两阶段激活） | `POST /api/import/package/{devclass}` |
+| 想**把单个对象的文件集装回**（导出↔导入对称；回读验证） | `POST /api/import/object/{devclass}` |
 | 想读/写 ABAP 类源码等 ADT（Eclipse 工具链）资源 | `ANY /api/adt/{path}` |
 | **实际调用一个 SAP 函数** | `POST /api/rfc` |
 | 想调用函数但**免填** `func_name`（类型化端点） | `POST /api/functions/{name}/invoke` |
@@ -527,6 +529,26 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 - `changed_by`/`changed_on`——最后修改者来自 ADT 对象节点（`adtcore:changedBy/changedAt`，全类型可用——包括 REPOSRC 映射在表池表里读不到的 func）；属性缺失时按类型回退 REPOSRC（prog/incl/fugr）。`author`/`created_on`——TADIR 创建信息（全类型可用）。`*_via` 字段标注来源通道（`adt` / `reposrc` / `tadir` / `none`）。
 - func：传 `?group=` 可跳过组反解；反解失败按 `exists:false` 应答（FM 找不到），不报错。
 
+
+**单对象导出**（v0.26）——不拖整包，把**一个对象**快照为 abapGit 文件集。产物即准确性契约：abapGit XML 元数据+源码齐全，修改在其上进行，导入也从中回来：
+
+```bash
+# JSON（默认）：文件集 + sha256 + 警告 + meta——agent 免解压直接落盘提交 git
+curl 'http://127.0.0.1:3000/api/export/object/class/ZCL_FOO'
+# zip：abapGit 布局文件集（可直合 repo 树）  |  xml：仅主 XML 文本
+curl '.../api/export/object/class/ZCL_FOO?format=zip' -o zcl_foo.zip
+curl '.../api/export/object/ddls/ZC_VIEW?format=xml'
+```
+
+- **混合引擎**（`engine=auto|abapgit|native`）：
+  - `abapgit` 引擎——系统装了 abapGit 时（auto 默认命中）：网关经临时 classrun 类直调 `zcl_abapgit_objects=>serialize`，返回的就是 abapGit 自己的序列化——字节级正典，类型覆盖 = abapGit 支持的全部 100+ 种。运行时零依赖：没装的系统自动回退；只读系统同样回退（classrun 即写——显式 `engine=abapgit` 则 409）。
+  - `native` 引擎——永远可用：全部源码型类型的源文件导出；元数据 XML 首期覆盖 ddls（其余缺口在 `warnings[]` 显式列出，不静默）。TABL/STRU 的 native 形态为 ADT DDL 源。
+- `func` 入参自动解析函数组——两引擎都产出整组文件集（abapGit 语义：FM 签名内联在组 XML 的 FUNCTIONS 段）。
+- 响应：`{format:"sap-for-agents-object-export/1", engine, type, name, group?, package, folder:"src/{包}/", files:[{path, content, bytes, sha256}], warnings[], meta}`（meta 与 `GET /api/objects/{type}/{name}/meta` 同款）。
+- 同对象两次导出逐字节稳定；文件内容走 classrun 通道的 base64（classrun 输出对 `&` 做 XML 实体转义——A4H 实证——base64 免疫）。
+- `GET /api/systems` 卡片带 `abapgit: true|false|null`（探测缓存；null = 尚未探测，首次导出时探）。
+- SAP 端零开发零残留：abapgit 引擎经临时 classrun 类（随建随删）调用已装库——是编排，不是 ABAP 开发、也不是安装前提。
+
 ### 11. 包导入（abapGit 反序列化模型移植，v0.21）
 
 把导出的 zip 装回系统——第 10 节的逆向。网关把 abapGit 反序列化的四个核心机制移植到自己的写管线上：
@@ -647,6 +669,24 @@ curl -X DELETE http://127.0.0.1:3000/api/adt/ddic/domains/zmy_dom
 - 修改已有对象：`GET` 文档 → 改 XML → `PUT` 回去（etag 约定与 tabl/stru 相同）。
 - 想学任何对象的完整形态：`GET /api/adt/ddic/<集合>/<已有名>`，照抄活对象（如 `domains/char10`、`dataelements/mtext_d`、`tabletypes/string_table`）。
 - **经典 SE11 视图在此无路可走**：`RPY_VIEW_INSERT` 弹窗（`DYNPRO_SEND_IN_BACKGROUND`，后台不可用），ADT 的 `ddic/views` 只管**外部 HANA 视图**。用 CDS 视图实体（`POST /api/objects/cds/{name}/create`）替代——那是现代正解且已完整支持。
+
+
+**单对象导入**（v0.26）——把一个对象的文件集装回去。与导出对称：JSON/zip/纯 XML 进，写管道 + 回读验证出：
+
+```bash
+# JSON：files 路径→内容（导出 JSON 的 files 原样传回；改过的 XML 也可单独放 xml 字段）
+curl -X POST 'http://127.0.0.1:3000/api/import/object/ZTARGET?overwrite=true&activate=true' \
+  -H "Content-Type: application/json" \
+  -d '{"type":"clas","name":"ZCL_FOO","files":{"src/zfoo/zcl_foo.clas.abap":"...","src/zfoo/zcl_foo.clas.xml":"..."}}'
+# zip（与包级导入对称）  |  纯 XML 文本（仅 ddls/tabl/stru 自含可独立导入）
+curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/zip" --data-binary @zcl_foo.zip
+curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/xml" --data-binary @zsobj_demo.tabl.xml
+```
+
+- **永远网关原生**（不调 abapGit 的 deserialize——那会绕过网关写钩子：registry 自动注册、SDK 描述缓存失效、连接排空都会丢）：解析 → 既有写管道（create-if-missing → write → activate，支持 dry_run）→ **回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」工作流的产品化。
+- 族语义：CLAS/INTF/PROG 主源直写；DDLS 写 `.ddls.asddls`；TABL 从 abapGit XML 的 DD03P 字段重建 `define table` DDL（DD09L 技术设置 DDL 无法表达 → warning）；FUGR = 组壳 + 组 XML 逐 FM（`REMOTE_CALL=R` → `rfc_enabled`；经典注释块源码由写管道自动转 SEDI）。
+- 已知边界——全部在 `warnings[]` 显式可见，不静默：TPOOL / CLAS 方法描述 / SOTR / 表技术设置 / 组 include 内容不迁移（本版本 ADT 无组 include 写通道——abapGit 自己也是靠 SAP 端 `INSERT REPORT`，非 remote）；描述仅新建时写入。
+- 与包级导入同门禁：`read_only` 部署 403 `READ_ONLY`（dry_run 豁免）、32MB body 上限、多系统 scoping（`/api/s/{system}/import/object/...`）、`transport=` 绑定。
 
 ### 12. Agent 运行面（sapcli 借鉴，v0.21）
 

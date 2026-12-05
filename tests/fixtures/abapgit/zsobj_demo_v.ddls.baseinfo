@@ -1,0 +1,7 @@
+{
+  "BASEINFO": {
+    "FROM": [
+      "ZSOBJ_DEMO"
+    ]
+  }
+}

@@ -12,6 +12,7 @@
 //!
 //! 模块地图见 README §8。
 
+pub mod abapgit_xml;
 pub mod adt;
 pub mod api;
 pub mod auth;
@@ -27,9 +28,11 @@ pub mod dumps;
 pub mod error;
 pub mod explore;
 pub mod export;
+pub mod export_object;
 pub mod ffi;
 pub mod function;
 pub mod import;
+pub mod import_object;
 pub mod invoke;
 pub mod invoke_engine;
 pub mod mcp;

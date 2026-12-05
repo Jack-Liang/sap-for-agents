@@ -63,8 +63,10 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Want to **read** an object's source with original casing (incl / intf / cds / fugr included) | `GET /api/objects/{type}/{name}/source` |
 | Want to **delete** an object (a fugr takes its function modules with it) | `DELETE /api/objects/{type}/{name}?group=&transport=` |
 | Want to **snapshot a package** as an abapGit-style file tree (git-friendly zip; backup / SAP↔local diff) | `GET /api/export/package/{devclass}` |
+| Want to **snapshot ONE object** as an abapGit file set (byte-perfect via installed abapGit, or gateway-native; edit-then-import) | `GET /api/export/object/{type}/{name}` |
 | Want exists / locked / active / author of an object **before writing** (one round trip) | `GET /api/objects/{type}/{name}/meta` |
 | Want to **install an exported zip back** into a package (round-trip; dependency-ordered, two-phase activation) | `POST /api/import/package/{devclass}` |
+| Want to **install ONE object's file set** back (export↔import symmetric; read-back verified) | `POST /api/import/object/{devclass}` |
 | Want to read/write ABAP class sources and other ADT (Eclipse tooling) resources | `ANY /api/adt/{path}` |
 | **Actually invoke an SAP function** | `POST /api/rfc` |
 | Want to invoke a function **without** filling `func_name` (typed endpoint) | `POST /api/functions/{name}/invoke` |
@@ -528,6 +530,26 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 - `changed_by`/`changed_on` — last modifier from the ADT object node (`adtcore:changedBy/changedAt`, all types — including func, whose REPOSRC mapping is pooled-table-unreachable); falls back to `REPOSRC` for prog/incl/fugr when the attribute is absent. `author`/`created_on` — TADIR creation info, available for every type. `*_via` fields say which channel answered (`adt` / `reposrc` / `tadir` / `none`).
 - func: pass `?group=` to skip group resolution; a failed resolution answers `exists:false` (the FM can't be found) instead of an error.
 
+
+**Single-object export** (v0.26) — snapshot ONE object as an abapGit file set, without dragging the whole package. The artifact is the accuracy contract: abapGit XML carries metadata + source, so edits happen on top of it and imports go back from it:
+
+```bash
+# JSON (default): file set + sha256 + warnings + meta — agents drop it on disk and commit straight to git
+curl 'http://127.0.0.1:3000/api/export/object/class/ZCL_FOO'
+# zip: abapGit-layout file set (merges into a repo tree)   |   xml: just the main XML text
+curl '.../api/export/object/class/ZCL_FOO?format=zip' -o zcl_foo.zip
+curl '.../api/export/object/ddls/ZC_VIEW?format=xml'
+```
+
+- **Hybrid engine** (`engine=auto|abapgit|native`):
+  - `abapgit` engine — when the SAP system has abapGit installed (auto hits this by default): the gateway drives `zcl_abapgit_objects=>serialize` through a temp classrun class, so the output IS abapGit's own serialization — byte-perfect, and type coverage = every type abapGit supports (100+). Zero runtime dependency: systems without abapGit fall back automatically; `read_only` systems fall back too (classrun is a write — explicit `engine=abapgit` there answers 409).
+  - `native` engine — always available: source files for every source-bearing type; metadata XML ships for ddls first (other gaps are explicit `warnings[]`, never silent). TABL/STRU native shape is the ADT DDL source.
+- `func` input auto-resolves the function group — both engines emit the whole group's file set (abapGit semantics: FM signatures live inline in the group XML's `FUNCTIONS` section).
+- Response: `{format:"sap-for-agents-object-export/1", engine, type, name, group?, package, folder:"src/{pkg}/", files:[{path, content, bytes, sha256}], warnings[], meta}` — `meta` is the same payload as `GET /api/objects/{type}/{name}/meta`.
+- Two exports of the same object are byte-stable; file content passes through base64 on the classrun channel (the classrun output escapes `&` — measured on A4H — and base64 is immune).
+- `GET /api/systems` cards carry `abapgit: true|false|null` (probe cache; `null` = not probed yet, first export probes it).
+- Zero SAP-side development, zero residue: the abapgit engine calls the installed library via a temp classrun class (created and deleted per call) — that is orchestration, not ABAP development and not an install requirement.
+
 ### 11. Package import (abapGit deserialization model, v0.21)
 
 Install an exported zip back into the system — the reverse of section 10. The gateway ports abapGit's four deserialization mechanisms onto its own write pipeline:
@@ -648,6 +670,24 @@ Tips:
 - To modify an existing object: `GET` the document, edit the XML, `PUT` it back (same etag conventions as tabl/stru).
 - To learn the full shape of anything: `GET /api/adt/ddic/<collection>/<existing-name>` and copy from a live object (e.g. `domains/char10`, `dataelements/mtext_d`, `tabletypes/string_table`).
 - **Classic SE11 views have no usable path here**: `RPY_VIEW_INSERT` pops a dialog (`DYNPRO_SEND_IN_BACKGROUND`, background-unsafe) and ADT `ddic/views` is for **external HANA views** only. Use a CDS view entity (`POST /api/objects/cds/{name}/create`) instead — that is the modern replacement and fully supported.
+
+
+**Single-object import** (v0.26) — install ONE object's file set back. Mirror of the export: JSON/zip/raw-XML in, write pipeline + read-back verification out:
+
+```bash
+# JSON: files map (pass the export JSON's files straight back; `xml` field alone also works for edited XML)
+curl -X POST 'http://127.0.0.1:3000/api/import/object/ZTARGET?overwrite=true&activate=true' \
+  -H "Content-Type: application/json" \
+  -d '{"type":"clas","name":"ZCL_FOO","files":{"src/zfoo/zcl_foo.clas.abap":"...","src/zfoo/zcl_foo.clas.xml":"..."}}'
+# zip (symmetric with package import)   |   raw XML text (only ddls/tabl/stru are self-contained)
+curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/zip" --data-binary @zcl_foo.zip
+curl -X POST '.../api/import/object/ZTARGET' -H "Content-Type: application/xml" --data-binary @zsobj_demo.tabl.xml
+```
+
+- **Always gateway-native** (never calls abapGit's deserialize — that would bypass the gateway's write hooks: registry auto-registration, SDK descriptor-cache invalidation, connection draining): parse → existing write pipeline (create-if-missing → write → activate, dry_run supported) → **read-back verification**: the response carries `readback:{matches_input, reconstructed?, source_sha256}` — the "SAP read-back is the truth" workflow, productized.
+- Family semantics: CLAS/INTF/PROG write the main source; DDLS writes `.ddls.asddls`; TABL rebuilds `define table` DDL from the abapGit XML's DD03P fields (DD09L technical settings are not expressible in DDL → warning); FUGR = group shell + each FM from the group XML (`REMOTE_CALL=R` → `rfc_enabled`; classic comment-block sources are converted to SEDI by the write pipeline).
+- Known boundaries — all explicit `warnings[]`, never silent: TPOOL / CLAS method descriptions / SOTR / table technical settings / group include CONTENTS are not migrated (this release's ADT has no include write channel — abapGit itself does it with in-ABAP `INSERT REPORT`, not remote); descriptions are written on create only.
+- Same gates as package import: `read_only` deployments answer 403 `READ_ONLY` (dry_run exempt), 32 MB body cap, multi-system scoping (`/api/s/{system}/import/object/...`), `transport=` binding.
 
 ### 12. Agent runtime surface (sapcli absorption, v0.21)
 

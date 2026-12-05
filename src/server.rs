@@ -242,8 +242,10 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::invoke::router())
         // 包级导出（abapGit 风格文件树 zip）：GET /api/export/package/{devclass}
         .merge(crate::export::router())
+        .merge(crate::export_object::router())
         // 包级导入（abapGit 反序列化模型移植）：POST /api/import/package/{devclass}
         .merge(crate::import::router())
+        .merge(crate::import_object::router())
         // sapcli 借鉴批次（v0.21）：agent 运行面
         .merge(crate::explore::router())
         .merge(crate::cts::router())
@@ -565,6 +567,9 @@ async fn systems_handler(
                 // connect_error——所有系统惰性连接，这里就是「异常说明」的出处
                 "connected": s.connected(),
                 "connect_error": s.connect_error(),
+                // abapGit 在装与否（单对象导出 abapgit 引擎的可用性，v0.26）：
+                // true/false = 探测缓存命中；null = 尚未探测（首次导出时探）
+                "abapgit": crate::export_object::probe_cached(&s.name),
             })
         })
         .collect();

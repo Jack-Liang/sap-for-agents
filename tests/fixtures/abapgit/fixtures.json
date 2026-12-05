@@ -1,0 +1,138 @@
+{
+  "captured_via": "zcl_abapgit_objects=>serialize",
+  "objects": [
+    {
+      "type": "CLAS",
+      "name": "ZCL_SOBJ_DEMO",
+      "path": "/",
+      "file": "zcl_sobj_demo.clas.abap",
+      "bytes": 371
+    },
+    {
+      "type": "CLAS",
+      "name": "ZCL_SOBJ_DEMO",
+      "path": "/",
+      "file": "zcl_sobj_demo.clas.xml",
+      "bytes": 489
+    },
+    {
+      "type": "INTF",
+      "name": "ZIF_SOBJ_DEMO",
+      "path": "/",
+      "file": "zif_sobj_demo.intf.abap",
+      "bytes": 185
+    },
+    {
+      "type": "INTF",
+      "name": "ZIF_SOBJ_DEMO",
+      "path": "/",
+      "file": "zif_sobj_demo.intf.xml",
+      "bytes": 472
+    },
+    {
+      "type": "PROG",
+      "name": "ZSOBJ_DEMO_PROG_TMP",
+      "path": "/",
+      "file": "zsobj_demo_prog_tmp.prog.abap",
+      "bytes": 100
+    },
+    {
+      "type": "PROG",
+      "name": "ZSOBJ_DEMO_PROG_TMP",
+      "path": "/",
+      "file": "zsobj_demo_prog_tmp.prog.xml",
+      "bytes": 549
+    },
+    {
+      "type": "TABL",
+      "name": "ZSOBJ_DEMO",
+      "path": "/",
+      "file": "zsobj_demo.tabl.xml",
+      "bytes": 1646
+    },
+    {
+      "type": "DDLS",
+      "name": "ZSOBJ_DEMO_V",
+      "path": "/",
+      "file": "zsobj_demo_v.ddls.baseinfo",
+      "bytes": 63
+    },
+    {
+      "type": "DDLS",
+      "name": "ZSOBJ_DEMO_V",
+      "path": "/",
+      "file": "zsobj_demo_v.ddls.asddls",
+      "bytes": 184
+    },
+    {
+      "type": "DDLS",
+      "name": "ZSOBJ_DEMO_V",
+      "path": "/",
+      "file": "zsobj_demo_v.ddls.xml",
+      "bytes": 473
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.zsobj_calc.abap",
+      "bytes": 336
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.lzsobj_fugr_demotop.xml",
+      "bytes": 405
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.lzsobj_fugr_demotop.abap",
+      "bytes": 130
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.saplzsobj_fugr_demo.xml",
+      "bytes": 426
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.saplzsobj_fugr_demo.abap",
+      "bytes": 904
+    },
+    {
+      "type": "FUGR",
+      "name": "ZSOBJ_FUGR_DEMO",
+      "path": "/",
+      "file": "zsobj_fugr_demo.fugr.xml",
+      "bytes": 1197
+    },
+    {
+      "type": "CLAS",
+      "name": "ZCL_ABAPGIT_OBJECTS",
+      "path": "/",
+      "file": "zcl_abapgit_objects.clas.abap",
+      "bytes": 46594
+    },
+    {
+      "type": "CLAS",
+      "name": "ZCL_ABAPGIT_OBJECTS",
+      "path": "/",
+      "file": "zcl_abapgit_objects.clas.testclasses.abap",
+      "bytes": 11919
+    },
+    {
+      "type": "CLAS",
+      "name": "ZCL_ABAPGIT_OBJECTS",
+      "path": "/",
+      "file": "zcl_abapgit_objects.clas.xml",
+      "bytes": 521
+    }
+  ]
+}

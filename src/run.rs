@@ -114,6 +114,20 @@ async fn abap_run_handler(
         .to_lowercase();
 
     let sys = sap.arc();
+    let outcome = run_classrun(&sys, &source, &package, &prefix, body.timeout_secs).await?;
+    Ok(axum::Json(outcome).into_response())
+}
+
+/// classrun 编排本体（HTTP 处理器与 abapgit 导出引擎共用）：临时类创建→预检→
+/// 写入激活→新会话执行→无条件删除。`source` 是方法体语句；业务失败返回
+/// `ok:false` 的 outcome（仓库约定），只有编排层的传输类错误才 Err。
+pub(crate) async fn run_classrun(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    source: &str,
+    package: &str,
+    prefix: &str,
+    timeout_secs: Option<u64>,
+) -> Result<RunOutcome, RfcError> {
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
 
     // ① 类名：<prefix>_<user>_<random> ≤30 字符（sapcli 同款预算）
@@ -129,14 +143,14 @@ async fn abap_run_handler(
     } else {
         user
     };
-    let name = generate_class_name(&prefix, &user)?;
+    let name = generate_class_name(prefix, &user)?;
 
     let mut outcome = RunOutcome {
         ok: false,
         step: None,
         output: None,
         class: name.to_uppercase(),
-        package: package.clone(),
+        package: package.to_string(),
         duration_ms: None,
         deleted: false,
         delete_error: None,
@@ -151,11 +165,11 @@ async fn abap_run_handler(
     // ② 创建壳类（失败即止；deleted=false 因为没建成功）
     let spec = CreateSpec {
         description: "Temporary class created by sap-for-agents /api/abap/run".to_string(),
-        devclass: package.clone(),
+        devclass: package.to_string(),
         transport: None,
         software_component: None,
     };
-    if let Err(e) = crate::objects::create_object(&sys, obj_type, &name, "", &spec).await {
+    if let Err(e) = crate::objects::create_object(sys, obj_type, &name, "", &spec).await {
         if e.key == "OBJECT_EXISTS" {
             // 随机名碰撞：让调用方重试（下一次随机段不同）
             return Err(RfcError {
@@ -168,7 +182,7 @@ async fn abap_run_handler(
         return Err(e);
     }
     // ③ 语法预检（abapCheckRun，源码内联，不落库；E 级即止）
-    match crate::objects::syntax_check(adt, &base, &source_code_for(&name, &source)).await {
+    match crate::objects::syntax_check(adt, &base, &source_code_for(&name, source)).await {
         Ok(issues) => {
             let errors: Vec<_> = issues
                 .iter()
@@ -177,8 +191,8 @@ async fn abap_run_handler(
             if !errors.is_empty() {
                 outcome.issues = issues;
                 outcome.step = Some("syntax_check".into());
-                outcome.deleted = cleanup(&sys, obj_type, &name).await;
-                return Ok(axum::Json(outcome).into_response());
+                outcome.deleted = cleanup(sys, obj_type, &name).await;
+                return Ok(outcome);
             }
         }
         Err(e) => {
@@ -191,9 +205,9 @@ async fn abap_run_handler(
     }
 
     // ④ 写入 + 激活（完整锁编排，复用 objects 管线）
-    let class_code = source_code_for(&name, &source);
+    let class_code = source_code_for(&name, source);
     let written = crate::objects::write_object_source(
-        &sys,
+        sys,
         obj_type,
         &name,
         "",
@@ -211,8 +225,8 @@ async fn abap_run_handler(
                     outcome.step = Some("activate".into());
                     outcome.problems = act.problems.clone();
                     outcome.warnings.extend(w.warnings.clone());
-                    outcome.deleted = cleanup(&sys, obj_type, &name).await;
-                    return Ok(axum::Json(outcome).into_response());
+                    outcome.deleted = cleanup(sys, obj_type, &name).await;
+                    return Ok(outcome);
                 }
             }
             outcome.warnings.extend(w.warnings.clone());
@@ -220,8 +234,8 @@ async fn abap_run_handler(
         Err(e) => {
             outcome.step = Some("activate".into());
             outcome.problems.push(e.message.clone());
-            outcome.deleted = cleanup(&sys, obj_type, &name).await;
-            return Ok(axum::Json(outcome).into_response());
+            outcome.deleted = cleanup(sys, obj_type, &name).await;
+            return Ok(outcome);
         }
     }
 
@@ -246,7 +260,7 @@ async fn abap_run_handler(
         )
         .await
     };
-    let exec = match body.timeout_secs {
+    let exec = match timeout_secs {
         Some(secs) => {
             match tokio::time::timeout(std::time::Duration::from_secs(secs.max(1)), run_fut).await {
                 Ok(inner) => inner,
@@ -288,8 +302,8 @@ async fn abap_run_handler(
     }
 
     // ⑥ finally：无条件删除（执行失败/超时同样清理）
-    outcome.deleted = cleanup(&sys, obj_type, &name).await;
-    Ok(axum::Json(outcome).into_response())
+    outcome.deleted = cleanup(sys, obj_type, &name).await;
+    Ok(outcome)
 }
 
 // ========================================================================

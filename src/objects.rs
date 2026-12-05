@@ -3019,6 +3019,8 @@ pub async fn verify_active_source(
 /// ADT base 资源自带的元数据属性（一次 GET 全拿到——存在性 + 作者 + 版本态）。
 pub struct AdtObjectState {
     pub exists: bool,
+    /// 对象描述（adtcore:description；空 = 未设或资源不携带）
+    pub description: String,
     /// 最后修改者（adtcore:changedBy）
     pub changed_by: String,
     /// 最后修改时间（adtcore:changedAt，ISO 8601）
@@ -3042,10 +3044,11 @@ pub async fn read_adt_object_state(
         200..=299 => {
             let xml = String::from_utf8_lossy(&body);
             // 根元素携带 adtcore:* 属性（walk_xml 保文档序，首个即根）
-            let (changed_by, changed_at, version) = walk_xml(&xml)
+            let (description, changed_by, changed_at, version) = walk_xml(&xml)
                 .first()
                 .map(|root| {
                     (
+                        root.attr("description").unwrap_or_default().to_string(),
                         root.attr("changedBy").unwrap_or_default().to_string(),
                         root.attr("changedAt").unwrap_or_default().to_string(),
                         root.attr("version").unwrap_or_default().to_string(),
@@ -3054,6 +3057,7 @@ pub async fn read_adt_object_state(
                 .unwrap_or_default();
             Ok(AdtObjectState {
                 exists: true,
+                description,
                 changed_by,
                 changed_at,
                 version,
@@ -3061,6 +3065,7 @@ pub async fn read_adt_object_state(
         }
         404 => Ok(AdtObjectState {
             exists: false,
+            description: String::new(),
             changed_by: String::new(),
             changed_at: String::new(),
             version: String::new(),

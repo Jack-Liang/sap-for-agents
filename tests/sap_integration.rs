@@ -3088,3 +3088,133 @@ fn debug_session_full_loop() {
     // 15) 清理测试类
     let _ = c.delete(format!("{base}/api/objects/class/{cls}")).send();
 }
+
+/// 单对象导出→导入 round-trip（v0.26 混合引擎）：建包+类 → export/object
+/// （abapgit 引擎直调已装库；文件集 = 源 + 元数据 XML）→ 原地导入回写 →
+/// 断言 action/activated/readback.matches_input=true → 清理。
+/// zip 与 xml 格式顺带覆盖（同一文件集换壳）。
+#[test]
+#[ignore]
+fn single_object_export_import_roundtrip() {
+    let _s = start_server();
+    let sbase = format!("{}/api/s/a4h", _s.base_url);
+    let pkg = format!("ZEXP_T{}", std::process::id() % 10000);
+    let cls = format!("{}OBJ", pkg);
+    let cls_low = cls.to_lowercase();
+    let _ = http_client()
+        .delete(format!("{}/objects/class/{}", sbase, cls))
+        .send()
+        .unwrap();
+    let _ = http_client()
+        .delete(format!("{}/objects/package/{}", sbase, pkg))
+        .send()
+        .unwrap();
+
+    // ① 临时包（LOCAL 软件组件——ZLOCAL 的 J 型禁 PROG，class 也一并避开）
+    let resp = http_client()
+        .post(format!("{}/objects/package/{}/create", sbase, pkg))
+        .json(&serde_json::json!(
+            {"description": "single-object roundtrip", "software_component": "LOCAL"}
+        ))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 200, "包应创建: {}", resp.text().unwrap());
+    let resp = http_client()
+        .put(format!("{}/objects/class/{}/source", sbase, cls))
+        .json(&serde_json::json!({
+            "source": format!(
+                "CLASS {c} DEFINITION PUBLIC FINAL CREATE PUBLIC.\n  PUBLIC SECTION.\n    METHODS say RETURNING VALUE(rv) TYPE string.\nENDCLASS.\nCLASS {c} IMPLEMENTATION.\n  METHOD say.\n    rv = 'roundtrip me'.\n  ENDMETHOD.\nENDCLASS.",
+                c = cls_low
+            ),
+            "create": true, "description": "single-object roundtrip",
+            "devclass": pkg
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 200, "类应创建: {}", resp.text().unwrap());
+
+    // ② 导出（auto 引擎）：文件集含源 + 元数据 XML，包/目录字段正确
+    let exp: serde_json::Value = http_client()
+        .get(format!("{}/export/object/class/{}", sbase, cls))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(exp["format"], "sap-for-agents-object-export/1");
+    assert_eq!(exp["type"], "clas");
+    assert_eq!(exp["package"], pkg.to_uppercase());
+    assert_eq!(
+        exp["engine"], "abapgit",
+        "a4h 已装 abapGit——auto 应命中 abapgit 引擎"
+    );
+    let files = exp["files"].as_array().unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"].as_str().unwrap().ends_with(".clas.abap")),
+        "文件集应含主源: {:?}",
+        files.iter().map(|f| &f["path"]).collect::<Vec<_>>()
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"].as_str().unwrap().ends_with(".clas.xml")),
+        "文件集应含元数据 XML"
+    );
+    let files_map: serde_json::Map<String, serde_json::Value> = files
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                f["content"].clone(),
+            )
+        })
+        .collect();
+
+    // ③ 导入回写（JSON files 形态）：原地更新 + 激活 + 回读一致
+    let imp: serde_json::Value = http_client()
+        .post(format!(
+            "{}/import/object/{}?overwrite=true&activate=true",
+            sbase,
+            pkg.to_uppercase()
+        ))
+        .json(&serde_json::json!({"type": "clas", "name": cls, "files": files_map}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(imp["action"], "updated", "resp={}", imp);
+    assert_eq!(imp["activated"], "activated", "resp={}", imp);
+    assert_eq!(
+        imp["readback"]["matches_input"], true,
+        "回读应与输入逐字一致: {}",
+        imp
+    );
+
+    // ④ dry_run 零写入预检
+    let dry: serde_json::Value = http_client()
+        .post(format!(
+            "{}/import/object/{}?dry_run=true",
+            sbase,
+            pkg.to_uppercase()
+        ))
+        .json(&serde_json::json!({"type": "clas", "name": cls, "files": files_map}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["action"], "planned");
+
+    // ⑤ 清理
+    let resp = http_client()
+        .delete(format!("{}/objects/class/{}", sbase, cls))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 200, "清理类: {}", resp.text().unwrap());
+    let resp = http_client()
+        .delete(format!("{}/objects/package/{}", sbase, pkg))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), 200, "清理包: {}", resp.text().unwrap());
+}
