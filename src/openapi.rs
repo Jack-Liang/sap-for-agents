@@ -546,7 +546,7 @@ async fn rebuild_registry_ops(state: &crate::server::SharedState) -> Vec<(String
         let func = entry.func_name.clone();
         let iface_sys = Arc::clone(&sys);
         let r = crate::server::run_blocking(Arc::clone(&sys), move |conn| {
-            crate::server::collect_function_params(&iface_sys, conn, &func)
+            crate::server_functions::collect_function_params(&iface_sys, conn, &func)
         })
         .await;
         let op = match r {

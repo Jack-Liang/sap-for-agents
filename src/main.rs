@@ -28,6 +28,8 @@ mod registry;
 mod run;
 mod server;
 mod server_config;
+mod server_functions;
+mod server_objects;
 mod server_rfc;
 mod settings;
 mod setup;

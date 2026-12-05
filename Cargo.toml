@@ -42,7 +42,11 @@ lto = true
 # 不设 panic="abort"：保留 unwinding，handler 内的 panic 由 tokio 任务隔离
 # 兜住（只断当前连接），不会杀死整个网关进程。对长跑服务，可用性 > 二进制体积。
 codegen-units = 1
-opt-level = "z"
+# opt-level 2（v0.24 基准实测）：网关是 I/O 密集服务，CPU 热点只有 zip 打包
+# （/api/export/**，deflate 纯 CPU——小包 22ms→13ms，-40%，包大小线性放大）
+# 与 quick-xml（大 ST22 解析，实测被 ADT 往返掩盖不可见）。2 档比 z 快 ~40%
+# 导出，代价 +3.7MB 二进制（6.3→10MB，服务端部署不敏感）。
+opt-level = 2
 strip = true
 
 [dev-dependencies]

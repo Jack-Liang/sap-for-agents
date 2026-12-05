@@ -195,8 +195,8 @@ curl http://127.0.0.1:3000/api/s/a4h/dumps/grouped
 curl http://127.0.0.1:3000/api/s/prd/ready                # 该系统的 readiness
 ```
 
-- 会话第一步 `GET /api/systems`：列出各系统（`name`、是否 `default`、`read_only`、`adt`、`sysid`、`quarantined`，以及连接状态 `connected`/`connect_error`——来自 60s 周期探测）。单系统部署只返回一条，忽略作用域即可。
-- **SAP 连不上网关照样启动**（v0.19：所有系统一律惰性连接，取消启动期 fail-fast）。连接问题以降级状态呈现而不是进程死亡：`GET /api/systems` 显示 `connected:false` + `connect_error`，`/ready` 返回 503（保持严格，供负载均衡摘流），首页显示琥珀色横幅并列出失败系统的错误，对不可达系统的业务调用返回 **503 `SYSTEM_UNREACHABLE`**（附原始 RFC 详情）。恢复全自动：60s 探测翻回状态，业务调用按需重试。只有真正的配置形状错误（toml 语法、缺默认系统）仍会让启动中止。
+- 会话第一步 `GET /api/systems`：列出各系统（`name`、是否 `default`、`read_only`、`adt`、`sysid`、`quarantined`、`needs_reauth`（OAuth refresh token 被拒——探测已静默，重新授权后恢复），以及连接状态 `connected`/`connect_error`——来自 60s 周期探测）。单系统部署只返回一条，忽略作用域即可。
+- **SAP 连不上网关照样启动**（v0.19：所有系统一律惰性连接，取消启动期 fail-fast）。连接问题以降级状态呈现而不是进程死亡：`GET /api/systems` 显示 `connected:false` + `connect_error`，`/ready` 返回 503（保持严格，供负载均衡摘流），首页显示琥珀色横幅并列出失败系统的错误，对不可达系统的业务调用返回 **503 `SYSTEM_UNREACHABLE`**（附原始 RFC 详情）。恢复全自动：60s 探测翻回状态，业务调用按需重试。**探针退避**：连续失败 ≥4 次的系统按指数退避重探（每多失败一次 ×2，封顶 ×10——约 10 分钟一轮），长宕系统不再每分钟刷一整块 RFC 错误日志；业务调用不受影响（一律按需建连）。`POST /api/admin/reload` 会立即探测并复位退避——手动「我修好了，马上确认」的通道。只有真正的配置形状错误（toml 语法、缺默认系统）仍会让启动中止。
 - 未知系统名 → `404 SYSTEM_UNKNOWN`（错误里附可用清单）。**跨系统对比对象**：同一读取端点换两个作用域各调一次（如 `/api/functions/ZFOO/source` 分别在 a4h 与 prd 下），对结果做 diff。
 - 平坦交付端口 `/api/invokes/{alias}` **按条目记录的 system 路由**（别名是全局命名空间）；显式作用域与条目不符 → `409 SYSTEM_MISMATCH`。`GET /api/registry?system=prd` 按系统过滤。
 - MCP 工具接受可选 `system` 参数（缺省 = 默认系统）。
@@ -242,7 +242,7 @@ curl -X DELETE 'http://127.0.0.1:3000/api/registry/z_calc?purge=true' # 物理�
 
 #### 交付端口：`POST /api/invokes/{alias}`（扁平 JSON 进 / 扁平 JSON 出）
 
-published（或 draft）条目可被**外部系统零 SAP 方言**调用——不用大写参数约定、不用声明怎么读输出。契约每次调用**实时读 SAP 服务器接口**（`FUNCTION_IMPORT_INTERFACE`）派生——无论漂移来自哪里（SE37 手改、经本网关删库重建）都立即跟随。执行侧按 SDK 的 **SYSID 进程级**描述符缓存编组：**经本网关**做的签名变更，写后钩子会自动移除过期缓存条目，新签名立即可调；只有**网关之外**的变更（SE37 直改）会让 SDK 陈旧——触碰这类参数返回 `409 SIGNATURE_STALE`，提示调 `POST /api/admin/reload`，全程无需重启进程（见写入章节）：
+published（或 draft）条目可被**外部系统零 SAP 方言**调用——不用大写参数约定、不用声明怎么读输出。契约从 SAP 服务器接口**实时读**（`FUNCTION_IMPORT_INTERFACE`）派生，带 15 秒短 TTL 缓存吸收调用突发——任何来源的漂移最迟一个 TTL 窗口内可见：经本网关的签名写入即时失效缓存（写钩子），SE37 直改在 TTL 过期后的下一次调用可见（执行侧另有 `409 SIGNATURE_STALE` 守卫兜底）。执行侧按 SDK 的 **SYSID 进程级**描述符缓存编组：**经本网关**做的签名变更，写后钩子会自动移除过期缓存条目，新签名立即可调；只有**网关之外**的变更（SE37 直改）会让 SDK 陈旧——触碰这类参数返回 `409 SIGNATURE_STALE`，提示调 `POST /api/admin/reload`，全程无需重启进程（见写入章节）：
 
 ```bash
 # 前端/其他语言的消费方调用注册接口——这就是全部的 API：

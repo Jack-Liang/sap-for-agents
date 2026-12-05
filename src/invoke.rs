@@ -420,22 +420,30 @@ async fn flat_invoke_handler(
         key: "JSON_INVALID".into(),
     })?;
 
-    // 接口元数据（FII 实时通道）→ 契约；同时取 SDK 描述符视图的参数集
-    //（漂移守卫用——SDK 缓存进程级，签名变更后它落在后面）
+    // 接口元数据（FII 实时通道，短 TTL 缓存吸收突发——见 MetadataCache::fii）
+    // → 契约；同时取 SDK 描述符视图的参数集（漂移守卫用——SDK 缓存进程级，
+    // 签名变更后它落在后面）
     let func = entry.func_name.clone();
     let meta_sys = Arc::clone(&sys);
-    let (view, sdk_param_set) = crate::server::run_blocking(Arc::clone(&meta_sys), move |conn| {
-        let view = crate::server::collect_function_params(&meta_sys, conn, &func)?;
+    let (params, sdk_param_set) = crate::server::run_blocking(Arc::clone(&meta_sys), move |conn| {
+        let params = match meta_sys.meta.fii_params(&func) {
+            Some(p) => p,
+            None => {
+                let view = crate::server_functions::collect_function_params(&meta_sys, conn, &func)?;
+                meta_sys.meta.fill_fii(&func, view.params.clone());
+                view.params
+            }
+        };
         let sdk = meta_sys.meta.get_metadata(conn, &func).ok().map(|m| {
             m.scalars
                 .keys()
                 .cloned()
                 .collect::<std::collections::HashSet<String>>()
         });
-        Ok((view, sdk))
+        Ok((params, sdk))
     })
     .await?;
-    let contract = derive_contract(&view.params);
+    let contract = derive_contract(&params);
     if contract.inputs.is_empty() && contract.outputs.is_empty() {
         return Err(RfcError {
             code: -1,

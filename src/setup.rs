@@ -1235,6 +1235,11 @@ async fn complete_authorization(
         .and_then(|h| h.adt.clone())
         .map(|ep| ep.seed_oauth_refresh(Some(refresh)))
         .unwrap_or(false);
+    // 授权完成即复位探测静默标记（needs_reauth）——下一轮周期探测自动
+    // 恢复打 ADT；若 token 仍被拒会再次置位并告警一次。
+    if let Some(h) = state.resolve(name) {
+        h.set_needs_reauth(false);
+    }
     tracing::info!(
         system = %name,
         user = user.as_deref().unwrap_or("?"),

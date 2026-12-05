@@ -18,7 +18,7 @@ use crate::error::RfcError;
 use crate::ffi::{RFCTYPE_STRUCTURE, RFCTYPE_TABLE};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 /// 嵌套结构体递归深度上限，防止 ABAP 深层自引用导致栈溢出。
 const MAX_RECURSION_DEPTH: usize = 5;
@@ -66,6 +66,13 @@ pub struct MetadataCache {
     func: RwLock<HashMap<String, FuncMetadata>>,
     /// DDIC 类型字段缓存：类型名 -> 字段列表
     types: RwLock<HashMap<String, Vec<TypeFieldMeta>>>,
+    /// FII 实时接口读的短 TTL 缓存：函数名 -> (记录时刻, 参数视图)。
+    /// v0.15 语义是"每次调用实时读"——但交付端口（`/api/invokes/**`）每请求
+    /// 都多一次 SAP 全往返，突发流量下是纯放大。TTL 吸收突发：经本网关的
+    /// 签名写入走 [`Self::invalidate_function`] 即时失效（语义不变）；
+    /// SE37 外部改动最多延迟一个 TTL——本就有 `409 SIGNATURE_STALE` 守卫 +
+    /// `POST /api/admin/reload`（clear_all 一并清这里）兜底，实际风险可控。
+    fii: Mutex<HashMap<String, (std::time::Instant, Vec<crate::api::FunctionParam>)>>,
     /// `RFC_READ_TABLE` 是否支持 `USE_ET_DATA_4_RETURN`/`ET_DATA`（0=未知, 1=支持, 2=不支持）。
     /// 按系统缓存，避免 Basis 752 等老系统每次 `read_table` 都先打一次失败再回退。
     et_data_support: AtomicU8,
@@ -96,13 +103,52 @@ fn poisoned(which: &str, e: impl std::fmt::Display) -> RfcError {
     }
 }
 
+/// 元数据缓存基数上限（函数/类型各一份预算）。远大于真实系统的 RFC 函数
+/// 量（标准系统全量也就几千），正常部署永远触不到；触线即全量清空重建
+/// （元数据未命中可随时重拉，代价是一次 miss 波）。防长跑进程无上限增长
+/// （审计 2026-11-05 P2：原实现是裸 HashMap，多系统部署按 SYSID 翻倍）。
+const META_CACHE_MAX: usize = 2048;
+
+/// 写入前的基数熔断：达到上限先清空。顺序淘汰需要额外的访问序结构，
+/// 而这里的正确目标是「有界」而非「保留最热」——全清是最简单可靠的界。
+fn evict_if_full<V>(map: &mut HashMap<String, V>, which: &str) {
+    if map.len() >= META_CACHE_MAX {
+        tracing::debug!(
+            which,
+            cap = META_CACHE_MAX,
+            "元数据缓存触顶，全量清空重建（未命中的条目下次自动重拉）"
+        );
+        map.clear();
+    }
+}
+
 impl MetadataCache {
     /// 空缓存（每系统一份，随 [`crate::systems::SystemHandle`] 创建）。
     pub fn new() -> Self {
         Self {
             func: RwLock::new(HashMap::new()),
             types: RwLock::new(HashMap::new()),
+            fii: Mutex::new(HashMap::new()),
             et_data_support: AtomicU8::new(0),
+        }
+    }
+
+    /// FII 契约 TTL（见 [`Self::fii`] 字段文档）。秒级即可：吸收同一函数的
+    /// 突发调用，又不让 SE37 改动的可见性退化到不可接受。
+    const FII_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+    /// 取 FII 契约缓存（[`Self::FII_TTL`] 内命中）。
+    pub fn fii_params(&self, func_name: &str) -> Option<Vec<crate::api::FunctionParam>> {
+        let map = self.fii.lock().ok()?;
+        let (at, params) = map.get(&func_name.to_uppercase())?;
+        (at.elapsed() <= Self::FII_TTL).then(|| params.clone())
+    }
+
+    /// 回填 FII 契约缓存（调用方从 SAP 实时读之后顺手写入）。
+    pub fn fill_fii(&self, func_name: &str, params: Vec<crate::api::FunctionParam>) {
+        if let Ok(mut map) = self.fii.lock() {
+            evict_if_full(&mut map, "FII 契约");
+            map.insert(func_name.to_uppercase(), (std::time::Instant::now(), params));
         }
     }
 
@@ -125,8 +171,13 @@ impl MetadataCache {
     /// 让下一次接口自省/auto_outputs 拿到新签名（否则读到的是写入前的快照）。
     /// 返回是否确有条目被清除（供日志判断）。
     pub fn invalidate_function(&self, func_name: &str) -> bool {
+        let upper = func_name.to_uppercase();
+        // FII 契约缓存同步失效（签名变了，TTL 内的旧契约不能再回给消费者）
+        if let Ok(mut fii) = self.fii.lock() {
+            fii.remove(&upper);
+        }
         match self.func.write() {
-            Ok(mut map) => map.remove(&func_name.to_uppercase()).is_some(),
+            Ok(mut map) => map.remove(&upper).is_some(),
             Err(_) => false,
         }
     }
@@ -157,6 +208,11 @@ impl MetadataCache {
             Ok(mut map) => map.drain().map(|(k, _)| k).collect(),
             Err(_) => Vec::new(),
         };
+        // FII 契约缓存一并清（reload 后全部重新实时读；其键空间是 func 的
+        // 子集——只有被 invoke 过的函数才有条目，不改变 SDK 点名清单）
+        if let Ok(mut fii) = self.fii.lock() {
+            fii.clear();
+        }
         self.et_data_support.store(0, Ordering::Relaxed);
         ClearedMetadata {
             func_names,
@@ -181,6 +237,7 @@ impl MetadataCache {
         // 未命中：从 SAP 拉取
         let meta = fetch_metadata(conn, func_name)?;
         let mut map = self.func.write().map_err(|e| poisoned("函数", e))?;
+        evict_if_full(&mut map, "函数");
         map.insert(func_name.to_string(), meta.clone());
         tracing::debug!(
             func = func_name,
@@ -236,6 +293,7 @@ impl MetadataCache {
         let fields = unsafe { resolve_fields_recursive(type_handle, 0) }?;
 
         let mut map = self.types.write().map_err(|e| poisoned("类型", e))?;
+        evict_if_full(&mut map, "类型");
         map.insert(upper.clone(), fields.clone());
         tracing::debug!(r#type = %upper, fields = fields.len(), "DDIC 类型字段已缓存");
         Ok(fields)
@@ -319,6 +377,50 @@ fn fetch_metadata(conn: &RfcConnection, func_name: &str) -> Result<FuncMetadata,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evict_if_full_bounds_cardinality() {
+        // 基数熔断：达到上限先清空再写入，长度永不越过上限
+        let mut map: HashMap<String, u8> = HashMap::new();
+        for i in 0..META_CACHE_MAX {
+            map.insert(format!("K{i}"), 0);
+        }
+        evict_if_full(&mut map, "测试");
+        assert!(map.is_empty(), "触顶应全量清空");
+        map.insert("NEW".into(), 1);
+        assert_eq!(map.len(), 1);
+        // 未触顶不动原内容
+        evict_if_full(&mut map, "测试");
+        assert_eq!(map.len(), 1, "未触顶不应清空");
+    }
+
+    #[test]
+    fn fii_cache_hits_and_invalidates() {
+        fn param(name: &str) -> crate::api::FunctionParam {
+            crate::api::FunctionParam {
+                name: name.into(),
+                type_name: "CHAR",
+                direction: "IMPORT",
+                length: 10,
+                decimals: 0,
+                optional: false,
+                default: String::new(),
+                description: String::new(),
+                fields: None,
+            }
+        }
+        let cache = MetadataCache::new();
+        cache.fill_fii("z_a", vec![param("IV_A")]);
+        // TTL 内命中；键大小写不敏感（统一大写存储）
+        assert_eq!(cache.fii_params("Z_A").unwrap().len(), 1);
+        // 写钩子失效：签名变更后 TTL 内的旧契约不能再回给消费者
+        cache.invalidate_function("z_a");
+        assert!(cache.fii_params("z_a").is_none(), "invalidate 应清 FII 条目");
+        // reload 全清
+        cache.fill_fii("z_b", vec![param("IV_B")]);
+        let _ = cache.clear_all();
+        assert!(cache.fii_params("z_b").is_none(), "clear_all 应清 FII 条目");
+    }
 
     #[test]
     fn clear_all_returns_cleared_names_for_sdk_desc_removal() {

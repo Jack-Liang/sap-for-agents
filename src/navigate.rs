@@ -1195,9 +1195,9 @@ pub async fn activate_objects_batch(
             });
         }
         let name = item.name.trim().to_uppercase();
-        crate::server::validate_object_name(&name)?;
+        crate::server_objects::validate_object_name(&name)?;
         let group =
-            crate::server::resolve_group_if_needed(sys, obj_type, &name, item.group.clone())
+            crate::server_objects::resolve_group_if_needed(sys, obj_type, &name, item.group.clone())
                 .await?;
         let base = obj_type.base_rel(&name, &group);
         if seen.insert(base.clone()) {
@@ -1886,9 +1886,9 @@ async fn objects_grep_handler(
             continue;
         }
         let name = item.name.trim().to_uppercase();
-        crate::server::validate_object_name(&name)?;
+        crate::server_objects::validate_object_name(&name)?;
         let group =
-            crate::server::resolve_group_if_needed(&sys, obj_type, &name, item.group.clone())
+            crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, item.group.clone())
                 .await?;
         let base = obj_type.base_rel(&name, &group);
         let uri = format!("{ADT_PREFIX}{base}");

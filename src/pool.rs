@@ -48,8 +48,27 @@ const RECONNECT_RC: [RFC_RC; 5] = [
     RFC_INVALID_HANDLE,        // 13：句柄"非连接"——SAP 端会话已死后 SDK 的状态机错误
 ];
 
+/// ABAP 层确定性错误的 key 形态：调用失败但 CPIC 会话完好，重试/换连接
+/// 都不会改变结果——不丢连接、不重试（走「连接仍健康，归还」分支）。
+/// - `SYNTAX_ERROR`：被调程序/函数组语法错误（gw3000.log 实证：此前每次
+///   触发「丢弃并新建 ×3」——一个语法错误烧 3 个新建连接 + 3 次 SAP 全往返）
+/// - `RAISE_EXCEPTION`：FM 内 ABAP RAISE（声明式异常，框架转换上报）
+/// - `CX_*` / `/NS/CX_*`：类异常（RFC 框架把类异常转成运行期失败，key=类名）
+fn abap_level_key(key: &str) -> bool {
+    key == "SYNTAX_ERROR"
+        || key == "RAISE_EXCEPTION"
+        || key.starts_with("CX_")
+        || key.contains("/CX_")
+}
+
 fn should_discard(err: &RfcError) -> bool {
-    RECONNECT_RC.contains(&err.code)
+    match err.code {
+        // ABAP 运行期失败分两路：真短转储保守丢弃（实证：shortdump 后同句柄
+        // 下一次 FFI 直接 RFC_INVALID_HANDLE，见 RECONNECT_RC 注释）；确定性
+        // ABAP 错误（语法错误/RAISE/类异常）连接无恙，直接上抛不重试。
+        RFC_ABAP_RUNTIME_FAILURE => !abap_level_key(&err.key),
+        code => RECONNECT_RC.contains(&code),
+    }
 }
 
 /// 池等待的实际上限：`min(ACQUIRE_TIMEOUT, budget - ACQUIRE_GRACE)`，
@@ -567,13 +586,45 @@ mod tests {
     #[test]
     fn should_discard_for_communication_errors() {
         // RECONNECT_RC = [COMMUNICATION_FAILURE(1), LOGON_FAILURE(2),
-        //                 ABAP_RUNTIME_FAILURE(3), CLOSED(6)]
-        for rc in [1i32, 2, 3, 6] {
+        //                 ABAP_RUNTIME_FAILURE(3, 仅短转储类), CLOSED(6)]
+        for rc in [1i32, 2, 6] {
             let err = RfcError {
                 code: rc,
                 ..Default::default()
             };
             assert!(should_discard(&err), "code={} 应触发丢弃重连", rc);
+        }
+    }
+
+    #[test]
+    fn abap_runtime_failure_discards_by_key_class() {
+        // code 3 分两路：真短转储/未知 key 保守丢弃（连接可靠性不可信）；
+        // 确定性 ABAP 错误（语法错误/RAISE/类异常）连接无恙——不丢不重试。
+        for key in [
+            "DATA_OFFSET_LENGTH_TOO_LARGE",
+            "SYSTEM_FAILURE",
+            "CALL_FUNCTION_NOT_FOUND",
+            "", // 未知 key：保守丢弃
+        ] {
+            let err = RfcError {
+                code: RFC_ABAP_RUNTIME_FAILURE,
+                key: key.into(),
+                ..Default::default()
+            };
+            assert!(should_discard(&err), "短转储 key={key:?} 应触发丢弃");
+        }
+        for key in [
+            "SYNTAX_ERROR",
+            "RAISE_EXCEPTION",
+            "CX_SY_ZERODIVIDE",
+            "/ABC/CX_MY_EXCEPTION", // 命名空间类异常
+        ] {
+            let err = RfcError {
+                code: RFC_ABAP_RUNTIME_FAILURE,
+                key: key.into(),
+                ..Default::default()
+            };
+            assert!(!should_discard(&err), "确定性 ABAP key={key:?} 不应丢弃");
         }
     }
 

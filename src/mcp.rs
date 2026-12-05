@@ -502,7 +502,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             let resp_name = fname.clone();
             let iface_sys = std::sync::Arc::clone(&sys);
             let view = crate::server::run_blocking(sys, move |conn| {
-                crate::server::collect_function_params(&iface_sys, conn, &fname)
+                crate::server_functions::collect_function_params(&iface_sys, conn, &fname)
             })
             .await?;
             Ok(json!({ "name": resp_name, "params": view.params }))
@@ -722,9 +722,9 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
-            crate::server::validate_object_name(&name)?;
+            crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
 
             if tool == "create_object" {
                 // SRVB 专用创建路径（元数据型对象，需 service_definition）
@@ -877,9 +877,9 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
-            crate::server::validate_object_name(&name)?;
+            crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
             let outcome =
                 crate::objects::delete_object(&sys, obj_type, &name, &group, transport.as_deref())
                     .await?;
@@ -938,9 +938,9 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
-            crate::server::validate_object_name(&name)?;
+            crate::server_objects::validate_object_name(&name)?;
             let group =
-                crate::server::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
+                crate::server_objects::resolve_group_if_needed(&sys, obj_type, &name, group_hint).await?;
             let base = obj_type.base_rel(&name, &group);
             // FM 语法检查同样按 SEDI 形态（与写入口径一致）
             let source = if obj_type == ObjectType::Function {
@@ -1059,18 +1059,18 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 ),
                 key: "OBJECT_TYPE_INVALID".into(),
             })?;
-            crate::server::validate_object_name(&obj_name)?;
+            crate::server_objects::validate_object_name(&obj_name)?;
             match action.as_str() {
                 "where_used" => {
                     let group =
-                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                        crate::server_objects::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
                             .await?;
                     let max = args.get("max").and_then(|v| v.as_u64()).map(|n| n as usize);
                     crate::navigate::object_where_used(adt, obj_type, &obj_name, &group, max).await
                 }
                 "outline" => {
                     let group =
-                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                        crate::server_objects::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
                             .await?;
                     let version = args.get("version").and_then(|v| v.as_str());
                     crate::navigate::object_outline(adt, obj_type, &obj_name, &group, version).await
@@ -1081,7 +1081,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 }
                 "context" => {
                     let group =
-                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                        crate::server_objects::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
                             .await?;
                     let max_deps = args
                         .get("max_deps")
@@ -1103,7 +1103,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 }
                 "versions" => {
                     let group =
-                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                        crate::server_objects::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
                             .await?;
                     let include = args.get("include").and_then(|v| v.as_str());
                     crate::navigate::object_versions_list(adt, obj_type, &obj_name, &group, include)
@@ -1111,7 +1111,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
                 }
                 "version_source" => {
                     let group =
-                        crate::server::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
+                        crate::server_objects::resolve_group_if_needed(&sys, obj_type, &obj_name, group_hint)
                             .await?;
                     let ver_id = req_str(&args, "version_id")?;
                     let include = args.get("include").and_then(|v| v.as_str());

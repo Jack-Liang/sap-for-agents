@@ -807,7 +807,7 @@ pub fn direction_name(d: i32) -> &'static str {
 }
 
 /// 字段定义（用于函数参数嵌套字段、DDIC 类型字段）
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FieldDef {
     pub name: String,
     #[serde(rename = "type")]
@@ -847,7 +847,7 @@ impl FieldDef {
 
 // --- 端点① GET /api/functions/{name} ---
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FunctionParam {
     pub name: String,
     #[serde(rename = "type")]

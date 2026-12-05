@@ -25,7 +25,7 @@ use crate::error::RfcError;
 use crate::pool::RfcConnectionPool;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -914,6 +914,15 @@ pub struct SystemHandle {
     /// `/api/version` 都拖满 10s 超时。状态面的 connected/connect_error 由
     /// 探测任务维护，与此互不依赖。
     sap_info_err: tokio::sync::RwLock<Option<(std::time::Instant, String)>>,
+    /// 探测退避：连续失败次数（成功即复位）。连续失败超过
+    /// [`PROBE_BACKOFF_AFTER`] 后，周期探测按指数退避（见 [`probe_due`]）——
+    /// 60s 探针对死系统每分钟写一整块 SDK 错误日志（dev_rfc.log 实证单日
+    /// 183K 行），退避后封顶每 10 个周期一次。业务调用不受影响（按需建连）。
+    probe_fails: AtomicU64,
+    /// 探测退避：上次尝试时刻（[`probe_due`] 用它计算退避期是否已满）。
+    probe_last_at: std::sync::RwLock<Option<std::time::Instant>>,
+    /// OAuth refresh token 失效标记（[`Self::needs_reauth`]，authorize 回调复位）
+    needs_reauth: AtomicBool,
 }
 
 /// 单系统的 reload 结果（`POST /api/admin/reload` 响应体）。
@@ -1016,6 +1025,17 @@ impl SystemHandle {
     /// 是否因 SYSID 冲突被隔离。
     pub fn is_quarantined(&self) -> bool {
         self.quarantined.load(Ordering::SeqCst)
+    }
+
+    /// OAuth refresh token 已被 XSUAA 拒收（`ADT_OAUTH_REAUTH`）的静默标记：
+    /// 周期探测见到即跳过 token 尝试（每 60s 两条重复 WARN 打数天的教训），
+    /// 修复通道写在 `connect_error`；重新授权完成（authorize 回调）即复位。
+    pub fn needs_reauth(&self) -> bool {
+        self.needs_reauth.load(Ordering::SeqCst)
+    }
+
+    pub fn set_needs_reauth(&self, v: bool) {
+        self.needs_reauth.store(v, Ordering::SeqCst);
     }
 
     /// 最近一次连接失败的原因（探测任务维护；None = 最近一轮成功或尚未探测）。
@@ -1401,6 +1421,9 @@ pub(crate) fn make_handle(spec: &SystemSpec, cfg: &AppConfig) -> Arc<SystemHandl
         last_connect_error: std::sync::RwLock::new(None),
         sap_info: tokio::sync::RwLock::new(None),
         sap_info_err: tokio::sync::RwLock::new(None),
+        probe_fails: AtomicU64::new(0),
+        probe_last_at: std::sync::RwLock::new(None),
+        needs_reauth: AtomicBool::new(false),
     })
 }
 
@@ -1440,91 +1463,172 @@ pub fn build_registry(specs: Vec<SystemSpec>, cfg: &AppConfig) -> SystemRegistry
     }
 }
 
-/// 启动期探测任务：逐系统（并行）建连取 SYSID 并登记。
-/// 所有系统均为惰性池，这一步是「可达性」的首次体检，结果写入
-/// [`SystemHandle::last_connect_error`]（`/api/systems` 与首页状态区取数）；
+/// 探测退避起点：连续失败达到此次数后，周期探测开始指数退避。
+/// 前 3 次仍按正常周期（系统刚宕机时的及时告警保留）。
+const PROBE_BACKOFF_AFTER: u64 = 3;
+/// 探测退避封顶倍数：最长退到 `interval × 10`（60s 间隔 = 最长 10 分钟）。
+/// 恢复检测变慢是接受的代价——业务调用本就按需建连，不受影响。
+const PROBE_BACKOFF_MAX_MULT: u64 = 10;
+
+/// 该系统这轮周期探测是否到期（[`probe_due_all`] 的过滤器）。
+///
+/// 连续失败 ≤ [`PROBE_BACKOFF_AFTER`]：每轮都探（正常节奏）。
+/// 之后按 `2^(fails-AFTER)` 个周期退避，封顶 [`PROBE_BACKOFF_MAX_MULT`] 倍。
+/// 任何锁中毒/无记录时刻都视为到期（宁可多探一次，不漏状态刷新）。
+fn probe_due(sys: &SystemHandle, interval: Duration) -> bool {
+    let fails = sys.probe_fails.load(Ordering::SeqCst);
+    if fails <= PROBE_BACKOFF_AFTER {
+        return true;
+    }
+    let mult = PROBE_BACKOFF_MAX_MULT.min(1u64 << (fails - PROBE_BACKOFF_AFTER).min(16));
+    let last = sys
+        .probe_last_at
+        .read()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(std::time::Instant::now);
+    last.elapsed() >= interval * (mult as u32)
+}
+
+/// 退避进入/加深的唯一告警点：刚越过阈值时 warn 一次，之后静默计数——
+/// 219MB dev_rfc.log 的教训是「死系统每分钟一块完整错误日志打数周」，
+/// 退避后失败信息只留在 `connect_error`（`/api/systems` 随时可查）。
+fn probe_record_failure(sys: &SystemHandle) {
+    let fails = sys.probe_fails.fetch_add(1, Ordering::SeqCst) + 1;
+    if fails == PROBE_BACKOFF_AFTER + 1 {
+        tracing::warn!(
+            system = %sys.name,
+            "连续 {} 次探测失败，周期探测进入退避（每轮间隔 ×2 指数增长，封顶 ×{}）；业务调用不受影响，恢复后自动复位",
+            fails,
+            PROBE_BACKOFF_MAX_MULT
+        );
+    }
+}
+
+/// 单系统探测：RFC 系统取 SYSID 登记，ADT-only 系统打轻量 discovery。
+/// 结果写入 [`SystemHandle::last_connect_error`]（`/api/systems` 与首页状态区取数）；
 /// 只 warn 不阻塞——探测失败留给调用期错误上报。
-pub async fn probe_all(registry: Arc<SystemRegistry>) {
-    let probes: Vec<_> = registry
-        .list()
-        .into_iter()
-        .map(|sys| {
-            tokio::spawn(async move {
-                // ADT-only 系统（BTP/ABAP Cloud，无 RFC）：探针改打轻量 ADT
-                // 请求（discovery GET，带鉴权/401 重试）——RFC_PING 对它永远
-                // 失败，会一直显示"不可达"误导使用者。
-                if sys.adt_only {
-                    match sys.adt.as_ref() {
-                        Some(adt) => match adt.ping().await {
-                            Ok(()) => {
-                                sys.adt_connected
-                                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                                sys.set_connect_error(None);
-                                tracing::debug!(system = %sys.name, "ADT-only 系统探测成功");
-                            }
-                            Err(e) => {
-                                sys.adt_connected
-                                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                                tracing::warn!(
-                                    system = %sys.name,
-                                    msg = %e.message,
-                                    "ADT-only 系统不可达（不影响网关监听；下一周期重试）"
-                                );
-                                sys.set_connect_error(Some(format!("ADT 不可达: {}", e.message)));
-                            }
-                        },
-                        None => {
-                            sys.set_connect_error(Some("ADT-only 系统缺少 ADT 端点（配置异常）".into()));
-                        }
-                    }
-                    return;
+/// 也供 `POST /api/admin/reload` 在 reload 后立即确认可达性（并复位退避计数）。
+pub async fn probe_system(sys: Arc<SystemHandle>) {
+    if let Ok(mut slot) = sys.probe_last_at.write() {
+        *slot = Some(std::time::Instant::now());
+    }
+    // ADT-only 系统（BTP/ABAP Cloud，无 RFC）：探针改打轻量 ADT
+    // 请求（discovery GET，带鉴权/401 重试）——RFC_PING 对它永远
+    // 失败，会一直显示"不可达"误导使用者。
+    if sys.adt_only {
+        // refresh token 已被 XSUAA 拒收（needs_reauth 已置位）：探测静默——
+        // 不再打 XSUAA、不再刷屏（此前每 60s 两条重复 WARN 连续数天的教训）。
+        // 修复通道在 connect_error；authorize 回调置回 false 后自动恢复探测。
+        if sys.needs_reauth() {
+            sys.set_connect_error(Some(format!(
+                "OAuth refresh token 已失效——POST /api/setup/system/{}/authorize 重新授权（浏览器打开 authorize_url 完成登录）",
+                sys.name
+            )));
+            return;
+        }
+        match sys.adt.as_ref() {
+            Some(adt) => match adt.ping().await {
+                Ok(()) => {
+                    sys.adt_connected
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    sys.set_needs_reauth(false);
+                    sys.probe_fails.store(0, Ordering::SeqCst);
+                    sys.set_connect_error(None);
+                    tracing::debug!(system = %sys.name, "ADT-only 系统探测成功");
                 }
-                let s = sys.clone();
-                let info = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    tokio::task::spawn_blocking(move || {
-                        s.pool.with_connection(|conn| conn.system_info())
-                    }),
-                )
-                .await;
-                match info {
-                    Ok(Ok(Ok(info))) => {
-                        if let Err(owner) = sys.record_sysid(&info.sysid) {
-                            tracing::error!(
-                                system = %sys.name,
-                                conflict_with = %owner,
-                                sysid = %info.sysid,
-                                "SYSID 冲突，系统已隔离（SDK 描述符缓存按 SYSID 分区，同 SYSID 会共享错误签名）"
-                            );
-                        } else {
-                            tracing::info!(
-                                system = %sys.name,
-                                sysid = %info.sysid,
-                                release = %info.release,
-                                "系统探测成功"
-                            );
-                        }
-                        sys.set_connect_error(None);
-                    }
-                    Ok(Ok(Err(e))) => {
+                Err(e) => {
+                    sys.adt_connected
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    if e.key == "ADT_OAUTH_REAUTH" {
+                        // XSUAA 拒收 refresh token：置静默标记，告警只在转换时打这一次
+                        sys.set_needs_reauth(true);
                         tracing::warn!(
                             system = %sys.name,
                             msg = %e.message,
-                            "系统暂不可达（不影响网关监听；探测任务与调用期都会按需重试）"
+                            "ADT-only 系统 OAuth 已失效（refresh token 被拒）——探测转入静默；重新授权：POST /api/setup/system/{}/authorize（打开返回的 authorize_url 完成浏览器登录即恢复）",
+                            sys.name
                         );
-                        sys.set_connect_error(Some(e.message));
+                    } else {
+                        tracing::warn!(
+                            system = %sys.name,
+                            msg = %e.message,
+                            "ADT-only 系统不可达（不影响网关监听；下一周期重试）"
+                        );
                     }
-                    Ok(Err(join)) => {
-                        tracing::warn!(system = %sys.name, %join, "探测任务 join 失败");
-                        sys.set_connect_error(Some(format!("探测任务失败: {join}")));
-                    }
-                    Err(_) => {
-                        tracing::warn!(system = %sys.name, "系统探测超时（5s，不影响网关监听）");
-                        sys.set_connect_error(Some("连接超时（探测 5s 无响应）".into()));
-                    }
+                    sys.set_connect_error(Some(format!("ADT 不可达: {}", e.message)));
+                    probe_record_failure(&sys);
                 }
-            })
-        })
+            },
+            None => {
+                sys.set_connect_error(Some("ADT-only 系统缺少 ADT 端点（配置异常）".into()));
+                probe_record_failure(&sys);
+            }
+        }
+        return;
+    }
+    let s = sys.clone();
+    let info = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || {
+            s.pool.with_connection(|conn| conn.system_info())
+        }),
+    )
+    .await;
+    match info {
+        Ok(Ok(Ok(info))) => {
+            if let Err(owner) = sys.record_sysid(&info.sysid) {
+                tracing::error!(
+                    system = %sys.name,
+                    conflict_with = %owner,
+                    sysid = %info.sysid,
+                    "SYSID 冲突，系统已隔离（SDK 描述符缓存按 SYSID 分区，同 SYSID 会共享错误签名）"
+                );
+                probe_record_failure(&sys);
+            } else {
+                tracing::info!(
+                    system = %sys.name,
+                    sysid = %info.sysid,
+                    release = %info.release,
+                    "系统探测成功"
+                );
+                sys.probe_fails.store(0, Ordering::SeqCst);
+            }
+            sys.set_connect_error(None);
+        }
+        Ok(Ok(Err(e))) => {
+            tracing::warn!(
+                system = %sys.name,
+                msg = %e.message,
+                "系统暂不可达（不影响网关监听；探测任务与调用期都会按需重试）"
+            );
+            sys.set_connect_error(Some(e.message));
+            probe_record_failure(&sys);
+        }
+        Ok(Err(join)) => {
+            tracing::warn!(system = %sys.name, %join, "探测任务 join 失败");
+            sys.set_connect_error(Some(format!("探测任务失败: {join}")));
+            probe_record_failure(&sys);
+        }
+        Err(_) => {
+            tracing::warn!(system = %sys.name, "系统探测超时（5s，不影响网关监听）");
+            sys.set_connect_error(Some("连接超时（探测 5s 无响应）".into()));
+            probe_record_failure(&sys);
+        }
+    }
+}
+
+/// 逐系统（并行）探测：RFC 系统建连取 SYSID 登记，ADT-only 系统打轻量
+/// discovery。连续失败 ≥ [`PROBE_BACKOFF_AFTER`] 的系统按 [`probe_due`] 的
+/// 退避表跳过（`connect_error` 保持上一轮的值不动——页面继续显示"不可达"，
+/// 这是事实；恢复后的翻绿最多延迟一个退避周期）。所有系统均为惰性池，
+/// 失败不阻塞——探测失败留给调用期错误上报。首轮（失败计数全 0）等价全量。
+pub async fn probe_all(registry: Arc<SystemRegistry>, interval: Duration) {
+    let probes: Vec<_> = registry
+        .list()
+        .into_iter()
+        .filter(|sys| probe_due(sys, interval))
+        .map(|sys| tokio::spawn(probe_system(sys)))
         .collect();
     for p in probes {
         let _ = p.await;
@@ -1532,11 +1636,13 @@ pub async fn probe_all(registry: Arc<SystemRegistry>) {
 }
 
 /// 周期探测循环：首轮立即，之后每轮间隔 `interval`（生产用 60s）重跑
-/// [`probe_all`]。连接状态（`connected` / `connect_error`、首页指示）靠它
-/// 自动翻新——SAP 恢复后的一个周期内页面就会转绿，无需任何手动操作。
+/// [`probe_all`]（带退避：连续失败 ≥4 次的系统按指数退避，封顶 10 个
+/// 周期）。连接状态（`connected` / `connect_error`、首页指示）靠它自动
+/// 翻新——健康系统的节奏不变（60s 内翻绿）；持续宕机的系统探测频率
+/// 降到每 10 分钟一次，SDK 错误日志不再无上限增长。
 pub async fn probe_loop(registry: Arc<SystemRegistry>, interval: Duration) {
     loop {
-        probe_all(Arc::clone(&registry)).await;
+        probe_all(Arc::clone(&registry), interval).await;
         tokio::time::sleep(interval).await;
     }
 }
@@ -1608,12 +1714,15 @@ unsafe impl Sync for SystemHandle {}
 // ========================================================================
 // 测试（FFI-free：lazy 池不触 SDK）
 
+/// 环境变量是进程全局态——所有触碰 env 的测试（tests + auth_tests 两个
+/// 模块）必须共用这一把锁。此前两个模块各持一把：锁得住自己，锁不住对方，
+/// 跨模块互撞即 v0.23 发版实测的 ~1/3 随机红 flake。
+#[cfg(test)]
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 环境变量是进程全局态，插值测试需要互斥串行（同 config.rs 的模式）。
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// 构造最小 AppConfig（环境变量合成路径的测试底座）。
     fn test_cfg(conn_params: Vec<(&'static str, String)>) -> AppConfig {
@@ -1703,7 +1812,7 @@ mod tests {
         assert!(!d.connected(), "从未连上 → connected=false");
 
         // 探测走真实 FFI 连接：127.0.0.1:3300 无监听 → 立即拒绝，不挂起
-        probe_all(Arc::clone(&reg)).await;
+        probe_all(Arc::clone(&reg), Duration::from_secs(60)).await;
         assert!(!d.connected());
         let err = d.connect_error();
         assert!(err.is_some(), "探测失败应留下 connect_error 供状态面展示");
@@ -1924,7 +2033,44 @@ ashost = "h"
             last_connect_error: std::sync::RwLock::new(None),
             sap_info: tokio::sync::RwLock::new(None),
             sap_info_err: tokio::sync::RwLock::new(None),
+            probe_fails: std::sync::atomic::AtomicU64::new(0),
+            probe_last_at: std::sync::RwLock::new(None),
+            needs_reauth: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn probe_due_backoff_schedule() {
+        let interval = Duration::from_secs(60);
+        let sys = mk_handle("t", "host-t");
+        // 健康系统（含前 3 次失败）：每轮都探
+        for fails in 0..=PROBE_BACKOFF_AFTER {
+            sys.probe_fails.store(fails, Ordering::SeqCst);
+            assert!(probe_due(&sys, interval), "fails={fails} 应到期");
+        }
+        // 失败第 4 次 → 退避 ×2 个周期：刚失败完不到 2 个周期 → 跳过；满 2 个周期 → 到期
+        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 1, Ordering::SeqCst);
+        *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
+        assert!(!probe_due(&sys, interval), "×2 退避期内应跳过");
+        *sys.probe_last_at.write().unwrap() =
+            Some(std::time::Instant::now() - Duration::from_secs(121));
+        assert!(probe_due(&sys, interval), "退避期满应到期");
+        // 指数增长：第 6 次失败 → ×8；第 7 次起封顶 ×10
+        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 3, Ordering::SeqCst);
+        *sys.probe_last_at.write().unwrap() =
+            Some(std::time::Instant::now() - Duration::from_secs(60 * 7));
+        assert!(!probe_due(&sys, interval), "×8 退避期内应跳过");
+        sys.probe_fails.store(PROBE_BACKOFF_AFTER + 4, Ordering::SeqCst);
+        *sys.probe_last_at.write().unwrap() =
+            Some(std::time::Instant::now() - Duration::from_secs(599));
+        assert!(!probe_due(&sys, interval), "封顶 ×10 = 600s 未满应跳过");
+        *sys.probe_last_at.write().unwrap() =
+            Some(std::time::Instant::now() - Duration::from_secs(601));
+        assert!(probe_due(&sys, interval), "封顶期满应到期");
+        // 成功复位：fails 归零后立即恢复每轮探测
+        sys.probe_fails.store(0, Ordering::SeqCst);
+        *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
+        assert!(probe_due(&sys, interval), "复位后应到期");
     }
 
     #[test]
@@ -2110,12 +2256,6 @@ ashost = "h"
 #[cfg(test)]
 mod auth_tests {
     use super::*;
-
-    /// 环境变量是进程全局态，`interpolate("${VAR}")` 的读写必须互斥——
-    /// 并行测试里一个 set_var/remove_var 撞上另一个的读取会随机炸
-    /// （v0.23 发版实测：from_raw_sso2_with_snc_overlay ~1/3 概率被
-    /// build_spec_sso2_has_no_user_key 的 remove 撞掉）。
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn mk_raw(auth: AuthRaw) -> RawSystem {
         RawSystem {

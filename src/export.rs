@@ -737,7 +737,7 @@ pub async fn read_object_meta(
     group_hint: Option<String>,
 ) -> Result<serde_json::Value, RfcError> {
     // func 先反解组；反解失败 = FM 不存在（RFC 搜索找不到）
-    let group = match crate::server::resolve_group_if_needed(&sys, obj_type, name, group_hint).await
+    let group = match crate::server_objects::resolve_group_if_needed(&sys, obj_type, name, group_hint).await
     {
         Ok(g) => g,
         Err(e) if e.key == "FUNCTION_GROUP_NOT_FOUND" => return Ok(meta_absent(obj_type, name)),
