@@ -609,8 +609,14 @@ const ABAPGIT_DOT_PATCH: &str = r#"      DATA lt_remote TYPE zif_abapgit_git_def
       READ TABLE lt_remote INTO ls_dot WITH KEY path = '/' filename = '.abapgit.xml'.
       IF sy-subrc = 0.
         lv_dot = cl_abap_codepage=>convert_from( ls_dot-data ).
+        " 上游 .abapgit.xml 是 asx 仓文件形态（</DATA> 收尾）；持久化序列化
+        " 形态（</DOT_ABAPGIT>）也兜底——两种锚点任一命中即注入
         REPLACE '</DOT_ABAPGIT>' IN lv_dot
           WITH '<ABAP_LANGUAGE_VERSION>@LANGVER@</ABAP_LANGUAGE_VERSION></DOT_ABAPGIT>'.
+        IF sy-subrc <> 0.
+          REPLACE '</DATA>' IN lv_dot
+            WITH '<ABAP_LANGUAGE_VERSION>@LANGVER@</ABAP_LANGUAGE_VERSION></DATA>'.
+        ENDIF.
         IF sy-subrc = 0.
           ls_dot-data = cl_abap_codepage=>convert_to( lv_dot ).
           ls_dot-sha1 = zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ls_dot-data ).
@@ -618,7 +624,7 @@ const ABAPGIT_DOT_PATCH: &str = r#"      DATA lt_remote TYPE zif_abapgit_git_def
           lo_repo->set_files_remote( it_files = lt_remote ).
           out->write( 'DOT=PATCHED' ).
         ELSE.
-          out->write( 'WARN=dot patch: no closing tag' ).
+          out->write( 'WARN=dot patch: no anchor tag (neither DATA nor DOT_ABAPGIT)' ).
         ENDIF.
       ELSE.
         out->write( 'WARN=dot patch: no .abapgit.xml in remote' ).
@@ -2277,7 +2283,7 @@ mod tests {
         assert!(patched.contains("DOT=PATCHED"), "{patched}");
         assert!(patched.contains("<ABAP_LANGUAGE_VERSION>cloudDevelopment</ABAP_LANGUAGE_VERSION>"));
         assert!(
-            files_src.contains("DOT=SET") == false,
+            !files_src.contains("DOT=SET"),
             "files 无 lang_version 不注入"
         );
         let files_patched = abapgit_import_source("files", "ZPKG", "", "cloudDevelopment");
