@@ -539,7 +539,10 @@ const ABAPGIT_IMPORT_AND_DUMP: &str = r#"    ls_checks = lo_repo->deserialize_ch
       DATA(lo_s) = CAST cl_abap_structdescr( cl_abap_typedescr=>describe_by_data( ls_msg ) ).
       LOOP AT lo_s->components INTO DATA(ls_c).
         ASSIGN COMPONENT ls_c-name OF STRUCTURE ls_msg TO FIELD-SYMBOL(<f>).
-        IF sy-subrc = 0.
+        " 引用/表/结构组件内插字符串模板会 STRG dump（abapGit 日志消息携带
+        " exception 引用字段，实证 STRG_ILLEGAL_DATA_TYPE 把 500 吃掉导入回执）
+        " ——只回显标量类组件；TRY 兜底非可转文本类型
+        IF sy-subrc = 0 AND ls_c-type_kind CN 'hdqruvj'.
           TRY.
               IF <f> IS NOT INITIAL.
                 out->write( |M { ls_c-name }={ <f> }| ).
@@ -736,6 +739,7 @@ fn abapgit_import_payload(
         }
         payload.push_str(&format!(
             "CLEAR ls_file.\nls_file-path = '/src/'.\nls_file-filename = '{filename}'.\n\
+             lv_b64 = concat_lines_of( table = lt_b64 ).\n\
              ls_file-data = cl_web_http_utility=>decode_x_base64( lv_b64 ).\n\
              ls_file-sha1 = zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ls_file-data ).\n\
              APPEND ls_file TO lt_files.\nCLEAR lv_b64. CLEAR lt_b64.\n"
