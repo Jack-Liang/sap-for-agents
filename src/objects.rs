@@ -97,6 +97,12 @@ pub enum ObjectType {
     Srvb,
     /// Message Class（MSAG/N，messageclass）：结构化消息表对象
     Msag,
+    /// DDIC 域（结构编辑器对象，无文本源码；仅 abapgit 引擎导入/原生 ADT 文档通道）
+    Domain,
+    /// DDIC 数据元素（同上）
+    DataElement,
+    /// DDIC 表类型（同上）
+    TableType,
     /// DDIC 透明表（源码化 DDIC「blue 对象」）：无编辑锁，etag 乐观并发
     Table,
     /// DDIC 结构（同为 blue 对象，`define structure` 方言）：与表同一套契约
@@ -121,6 +127,9 @@ impl ObjectType {
             "srvd" => Some(Self::Srvd),
             "srvb" => Some(Self::Srvb),
             "msag" | "messageclass" => Some(Self::Msag),
+            "doma" | "domain" => Some(Self::Domain),
+            "dtel" | "dataelement" | "elem" => Some(Self::DataElement),
+            "ttyp" | "tabletype" => Some(Self::TableType),
             "tabl" | "table" | "dtab" => Some(Self::Table),
             "stru" | "structure" => Some(Self::Structure),
             "package" | "pkg" | "devclass" => Some(Self::Package),
@@ -150,6 +159,9 @@ impl ObjectType {
             Self::Srvd => "srvd",
             Self::Srvb => "srvb",
             Self::Msag => "msag",
+            Self::Domain => "doma",
+            Self::DataElement => "dtel",
+            Self::TableType => "ttyp",
             Self::Table => "tabl",
             Self::Structure => "stru",
             Self::Package => "package",
@@ -171,6 +183,9 @@ impl ObjectType {
             Self::Srvd => "SRVD/SRV",
             Self::Srvb => "SRVB/SVB",
             Self::Msag => "MSAG/N",
+            Self::Domain => "DOMA/DD",
+            Self::DataElement => "DTEL/DE",
+            Self::TableType => "TTYP/DA",
             Self::Table => "TABL/DT",
             Self::Structure => "STRU/DT",
             Self::Package => "DEVC/K",
@@ -221,6 +236,9 @@ impl ObjectType {
             Self::Srvd => format!("ddic/srvd/sources/{}", self.url_name(name)),
             Self::Srvb => format!("businessservices/bindings/{}", self.url_name(name)),
             Self::Msag => format!("messageclass/{}", self.url_name(name)),
+            Self::Domain => format!("ddic/domains/{}", self.url_name(name)),
+            Self::DataElement => format!("ddic/dataelements/{}", self.url_name(name)),
+            Self::TableType => format!("ddic/tabletypes/{}", self.url_name(name)),
             Self::Table => format!("ddic/tables/{}", self.url_name(name)),
             Self::Structure => format!("ddic/structures/{}", self.url_name(name)),
             Self::Package => format!("packages/{}", self.url_name(name)),
@@ -318,6 +336,9 @@ impl ObjectType {
                 "pack:package",
                 "http://www.sap.com/adt/packages",
             ),
+            // 结构编辑器对象（doma/dtel/ttyp）无 ADT 建壳通道（文档即对象，
+            // POST 到集合资源走专用调用方）——此处不可达，兜底保持穷尽性
+            Self::Domain | Self::DataElement | Self::TableType => (String::new(), "", ""),
         }
     }
 
@@ -3176,6 +3197,9 @@ pub fn tadir_key_of(obj_type: ObjectType, name: &str, group: &str) -> (&'static 
         ObjectType::Srvb => ("SRVB", name.trim().to_uppercase()),
         ObjectType::Msag => ("MSAG", name.trim().to_uppercase()),
         ObjectType::Table | ObjectType::Structure => ("TABL", name.trim().to_uppercase()),
+        ObjectType::Domain => ("DOMA", name.trim().to_uppercase()),
+        ObjectType::DataElement => ("DTEL", name.trim().to_uppercase()),
+        ObjectType::TableType => ("TTYP", name.trim().to_uppercase()),
         ObjectType::Package => ("DEVC", name.trim().to_uppercase()),
     }
 }

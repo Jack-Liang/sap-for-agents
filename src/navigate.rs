@@ -1142,6 +1142,7 @@ fn activation_order(t: ObjectType) -> u8 {
         ObjectType::FunctionGroup => 10,
         ObjectType::Function => 11,
         ObjectType::Msag => 12,
+        ObjectType::Domain | ObjectType::DataElement | ObjectType::TableType => 1,
         ObjectType::Package => 99,
     }
 }

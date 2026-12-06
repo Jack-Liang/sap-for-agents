@@ -182,6 +182,9 @@ fn classify_suffix(filename: &str) -> Option<ObjectType> {
         _ if ft("ddls") || ft("cds") => ObjectType::CdsView,
         _ if ft("fugr") => ObjectType::FunctionGroup,
         _ if ft("incl") => ObjectType::Include,
+        _ if ft("doma") => ObjectType::Domain,
+        _ if ft("dtel") => ObjectType::DataElement,
+        _ if ft("ttyp") => ObjectType::TableType,
         _ => return None,
     })
 }
@@ -671,6 +674,9 @@ fn canonical_xml_name(ident: &Identified) -> Option<String> {
         ObjectType::CdsView => "ddls",
         ObjectType::FunctionGroup => "fugr",
         ObjectType::Msag => "msag",
+        ObjectType::Domain => "doma",
+        ObjectType::DataElement => "dtel",
+        ObjectType::TableType => "ttyp",
         _ => return None,
     };
     let lower = crate::export::ns_token(&ident.name);
