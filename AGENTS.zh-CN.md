@@ -91,6 +91,8 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 远程调试 ABAP（断点 / 监听 / 调用栈 / **变量写** / 单步放行；只读系统可观察） | `POST`·`GET`·`DELETE /api/debug/**` |
 | 每系统登录方式：SSO2 / SNC / ADT mTLS+OAuth2 / 鉴权插件 | `sap_systems.toml` 的 `auth.*` / `adt.*` 块（见 §13） |
 | BTP trial oauth 系统**浏览器授权**（authorization_code → refresh token，v0.23） | `POST /api/setup/system/{name}/authorize` |
+| **abapGit 仓库生命周期**（注册/列表/状态/pull/push/注销；git ⇄ SAP 经持久桥同步） | `GET`·`POST`·`DELETE /api/repos**`（见 §16） |
+| **插件生态**：安装瘦插件（zip/URL）、经其自有 SAP 侧桥 FM 调用 op、读其文档 | `POST /api/plugins/install` · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc`（见 §16） |
 | 人类友好的交互式 API 文档 | `GET /docs`（Redoc 渲染规范） |
 
 ## 首次启动引导（Agent 引导配置）
@@ -957,6 +959,96 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 
 - MCP 镜像工具已随版发布：`navigate_object`（`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`）、`batch_activate` 与 `format_abap`。
 - 只读分级：`where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` 与 `GET /api/cts/requests` 在 `read_only` 部署放行；`POST /api/objects/activate` 与 `PUT /api/cts/requests/{tr}` 返回 `403 READ_ONLY`。
+
+### 16. abapGit 仓库（git ⇄ SAP 经持久桥同步）
+
+网关自带 **SAP 侧 abapGit 桥**（本地包 `$SFA_BRIDGE`，RFC FM `Z_SFA_BRIDGE`）：系统内已装 abapGit 的薄 RFC 封装。repos 面 = 六个端点，每个都是一次普通 RFC 调用（「一次请求一次 RFC」——无临时对象、无额外 ADT 会话）。多系统作用域 `/api/s/{system}/repos/**` 适用；MCP 镜像 `repo_manage`（list/add/status/delete）+ `repo_sync`（pull/push）。
+
+```bash
+# 0) 插件面——桥首次使用自动安装；显式兜底：
+GET  /api/plugins                                   # 清单 + SAP 侧状态（installed/version/up_to_date）
+POST /api/plugins/abapgit/install                   # 幂等；版本落后 = 原地升级
+POST /api/repos/install-bridge                      # 同一件事的 repos 面别名（admin 门）
+DELETE /api/plugins/abapgit?purge_bridge=true       # 显式 opt-in 才删 SAP 侧桥对象
+
+# 1) 列出全部 repo（各系统 abapGit 仓库；元数据：url/branch/offline/dot）
+curl http://127.0.0.1:3000/api/repos
+
+# 2) 注册在线 repo（注册时解析分支；私有仓库需 auth）
+curl -X POST http://127.0.0.1:3000/api/repos -H "Content-Type: application/json" \
+  -d '{"url":"https://github.com/me/repo.git","package":"$MYREPO",
+       "auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → 200 {"ok":true,"key":"…","package":"$MYREPO","url":"…"}
+# 同包已有 repo → 409 PACKAGE_OCCUPIED；URL 已装 → 409 REPO_URL_EXISTS
+
+# 3) 状态：默认 match=false 行 + 计数；?all=true 全矩阵（2000 行封顶，truncated 标记）
+curl 'http://127.0.0.1:3000/api/repos/$MYREPO?all=true'
+# → {"ok":true,"package":"$MYREPO","rows":[{obj_type,obj_name,path,filename,match,lstate,rstate,inactive,packmove}],
+#     "counts":{total,changed,added,deleted,inactive,emitted},"truncated":false}
+
+# 4) Pull = refresh + 反序列化整个远端（GUI Pull 语义；= import mode=pull 薄别名）
+curl -X POST http://127.0.0.1:3000/api/repos/$MYREPO/pull -H "Content-Type: application/json" \
+  -d '{"auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → {"ok":true,"mode":"pull","package":"$MYREPO","url":"…","log":[…],"log_status":…}
+
+# 5) Push：stage "changed"（默认，stage_logic）或显式文件清单；**永不 force**
+curl -X POST http://127.0.0.1:3000/api/repos/$MYREPO/push -H "Content-Type: application/json" \
+  -d '{"message":"agent edit: ZCL_FOO","author":{"name":"agent","email":"agent@example.com"},
+       "auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → {"ok":true,"package":"$MYREPO","url":"…","branch":"main","staged":3}
+# 内容级冲突防护：stage 的文件若状态行 rstate 非空（上次同步后远端改过）→ 409
+# PUSH_CONFLICT（"pull first, then push"）——commit 永远建在真实远端 HEAD 上（永不
+# force），没有这道防护，stage 的本地版本会静默顶掉远端对同一文件的编辑。先 pull 再推。
+
+# 6) Delete = 仅注销（持久化：repo/repo_cs/repo_data 三表行 + 收藏；对象不动）
+curl -X DELETE http://127.0.0.1:3000/api/repos/$MYREPO
+# → {"ok":true,"package":"$MYREPO","objects_in_package":12,"semantics":"repo deregistered only; objects in the package are untouched"}
+# objects_in_package>0 → 残留显形；要清空自己删包内对象
+```
+
+凭据纪律：`auth` 块 **per-call** 传递，注入 SAP 会话内存 login 表，该次调用结束即清——永不落 SAP/网关/日志。push **必须**带凭据（git push 永远鉴权；公开仓库也一样 → 缺失 = `401 REPO_AUTH_MISSING`）；公开仓库的 pull 不需要。push author：body `author{name,email}` → `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` 环境变量；缺一 → `400 PUSH_NO_AUTHOR`。
+
+分级：`read_only` 系统放行 GET 面（list/status；桥未装答 `503 BRIDGE_NOT_INSTALLED`——自装是写），其余一律 `403 READ_ONLY`。`SAP_MODE=runtime` 整面不挂载。`SAP_ABAPGIT_PLUGIN=off` → 整面 `503 PLUGIN_DISABLED`（核心 `engine=abapgit` 导出/导入**不受影响**——那是网关能力，不是插件面）。
+
+桥事实：`/api/systems` 卡片带 `abapgit`（库已装）+ `abapgit_version` + `bridge`（桥版本——落后触发下次写操作自动升级；升级失败 = `503 BRIDGE_VERSION_STALE` 附安装提示）。桥错误上游原文透传（`BRIDGE_ERROR` 500）。git 网络操作默认 120s 超时（body `timeout_secs` 覆盖）。
+
+云 flavor 注意（ABAP Cloud / BTP trial / steampunk 型 SC）：repo 注册到 **`$` 本地包**，repo dot 与包语言版本不匹配时传 `"abap_lang_vers":"cloudDevelopment"`（或 pull 传 `lang_version`）——否则反序列化拒收标准语言代码。
+
+### 瘦插件（生态层）
+
+内置 `abapgit` 富插件之外，网关还发现**瘦插件**——`plugins/<name>/` 下的纯数据包（`plugin.json` 清单 + SAP 侧 ABAP 桥 + Markdown 文档，**零 Rust**），启动时与每次 `POST /api/admin/reload` 热扫描。清单是**数据不是代码**，永不执行；第三方声明一律按不可信处理。完整 ABI 规范：[CONTRIBUTING-PLUGINS.md](./CONTRIBUTING-PLUGINS.md)；精选清单：[docs/PLUGINS.md](./docs/PLUGINS.md)；参考实现：`plugins/demo-echo/`（零依赖 echo/bridge_info/sysinfo）。
+
+```bash
+# 列出（内置 + 瘦插件，含 ops/write 标记/MCP 工具名/不可信标注）
+curl http://127.0.0.1:3000/api/plugins
+
+# 安装瘦插件：zip 上传（≤8MB）或 URL（github git_url → codeload zip；
+# zip-slip 防护）。走 admin 写门。
+curl -X POST http://127.0.0.1:3000/api/plugins/install \
+  -H "Content-Type: application/zip" --data-binary @my-plugin.zip
+curl -X POST http://127.0.0.1:3000/api/plugins/install -H "Content-Type: application/json" \
+  -d '{"git_url":"https://github.com/you/my-plugin","ref":"main"}'
+
+# 读文档（Markdown，原样）
+curl http://127.0.0.1:3000/api/plugins/demo-echo/doc
+
+# 调用 op——通用分发器经插件**自己的**桥 FM
+#（与内置桥同一线协议：IV_OP/IV_PAYLOAD → EV_RESULT/EV_CODE）
+curl -X POST http://127.0.0.1:3000/api/plugins/demo-echo/call \
+  -H "Content-Type: application/json" -d '{"op":"echo","payload":{"hello":"world"}}'
+# → {"ok":true,"echo":{"hello":"world"},"plugin":"demo-echo","op":"echo",
+#    "plugin_source":"thin (page-declared-untrusted)"}
+# body: {op, payload?, auth?, timeout_secs?}——auth = per-call 凭据，注入桥的
+# 会话内存 login 表、调用后即清、永不持久化。write:true 的 op 首次调用自动
+# 安装/升级桥；读 op 改答 503 BRIDGE_NOT_INSTALLED（安装是写操作）。
+
+# 卸载 = 目录停用指引；删 SAP 侧桥对象需显式 opt-in（那是你系统里的对象）
+curl -X DELETE http://127.0.0.1:3000/api/plugins/demo-echo?purge_bridge=true
+```
+
+- **read_only 分级按 op**：清单里 `write:true` 的 op 在只读系统 `403 READ_ONLY`；读 op 照常。`write` 调用永不重试（响应丢失不双执行）。
+- **MCP 镜像**：每个 op 一个工具——单 op 插件裸名 `{mcp_tool}`，多 op `{mcp_tool}_{op}`（如 `demo_echo_echo`）；工具 description 带不可信声明标注；`tools/list` 每次列举重算，热扫描即时生效。
+- 门禁：`SAP_ABAPGIT_PLUGIN=off` → 插件面整体 `503 PLUGIN_DISABLED`；`SAP_MODE=runtime` 永不挂载；安装（含桥自装）走配置写门（`admin_write_gate`）。
 
 ## 关键约束（避坑）
 

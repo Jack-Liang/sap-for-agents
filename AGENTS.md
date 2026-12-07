@@ -91,6 +91,8 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Debug ABAP remotely (breakpoints / listen / stack / **variable write** / step-resume; observe-only on read-only systems) | `POST`·`GET`·`DELETE /api/debug/**` |
 | Per-system login: SSO2 / SNC / ADT mTLS+OAuth2 / auth plugin | `auth.*` / `adt.*` blocks in `sap_systems.toml` (see §13) |
 | **Browser-authorize** a BTP trial oauth system (authorization_code → refresh token, v0.23) | `POST /api/setup/system/{name}/authorize` |
+| **abapGit repo lifecycle** (register/list/status/pull/push/deregister; git ⇄ SAP sync via the persistent bridge) | `GET`·`POST`·`DELETE /api/repos**` (see §16) |
+| **Plugin ecosystem**: install a thin plugin (zip/URL), call its ops through its own SAP-side bridge FM, read its doc | `POST /api/plugins/install` · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc` (see §16) |
 | Human-friendly interactive API docs | `GET /docs` (Redoc rendering of the spec) |
 
 ## First-run setup (agent-guided configuration)
@@ -962,6 +964,100 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 
 - MCP mirrors ship as `navigate_object` (`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`), `batch_activate`, and `format_abap`.
 - Read-only rules: `where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` and `GET /api/cts/requests` are allowed on `read_only` deployments; `POST /api/objects/activate` and `PUT /api/cts/requests/{tr}` return `403 READ_ONLY`.
+
+### 16. abapGit repos (git ⇄ SAP sync via the persistent bridge)
+
+The gateway carries an **SAP-side abapGit bridge** (local package `$SFA_BRIDGE`, RFC FM `Z_SFA_BRIDGE`): a thin RFC wrapper around the system's installed abapGit. Repos surface = six endpoints, each one ordinary RFC call ("one request, one RFC" — no temp objects, no extra ADT sessions). Multi-system scope `/api/s/{system}/repos/**` applies; MCP mirrors `repo_manage` (list/add/status/delete) + `repo_sync` (pull/push).
+
+```bash
+# 0) Plugin face — the bridge auto-installs on first use; explicit fallback:
+GET  /api/plugins                                   # manifest + SAP-side state (installed/version/up_to_date)
+POST /api/plugins/abapgit/install                   # idempotent; version mismatch = upgrade in place
+POST /api/repos/install-bridge                      # same thing, repos-face alias (admin gate)
+DELETE /api/plugins/abapgit?purge_bridge=true       # explicit opt-in to delete SAP-side bridge objects
+
+# 1) List repos (all systems' abapGit repos; metadata: url/branch/offline/dot)
+curl http://127.0.0.1:3000/api/repos
+
+# 2) Register an online repo (branch resolution runs at registration; private repos need auth)
+curl -X POST http://127.0.0.1:3000/api/repos -H "Content-Type: application/json" \
+  -d '{"url":"https://github.com/me/repo.git","package":"$MYREPO",
+       "auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → 200 {"ok":true,"key":"…","package":"$MYREPO","url":"…"}
+# Same package already has a repo → 409 PACKAGE_OCCUPIED; URL already installed → 409 REPO_URL_EXISTS
+
+# 3) Status: match=false rows + counts (default) or ?all=true full matrix (2000-row cap, truncated flag)
+curl 'http://127.0.0.1:3000/api/repos/$MYREPO?all=true'
+# → {"ok":true,"package":"$MYREPO","rows":[{obj_type,obj_name,path,filename,match,lstate,rstate,inactive,packmove}],
+#     "counts":{total,changed,added,deleted,inactive,emitted},"truncated":false}
+
+# 4) Pull = refresh + deserialize whole remote (GUI Pull semantics; = import mode=pull thin alias)
+curl -X POST http://127.0.0.1:3000/api/repos/$MYREPO/pull -H "Content-Type: application/json" \
+  -d '{"auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → {"ok":true,"mode":"pull","package":"$MYREPO","url":"…","log":[…],"log_status":…}
+
+# 5) Push: stage "changed" (default, stage_logic) or explicit file list; NEVER force
+curl -X POST http://127.0.0.1:3000/api/repos/$MYREPO/push -H "Content-Type: application/json" \
+  -d '{"message":"agent edit: ZCL_FOO","author":{"name":"agent","email":"agent@example.com"},
+       "auth":{"type":"basic","user":"me","password":"ghp_xxx"}}'
+# → {"ok":true,"package":"$MYREPO","url":"…","branch":"main","staged":3}
+# Content-level conflict guard: staging a file whose status row has rstate (the remote
+# changed it since the last sync) refuses with 409 PUSH_CONFLICT ("pull first, then push")
+# — the commit is always built on the real remote HEAD (never force), so without this
+# guard your staged version would silently overwrite someone else's remote edit to the
+# same file. Pull, then push.
+
+# 6) Delete = DEREGISTER ONLY (persists: repo/repo_cs/repo_data rows + favorite; objects untouched)
+curl -X DELETE http://127.0.0.1:3000/api/repos/$MYREPO
+# → {"ok":true,"package":"$MYREPO","objects_in_package":12,"semantics":"repo deregistered only; objects in the package are untouched"}
+# objects_in_package>0 → residue visible; delete package objects yourself if you want a clean slate
+```
+
+Credentials discipline: the `auth` block travels **per call** and is injected into the SAP session's in-memory login table for exactly that call, then cleared — never persisted on SAP or gateway, never logged. Push **requires** auth (git push always authenticates; public repos too → missing auth = `401 REPO_AUTH_MISSING`); pull of a public repo needs none. Push author: body `author{name,email}` → `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` env; missing either → `400 PUSH_NO_AUTHOR`.
+
+Grading: `read_only` systems allow the GET face (list/status; if the bridge isn't installed they answer `503 BRIDGE_NOT_INSTALLED` — auto-install is a write) and block everything else with `403 READ_ONLY`. `SAP_MODE=runtime` unmounts the whole face. `SAP_ABAPGIT_PLUGIN=off` → `503 PLUGIN_DISABLED` on the whole face (core `engine=abapgit` export/import is NOT affected — that's gateway capability, not the plugin face).
+
+Bridge facts: `/api/systems` cards carry `abapgit` (repo installed) + `abapgit_version` + `bridge` (bridge version — stale triggers auto-upgrade on next write op; failed upgrade = `503 BRIDGE_VERSION_STALE` with the install hint). Bridge errors keep upstream text verbatim (`BRIDGE_ERROR` 500). git network ops default to a 120s timeout (`timeout_secs` in the body overrides).
+
+Cloud-flavor note (ABAP Cloud / BTP trial / steampunk-style SCs): register repos onto **`$` local packages** and pass `"abap_lang_vers":"cloudDevelopment"` (or pull `lang_version`) when the repo's dot doesn't match the package's language version — deserialization otherwise refuses standard-language code in cloud SCs.
+
+### Thin plugins (ecosystem layer)
+
+Beyond the built-in `abapgit` rich plugin, the gateway discovers **thin plugins** — pure data packages under `plugins/<name>/` (`plugin.json` manifest + SAP-side ABAP bridge + Markdown doc, **zero Rust**), hot-scanned at startup and on every `POST /api/admin/reload`. Manifest is **data, never executed**; third-party declarations are treated as untrusted. Full ABI spec: [CONTRIBUTING-PLUGINS.md](./CONTRIBUTING-PLUGINS.md); curated list: [docs/PLUGINS.md](./docs/PLUGINS.md); reference implementation: `plugins/demo-echo/` (zero-dep echo/bridge_info/sysinfo).
+
+```bash
+# List (built-in + thin, with ops/write flags/MCP tool names/trust annotation)
+curl http://127.0.0.1:3000/api/plugins
+
+# Install a thin plugin: zip upload (≤8MB) or URL (github git_url → codeload zip;
+# zip-slip protected). Admin write gate applies.
+curl -X POST http://127.0.0.1:3000/api/plugins/install \
+  -H "Content-Type: application/zip" --data-binary @my-plugin.zip
+curl -X POST http://127.0.0.1:3000/api/plugins/install -H "Content-Type: application/json" \
+  -d '{"git_url":"https://github.com/you/my-plugin","ref":"main"}'
+
+# Read its doc (Markdown, verbatim)
+curl http://127.0.0.1:3000/api/plugins/demo-echo/doc
+
+# Call an op — generic dispatcher through the plugin's OWN bridge FM
+# (same IV_OP/IV_PAYLOAD → EV_RESULT/EV_CODE wire protocol as the built-in bridge)
+curl -X POST http://127.0.0.1:3000/api/plugins/demo-echo/call \
+  -H "Content-Type: application/json" -d '{"op":"echo","payload":{"hello":"world"}}'
+# → {"ok":true,"echo":{"hello":"world"},"plugin":"demo-echo","op":"echo",
+#    "plugin_source":"thin (page-declared-untrusted)"}
+# body: {op, payload?, auth?, timeout_secs?} — auth = per-call credentials,
+# injected into the bridge's session-memory login table, cleared after the call,
+# never persisted. write:true ops auto-install/upgrade the bridge on first call;
+# read ops answer 503 BRIDGE_NOT_INSTALLED instead (install is a write).
+
+# Uninstall = directory deactivation guidance; deleting SAP-side bridge objects
+# is explicit opt-in (those are objects in YOUR system)
+curl -X DELETE http://127.0.0.1:3000/api/plugins/demo-echo?purge_bridge=true
+```
+
+- **read_only grading is per-op**: ops declared `write:true` in the manifest are blocked with `403 READ_ONLY` on read-only systems; read ops keep working. `write` calls never retry (no double execution on lost responses).
+- **MCP mirrors**: every op becomes a tool — single-op plugins expose bare `{mcp_tool}`, multi-op ones `{mcp_tool}_{op}` (e.g. `demo_echo_echo`); tool descriptions carry the untrusted-declaration notice; `tools/list` recomputes on each listing, so hot rescans take effect immediately.
+- Gates: `SAP_ABAPGIT_PLUGIN=off` → `503 PLUGIN_DISABLED` on the whole plugin face; `SAP_MODE=runtime` never mounts it; installation (and bridge auto-install) go through the config-write gate (`admin_write_gate`).
 
 ## Key constraints (pitfalls to avoid)
 

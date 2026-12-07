@@ -4,34 +4,60 @@
 新版本发布时在对应位置追加一节，格式与既有条目保持一致。
 历史版本（v0.4.x–v0.9.x）的发布说明较简短，原文照录。
 
-## [Unreleased] — 单对象 abapGit 导出/导入（混合引擎，v0.26.0 候选）
+## [v0.26.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.26.0) — 统一发版：单对象 abapGit 导出/导入 + repos 插件 + 激活根治（2026-12-08）
 
-单对象粒度的 abapGit 序列化往返：**abapGit 作可选项**——装了就直调其序列化器（字节级正典、类型覆盖 100+ 种），没装走网关原生（永远基本可用）。运行时零依赖：SAP 端零开发、零传输、零持久对象（abapgit 引擎经临时 classrun 类随建随删，是编排不是开发）。全部真机实测（A4H 816，六族 round-trip 全绿）。
+单对象粒度的 abapGit 序列化往返 + git ⇄ SAP 仓库同步面 + 「写完不激活」根治 + 插件架构地基。四块一个 minor 交付（26 从未发版，v0.26.0 号合法）。
 
-### 新增
+### 单对象 abapGit 导出/导入（混合引擎）
 
-- **`GET /api/export/object/{type}/{name}`**（`?format=json|zip|xml&engine=auto|abapgit|native`）：单对象导出。abapgit 引擎 classrun 直调 `zcl_abapgit_objects=>serialize`（字节级完美，类型覆盖 = abapGit 全部支持类型）；native 引擎全类型源文件导出 + ddls 元数据 XML，缺口显式 `warnings[]`。`func` 入参自动解析组返回全组文件集。探测缓存按系统持久（正探）/10 分钟（负探）；`GET /api/systems` 卡片带 `abapgit: true|false|null`。
+**abapGit 作可选项**——装了就直调其序列化器（字节级正典、类型覆盖 100+ 种），没装走网关原生（永远基本可用）。全部真机实测（A4H 816，六族 round-trip 全绿）。
+
+- **`GET /api/export/object/{type}/{name}`**（`?format=json|zip|xml&engine=auto|abapgit|native`）：单对象导出。abapgit 引擎直调 `zcl_abapgit_objects=>serialize`（字节级完美）；native 引擎全类型源文件导出 + ddls 元数据 XML，缺口显式 `warnings[]`。`func` 入参自动解析组返回全组文件集。`GET /api/systems` 卡片带 `abapgit` + `abapgit_version` + `bridge` 三字段一次探测缓存。
 - **`POST /api/import/object/{devclass}`**（`?overwrite&activate&dry_run&transport&engine=native|abapgit&mode=files|pull`）：单对象导入**双引擎**。
-  - **native**（默认，永远可用，不调 abapGit deserialize——绕过网关写钩子的代价：registry 自动注册/缓存失效会丢）。三种 body 全收：JSON files map / zip / 纯 XML 文本（仅自含类型）。族语义：CLAS/INTF/PROG 主源直写、DDLS 写 `.ddls.asddls`、TABL 从 abapGit XML **重建 `define table` DDL**（DD03P→DDL 内建类型映射，INTTAB 结构形态分流 `define structure`）、FUGR 组壳+FM 逐个（`REMOTE_CALL=R` → rfc_enabled）。**回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」产品化。
-  - **abapgit**（可选，系统须装 abapGit）：classrun 直调 `zcl_abapgit_objects=>deserialize`（repo 驱动：new_offline/复用离线 repo → `set_files_remote` → `deserialize_checks` 覆盖决策自动全 yes → `deserialize` → 临时 repo 随建随删）。与 GUI 跑同一套代码——**进程内经典 API 全放行**：组 include（`INSERT REPORT`）、类继承元数据（SEO）、MSAG 经典 DDIC、以及 ADT 通道拒收的 DDIC 名（A4H 云开发 flavor 的 "Select a shorter name" 墙——18 字符结构经此通道创建成功）。包上已有**在线** repo 时 files 模式拒绝（保护 git 绑定态）；**`mode=pull`** = GUI Pull 按钮成 API：`refresh()` 拉远端全量 + 依赖序反序列化 + 末尾单批激活（跨引用自解）。绕过写钩子的代价明示：FUGR/func 导入后需 `POST /api/admin/reload`（响应带提示）。
-- 传输协议（实测纪律）：classrun 输出通道对 `&` 做 XML 实体转义（A4H 实证 `&&`→`&amp;&amp;`），文件内容走 base64(xstring) + `BYTES=` 逐文件校验——转义/截断类通道噪声现形即报。
-- fixtures 体系：`tests/fixtures/abapgit/` 收 A4H 真机 abapGit 序列化 19 文件（六族 + 大类压力样例），单测直接以 fixtures 为输入；采集/验证脚本 `scripts/capture_abapgit_fixtures.py` + `scripts/roundtrip_check.py`。
-- 包级导出 FUGR include 命名对齐 abapGit 布局：`{组}.fugr.{include}.{ext}`（原 `.incl.` 有偏差；包级导入按清单 path 键控，旧 zip 不受影响）。
+  - **native**（默认，永远可用）。三种 body 全收：JSON files map / zip / 纯 XML 文本（仅自含类型）。族语义：CLAS/INTF/PROG 主源直写、DDLS 写 `.ddls.asddls`、TABL 从 abapGit XML **重建 `define table` DDL**（DD03P→DDL 内建类型映射）、FUGR 组壳+FM 逐个（`REMOTE_CALL=R` → rfc_enabled），识别扩展到 doma/dtel/ttyp。**回读验证**：响应带 `readback:{matches_input, reconstructed?, source_sha256}`——「SAP 回读即真相」产品化。
+  - **abapgit**（可选，系统须装 abapGit）：repo 驱动反序列化。与 GUI 跑同一套代码——组 include（`INSERT REPORT`）、类继承元数据（SEO）、MSAG 经典 DDIC、ADT 通道拒收的 DDIC 名（A4H 云开发 flavor 的 "Select a shorter name" 墙）。`mode=pull` = GUI Pull 按钮成 API。绕过写钩子的代价明示：FUGR/func 导入后需 `POST /api/admin/reload`（响应带提示）。
+- fixtures 体系：`tests/fixtures/abapgit/` 收 A4H 真机 abapGit 序列化样例；采集/验证脚本 `scripts/capture_abapgit_fixtures.py` + `scripts/roundtrip_check.py`。
+
+### 🌉 持久桥（ICM 根治）与 repos 插件面
+
+- **SAP 侧持久桥包 `$SFA_BRIDGE`**（类 `ZCL_SFA_ABAPGIT_BRIDGE` + RFC FM `Z_SFA_BRIDGE`）：abapGit 逻辑一次性装进 SAP，此后 export/import `engine=abapgit` 与 `/api/repos/**` 全部走**一次普通 RFC 调用**（既有连接池复用）——替代 v0.26 前身的「一次请求一次 classrun」临时对象建删，trial ICM 会话风暴根因消除（20 连发 0.10s/次均值，实测）。网关二进制内嵌桥源（`bridge/`），首次使用自动安装、版本落后自动升级（幂等；升级后**排干空闲 RFC 连接**——池连接是长命 ABAP 会话，旧桥类池不随激活卸载，曾致升级复探假失败，排干后两次实证自愈）；`POST /api/plugins/abapgit/install` 显式兜底；`DELETE /api/plugins/abapgit?purge_bridge=true` 显式 opt-in 才删 SAP 侧对象。桥只调 abapGit 公共 API，不改其代码；`op_repo_add` 失败带补偿（删除半建成的孤儿 repo 后重抛原始错误——3 例孤儿实证后的根治）。
+- **`/api/repos/**` 六端点**（git ⇄ SAP 同步面；多系统 scope `/api/s/{system}/repos/**`；MCP 镜像 `repo_manage`/`repo_sync`）：
+  - `GET /api/repos`（列全部 repo + 元数据）、`POST /api/repos`（注册在线 repo；包占用/URL 重复 409）、`GET /api/repos/{package}`（status 矩阵：默认 match=false 行 + 计数，`?all=true` 全矩阵 2000 行封顶）、`POST .../pull`（GUI Pull 语义 = import `mode=pull` 薄别名）、`POST .../push`（stage `"changed"`=stage_logic 机械翻译或显式清单；**永不 force**；**内容级冲突防护**——stage 的文件状态行 rstate 非空（上次同步后远端改过）→ 409 `PUSH_CONFLICT`「pull first, then push」，杜绝 commit 建在真实远端 HEAD 带来的静默覆盖；git 层非快进拒绝同键兜底）、`DELETE .../{package}`（**仅注销**——上游 repo_srv delete 只删持久三表+收藏，包内对象不动，回执带 `objects_in_package` 让残留显形；`?purge=` 明确不做）。
+  - 凭据纪律：`auth` 块 per-call 注入桥内会话内存表，用后即清——永不落 SAP/网关/日志；push 必带凭据（缺 → 401 `REPO_AUTH_MISSING`）；author 缺省读 `GIT_AUTHOR_NAME/EMAIL`，缺一 → 400 `PUSH_NO_AUTHOR`。
+  - 分级：read_only 只放行 GET 面（桥未装 503 如实报——自装是写）；runtime 档位整面不挂载；`SAP_ABAPGIT_PLUGIN=off` → 503 `PLUGIN_DISABLED`（不影响核心 `engine=abapgit` 导出/导入）。
+  - 错误契约：`BRIDGE_NOT_INSTALLED` 503 / `BRIDGE_VERSION_STALE` 503 / `BRIDGE_ERROR` 500（上游原文透传绝不吞）+ 桥侧类型化键直通（`PACKAGE_OCCUPIED`/`PUSH_CONFLICT` 409、`REPO_NOT_FOUND` 404、`AUTH_REQUIRED` 401）。
+- **云 flavor 实证（A4H 816）**：ZLOCAL SC 只允许 cloudDevelopment 语言版本——standard 语言代码必须住 `$` 本地包（SC LOCAL，abapGit 自装同形态），且类/组创建 XML 需显式 `adtcore:abapLanguageVersion="standard"`（通用建壳通道省略该属性 → 继承包默认 → abapGit API 全量「not permitted」拒绝）。
+
+### ✅ 写完不激活根治（activated 从声称值变成验证值）
+
+- **全类型激活核账**：每次 `activate:true` 的写，激活 POST 后交叉核对 `/sap/bc/adt/activation/inactiveobjects` 清单——该对象在列 → **降级 + 单对象激活重试一次**（绕开混合分块静默取消）→ 仍在列 → `activated.success=false` + problem 行；清单读取失败 → warning 降级保留声称值（可见缺口不静默）。推广到 prog/class/intf/fugr/func/cds 全家族（tabl/stru 已有核对统一走此通道）。金标：**`activated.success=true ⟺ 对象不在 inactive 清单`**（2 个 mock 金标测试钉住静默取消→重试→复核闭环）。
+- **批量激活核账**：`POST /api/objects/activate` 两分支（整批+逐个重试）都补了 inactive 清单核账与重试；`POST /api/objects/activate/sweep` 会话收尾清扫端点（`mine:true` 默认只扫本网关用户的对象 / 显式 `objects` 清单 / `limit` 1–200 封顶默认 25 / `all:true` 显式同意才全扫——绝不批量激活别人写了一半的对象）。
+- **导入核账**：`POST /api/import/package` 两阶段激活后再补一轮 inactive 清单核账（`recovered_by_accounting` / `activation_failed` + warnings 回执）。
+
+### 插件架构地基（内置富插件 + 生态层一步到位）
+
+- 清单体系（`bridge/plugin.json` 编译期内嵌，**数据不是代码**，永不执行）：`GET /api/plugins` 列清单 + SAP 侧状态对账（installed/bridge_version/abapgit_version/up_to_date）。
+- 生命周期：install 幂等（版本一致短路/落后升级）/ uninstall 显式 `purge_bridge` opt-in（桥是跨会话公共资产防误删）/ `capabilities.abapgit_repo` 自描述。
+- **第三方瘦插件生态层（零 Rust）**：`plugins/<name>/` 数据包（manifest + SAP 侧桥 ABAP + Markdown doc），启动/`POST /api/admin/reload` 热发现；`POST /api/plugins/{name}/call {op,payload?,auth?,timeout_secs?}` 通用分发器经插件自己的桥 FM 走同一线协议；write 标记参与 read_only 分级（write:true 只读系统 403，写调用不重试防双执行）；zip/URL 安装（github git_url→codeload，zip-slip 防护，8MB/200 条目上限）；MCP 每插件出工具（单 op 裸名/多 op `{mcp_tool}_{op}`，description 带不可信声明标注）；参考实现 `plugins/demo-echo`（零依赖，三个读 op）。第三方声明（manifest/doc/工具描述）一律按不可信内容处理；凭据 per-call 注入用后即清。
+- 文档：[CONTRIBUTING-PLUGINS.md](CONTRIBUTING-PLUGINS.md)（ABI 契约+调试手册）、[docs/PLUGINS.md](docs/PLUGINS.md)（精选清单+安装指南）。
 
 ### 韧性
 
-- **meta 锁探测降级**：`GET /api/objects/{type}/{name}/meta` 的 `locked` 是唯一需要 stateful 会话的字段——会话创建被拒（ICM 压力下会话上限，风暴泄漏的放大形态）时端点答 200 + `lock_probe_degraded:true` + `locked:null`，stateless 字段（exists/active/changed_by）完整保留，不再整体 502。
+- **meta 锁探测降级**：`GET /api/objects/{type}/{name}/meta` 的 `locked` 是唯一需要 stateful 会话的字段——会话创建被拒（ICM 压力下会话上限）时端点答 200 + `lock_probe_degraded:true` + `locked:null`，stateless 字段完整保留，不再整体 502。
+- `RFC_READ_TABLE` OPTIONS 72 字符行界实证与收敛：`where_lines()` 72 字节定长分块（中字面量 72 界切分实测可用；短行原样切分因 SDK 右填充在词中插白失败）——`GET /api/objects/{type}/{name}/meta` 等长 WHERE 查询不再 400。
 
 ### 已知边界（全部显式 warnings，不静默）
 
-- TPOOL / CLAS 方法描述 / SOTR / 表技术设置（DD09L）/ 组 include **内容**不迁移——本版本 ADT 无组 include 写通道（abapGit 自己也靠 SAP 端 `INSERT REPORT`，非 remote）；描述仅新建时写入。
-- 描述更新走 ADT 建壳通道——对象已存在时 XML 描述变更不应用（warning 提示）。
+- TPOOL / CLAS 方法描述 / SOTR / 表技术设置（DD09L）/ 组 include **内容**不迁移；描述仅新建时写入。
+- 仓库 dot 与包语言版本不一致时反序列化被拒——`pull`/`repo_add` 带 `abap_lang_vers`/`lang_version` 覆盖（云 flavor 常规操作）。
 
 ### 实测结论（A4H 816）
 
-- 六族（CLAS/INTF/PROG/TABL/DDLS/FUGR 含 func）export→import→回读全绿；TABL 重建路径回读不一致为 SAP 规范化形态（`#LIMITED`→`#RESTRICTED` 等），以 `reconstructed:true` 标注不报错。
-- classrun 大对象输出：46KB 源码 + 12KB 测试类逐字节无损（~80KB 输出上限内；更大对象未触顶）。
-- trial 系统 ICM 会话风暴红线再次实证：连续 20+ classrun 会话可压住 trial ICM（时间自愈）——引擎侧无重试风暴，探测/导出单发。
+- 桥：安装/探测/20 连发 0.10s 均值、export 双引擎字节级一致（sha 一致）、export→delete→import round-trip 全绿；**升级自愈两次实证**（1.0.1→1.0.2 造版本不匹配 / 1.0.2→1.0.3 野生升级）：mismatch 检出→重装→排干空闲 RFC 连接→复探命中，全程无手动 reload——池连接是长命 ABAP 会话，会话内旧桥类池不随激活卸载（classrun 与直调 FM 都见新版本而池复探读旧版本），排干后立即正确。
+- 激活核账：写后静默取消实测降级→单对象重试→复核闭环；sweep 显式对象闭环绿。
+- repos 读面：list 14 repos / status 矩阵 / REPO_NOT_FOUND 404 / read_only 403 分级全绿。
+- **repos 写面全链绿**：注册（repo dot 必须 **asx DATA-root 形态**——`from_xml` 走 `CALL TRANSFORMATION id`，repo 文件形态会 `CX_XSLT_FORMAT_ERROR`；失败不残留——`op_repo_add` 补偿删孤儿 repo）→ pull → status（SAP 侧编辑 `lstate=M`）→ push（默认与显式清单双模式，mac 侧验 commit author/消息/内容一致）→ 远端领先造冲突 → 409 `PUSH_CONFLICT`（rstate 检出，提示先 pull）→ pull 恢复 → 再 push 零覆盖（marker 1 + marker 2 + 远端行三行共存）；凭据纪律 401 `REPO_AUTH_MISSING` / 400 `PUSH_NO_AUTHOR` 实证。
+- **生态层闭环绿**：demo-echo 安装（桥自装）→ echo/bridge_info/sysinfo → 未知 op 400 → doc → MCP tools/call → purge 三级删（类→组 FM 随删→包）。
 
 ## [v0.25.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.25.0) — 工程化：可测性、故障面收敛与门禁体系（2026-12-05）
 
