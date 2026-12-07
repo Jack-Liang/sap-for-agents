@@ -40,6 +40,7 @@ All configuration goes through environment variables, written to `.env` in the p
 | `SAP_DRAIN_SECS` | ❌ | `5` | Graceful-shutdown drain window (seconds): `/ready` answers 503 + `Retry-After` while in-flight requests finish; `0` = stop immediately |
 | `SAP_GATEWAY_FILE` | ❌ | `./sap_gateway.toml` | Hot-settings persistence file (`PUT /api/settings` writes here; holds the API key in plaintext — keep it 0600) |
 | `SAP_OAUTH_STATE_FILE` | ❌ | `./sap_oauth_state.json` | OAuth authorization_code refresh-token store (BTP trial flows; 0600) |
+| `SAP_ABAPGIT_PLUGIN` | ❌ | _(on)_ | abapGit plugin switch: `off`/`false`/`0`/`no` disables the `/api/repos/**` surface and the plugin install/uninstall endpoints (`503 PLUGIN_DISABLED`). Does **not** affect `export`/`import` `engine=abapgit` — that is core gateway capability (v0.26), not the plugin face |
 | `SAP_SDK_HOST_PATH` | ❌ | — | Docker only: absolute **host** path of the Linux SDK directory, mounted into the container at `/app/nwrfcsdk` (see the README [Docker](../README.md#option-2-docker-deployment) section) |
 
 > **Production deployment tip**: do not bake `.env` into the image layer. Use your orchestration system's secret injection (K8s Secret / Docker Swarm secret) instead.

@@ -98,9 +98,10 @@ struct ImportBody {
 }
 
 /// 归一后的输入：basename → 内容；独立 XML 暂存 `@xml@` 键。
-struct InputSet {
-    files: BTreeMap<String, String>,
-    has_xml: bool,
+/// pub(crate)：桥自装（bridge.rs）复用同一导入管道写桥包文件。
+pub(crate) struct InputSet {
+    pub(crate) files: BTreeMap<String, String>,
+    pub(crate) has_xml: bool,
 }
 
 const XML_STASH: &str = "@xml@";
@@ -148,10 +149,11 @@ fn normalize_input(
 // ========================================================================
 
 /// 识别结果：网关类型 + 对象名 + 函数组（fugr 系）。
-struct Identified {
-    obj_type: ObjectType,
-    name: String,
-    group: String,
+/// pub(crate)：bridge.rs 自装时用 hint 显式标识桥对象。
+pub(crate) struct Identified {
+    pub(crate) obj_type: ObjectType,
+    pub(crate) name: String,
+    pub(crate) group: String,
 }
 
 /// fugr 系 stem → 组名：组 XML `{g}.fugr`（.xml 前缀剥掉后的形态）与成员
@@ -190,7 +192,10 @@ fn classify_suffix(filename: &str) -> Option<ObjectType> {
 }
 
 /// 从文件集 + 可选提示识别对象。Err = 无法识别（带见到的文件名）。
-fn identify(input: &InputSet, hint: Option<(ObjectType, String)>) -> Result<Identified, RfcError> {
+pub(crate) fn identify(
+    input: &InputSet,
+    hint: Option<(ObjectType, String)>,
+) -> Result<Identified, RfcError> {
     // ① 提示优先
     if let Some((obj_type, name)) = hint {
         return Ok(Identified {
@@ -489,182 +494,17 @@ pub(crate) fn tabl_ddl_from_xml(xml: &str, name: &str) -> Result<TablDdl, String
 }
 
 // ========================================================================
-// abapgit 引擎（v0.26.x 补课）：classrun 直调 deserialize
+// abapgit 引擎（v0.27 换桥）：SAP 侧持久桥一次 RFC 直调 deserialize
 // ========================================================================
 //
-// 驱动链路与 GUI「New Offline → Import」一致（新版 abapGit API，A4H 实测）：
-//   repo_srv=>get_instance → get_repo_from_package（有 repo 拒绝，保护用户态）
-//   → new_offline → set_files_remote → deserialize_checks
-//   → 覆盖决策全 yes（GUI 确认对话框的自动版）→ deserialize → delete repo。
-// 实测纪律（内核怪癖逐个踩过）：
-//   - 文件路径必须 `/src/`（默认起始目录；`/` 会成为孤儿文件被静默跳过）
-//   - sha1 必填（`zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ... )`，
-//     两参——省参形式被内核以「参数名不可省略」拒收）
-//   - 方法结果一律声明变量 + 语句式赋值；`DATA x = method( )` 内联对这些
-//     方法（is_optional 返回值形态）会被内核以「Unable to interpret =」拒绝
-//   - 源行 ≤255 字符：base64 按 200 字符分块，一行一块
-//   - 激活是 deserialize 内部尾步：跨引用未全在同一批时会 "Activation
-//     cancelled"——对象已创建（inactive），靠后续激活收敛（脚本/finisher）
-
-/// 模板头：声明 + @PAYLOAD@（pull 模式留空）+ repo 定位。
-const ABAPGIT_HEAD: &str = r#"DATA lo_srv TYPE REF TO zif_abapgit_repo_srv.
-DATA lo_repo TYPE REF TO zif_abapgit_repo.
-DATA lv_own TYPE abap_bool VALUE abap_false.
-DATA lt_files TYPE zif_abapgit_git_definitions=>ty_files_tt.
-DATA ls_file LIKE LINE OF lt_files.
-DATA lo_log TYPE REF TO zif_abapgit_log.
-DATA ls_checks TYPE zif_abapgit_definitions=>ty_deserialize_checks.
-DATA lv_b64 TYPE string.
-DATA lt_b64 TYPE string_table.
-DATA lv_st TYPE c LENGTH 2.
-@PAYLOAD@
-TRY.
-    lo_srv = zcl_abapgit_repo_srv=>get_instance( ).
-    lo_srv->get_repo_from_package( EXPORTING iv_package = '@PKG@' iv_ign_subpkg = abap_true
-                                   IMPORTING ei_repo = lo_repo ev_reason = DATA(lv_reason) ).
-"#;
-
-/// 导入体（deserialize + 日志转储 + RESULT）。files/pull 两模式各自补
-/// repo 定向段；覆盖决策（GUI 确认对话框）自动全 yes。
-const ABAPGIT_IMPORT_AND_DUMP: &str = r#"    ls_checks = lo_repo->deserialize_checks( ).
-    LOOP AT ls_checks-overwrite ASSIGNING FIELD-SYMBOL(<ow>).
-      <ow>-decision = zif_abapgit_definitions=>c_yes.
-    ENDLOOP.
-    lo_log = lo_repo->create_new_log( 'sfa-import' ).
-    lo_repo->deserialize( is_checks = ls_checks ii_log = lo_log ).
-    lo_log->get_status( RECEIVING rv_status = lv_st ).
-    out->write( |STATUS={ lv_st }| ).
-    lo_log->get_messages( RECEIVING rt_msg = DATA(lt_msgs) ).
-    LOOP AT lt_msgs INTO DATA(ls_msg).
-      DATA(lo_s) = CAST cl_abap_structdescr( cl_abap_typedescr=>describe_by_data( ls_msg ) ).
-      LOOP AT lo_s->components INTO DATA(ls_c).
-        ASSIGN COMPONENT ls_c-name OF STRUCTURE ls_msg TO FIELD-SYMBOL(<f>).
-        " 引用/表/结构组件内插字符串模板会 STRG dump（abapGit 日志消息携带
-        " exception 引用字段，实证 STRG_ILLEGAL_DATA_TYPE 把 500 吃掉导入回执）
-        " ——只回显标量类组件；TRY 兜底非可转文本类型
-        IF sy-subrc = 0 AND ls_c-type_kind CN 'hdqruvj'.
-          TRY.
-              IF <f> IS NOT INITIAL.
-                out->write( |M { ls_c-name }={ <f> }| ).
-              ENDIF.
-            CATCH cx_root.
-          ENDTRY.
-        ENDIF.
-      ENDLOOP.
-      out->write( '---' ).
-    ENDLOOP.
-    out->write( 'RESULT=OK' ).
-"#;
-
-/// 模板尾：异常上抛 + 自建 repo 清理（随建随删）。
-const ABAPGIT_TAIL: &str = r#"    ENDIF.
-  CATCH zcx_abapgit_exception INTO DATA(lx).
-    out->write( |ERR={ lx->get_text( ) }| ).
-  CATCH cx_root INTO DATA(lx2).
-    out->write( |ERR={ lx2->get_text( ) }| ).
-ENDTRY.
-IF lv_own = abap_true AND lo_repo IS BOUND.
-  TRY.
-      lo_srv->delete( lo_repo ).
-    CATCH cx_root INTO DATA(lx3).
-      out->write( |WARN={ lx3->get_text( ) }| ).
-  ENDTRY.
-ENDIF.
-"#;
-
-/// files 模式体：无 repo→建离线临时 repo(随建随删)；有离线 repo→复用(GUI
-/// Import-zip 语义)；有在线 repo→拒绝(保 git 绑定 repo 的远端态)。
-const ABAPGIT_FILES_BODY: &str = r#"    IF lo_repo IS NOT BOUND.
-      lo_repo = lo_srv->new_offline( iv_name = '@PKG@' iv_package = '@PKG@' ).
-      lv_own = abap_true.
-      lo_repo->set_files_remote( it_files = lt_files ).
-      out->write( 'REPO=CREATED' ).
-    ELSEIF lo_repo->is_offline( ) = abap_true.
-      lo_repo->set_files_remote( it_files = lt_files ).
-      out->write( 'REPO=REUSE' ).
-    ELSE.
-      out->write( 'ERR=REPO_ONLINE' ).
-    ENDIF.
-    IF lo_repo IS BOUND AND lo_repo->is_offline( ) = abap_true.
-@DOT_BLOCK@
-"#;
-
-/// pull 模式体：要求包上已有在线 repo（GUI pull 语义）——refresh 拉远端
-/// 全量后 deserialize，入参文件集被忽略。
-const ABAPGIT_PULL_BODY: &str = r#"    IF lo_repo IS NOT BOUND.
-      out->write( 'ERR=PULL_NO_REPO' ).
-    ELSEIF lo_repo->is_offline( ) = abap_true.
-      out->write( 'ERR=PULL_REPO_OFFLINE' ).
-    ELSE.
-      lo_repo->refresh( ).
-      out->write( 'REPO=PULL' ).
-    ENDIF.
-    IF lo_repo IS BOUND AND lo_repo->is_offline( ) = abap_false.
-@DOT_BLOCK@
-"#;
-
-/// 语言版本瞬态修补（pull 模式，`lang_version` 参数注入）：deserialize 开头
-/// 的 `find_remote_dot_abapgit` 会用上游 .abapgit.xml 覆盖 repo dot 并 COMMIT
-/// （上游普遍不带 ABAP_LANGUAGE_VERSION → 对象按 standard 建 → 云开发 SC 激活
-/// 报 DD_ABAP_LANG_VERS(013)）。此处直接改 mt_remote 里的 dot 文件内容——
-/// deserialize 内部的 set_dot_abapgit 落库的就是修补后的值。
-const ABAPGIT_DOT_PATCH: &str = r#"      DATA lt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt.
-      DATA ls_dot LIKE LINE OF lt_remote.
-      DATA lv_dot TYPE string.
-      lo_repo->get_files_remote( RECEIVING rt_files = lt_remote ).
-      READ TABLE lt_remote INTO ls_dot WITH KEY path = '/' filename = '.abapgit.xml'.
-      IF sy-subrc = 0.
-        lv_dot = cl_abap_codepage=>convert_from( ls_dot-data ).
-        " 上游 .abapgit.xml 是 asx 仓文件形态（</DATA> 收尾）；持久化序列化
-        " 形态（</DOT_ABAPGIT>）也兜底——两种锚点任一命中即注入
-        REPLACE '</DOT_ABAPGIT>' IN lv_dot
-          WITH '<ABAP_LANGUAGE_VERSION>@LANGVER@</ABAP_LANGUAGE_VERSION></DOT_ABAPGIT>'.
-        IF sy-subrc <> 0.
-          REPLACE '</DATA>' IN lv_dot
-            WITH '<ABAP_LANGUAGE_VERSION>@LANGVER@</ABAP_LANGUAGE_VERSION></DATA>'.
-        ENDIF.
-        IF sy-subrc = 0.
-          ls_dot-data = cl_abap_codepage=>convert_to( lv_dot ).
-          ls_dot-sha1 = zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ls_dot-data ).
-          MODIFY TABLE lt_remote FROM ls_dot.
-          lo_repo->set_files_remote( it_files = lt_remote ).
-          out->write( 'DOT=PATCHED' ).
-        ELSE.
-          out->write( 'WARN=dot patch: no anchor tag (neither DATA nor DOT_ABAPGIT)' ).
-        ENDIF.
-      ELSE.
-        out->write( 'WARN=dot patch: no .abapgit.xml in remote' ).
-      ENDIF.
-"#;
-
-/// files 模式的 dot 直设块（离线 repo 无上游 dot 覆盖问题，直接落库）。
-const ABAPGIT_DOT_SET: &str = r#"      DATA lo_dot TYPE REF TO zcl_abapgit_dot_abapgit.
-      lo_dot = lo_repo->get_dot_abapgit( ).
-      lo_dot->set_abap_language_version( '@LANGVER@' ).
-      lo_repo->set_dot_abapgit( lo_dot ).
-      out->write( 'DOT=SET' ).
-"#;
-
-/// 组装 classrun 源码。`lang_version` 非空时注入语言版本修补块（pull=瞬态
-/// 修上游 dot 文件；files=直设离线 repo dot——两者都在 deserialize 之前生效）。
-fn abapgit_import_source(mode: &str, pkg: &str, payload: &str, lang_version: &str) -> String {
-    let dot_block = if lang_version.is_empty() {
-        String::new()
-    } else if mode == "pull" {
-        ABAPGIT_DOT_PATCH.replace("@LANGVER@", lang_version)
-    } else {
-        ABAPGIT_DOT_SET.replace("@LANGVER@", lang_version)
-    };
-    let body = if mode == "pull" {
-        ABAPGIT_PULL_BODY
-    } else {
-        ABAPGIT_FILES_BODY
-    };
-    (ABAPGIT_HEAD.to_string() + body + ABAPGIT_IMPORT_AND_DUMP + ABAPGIT_TAIL)
-        .replace("@DOT_BLOCK@", &dot_block)
-        .replace("@PAYLOAD@", payload)
-        .replace("@PKG@", pkg)
-}
+// 驱动链路与 GUI「New Offline → Import」一致（桥内实现，bridge/src/zsfa_bridge/
+// zcl_sfa_abapgit_bridge.clas.abap 是契约）：repo_srv 定位 → 离线临时 repo
+// 随建随删 / 复用 → deserialize_checks → 覆盖决策全 yes → deserialize。
+// v0.26 的 classrun 模板整链退役（每请求建删临时类 = ICM 会话撞顶根因）。
+// 保留的实测纪律（在桥内执行，网关侧同样遵守）：
+//   - 文件路径 `/src/` 起始；sha1 必填（桥 read_files 统一补）
+//   - 覆盖决策自动全 yes（agent 驱动语义，与 GUI 逐项确认的差异在文档标注）
+//   - 语言版本注入：pull=瞬态修上游 dot；files=直设离线 repo dot
 
 /// XML_STASH 内容的规范文件名（`{name}.{token}.xml`；上流生态 tabl 兼容
 /// INTTAB 结构与透明表两种形态）。
@@ -702,15 +542,14 @@ fn sanitize_file_name(name: &str) -> Option<String> {
     Some(n)
 }
 
-/// 逐文件展开 ABAP 载荷（base64 分块 APPEND + ls_file 组装）。返回
-/// (payload 源码, 文件名清单)；Err = 文件名不合法。
+/// 逐文件展开桥载荷（base64 编码；路径恒 `/src/`）。返回 files JSON 数组；
+/// Err = 文件名不合法 / 独立 XML 无规范名。
 fn abapgit_import_payload(
     input: &InputSet,
     ident: &Identified,
-) -> Result<(String, Vec<String>), RfcError> {
+) -> Result<serde_json::Value, RfcError> {
     use base64::Engine as _;
-    let mut payload = String::new();
-    let mut names = Vec::new();
+    let mut files = Vec::new();
     for (key, content) in input.files.iter() {
         let filename = if key == XML_STASH {
             canonical_xml_name(ident).ok_or_else(|| RfcError {
@@ -730,23 +569,13 @@ fn abapgit_import_payload(
                 key: "IMPORT_ABAPGIT_FILENAME_INVALID".into(),
             })?
         };
-        let b64 = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
-        for chunk in b64.as_bytes().chunks(200) {
-            payload.push_str(&format!(
-                "APPEND |{}| TO lt_b64.\n",
-                String::from_utf8_lossy(chunk)
-            ));
-        }
-        payload.push_str(&format!(
-            "CLEAR ls_file.\nls_file-path = '/src/'.\nls_file-filename = '{filename}'.\n\
-             lv_b64 = concat_lines_of( table = lt_b64 ).\n\
-             ls_file-data = cl_web_http_utility=>decode_x_base64( lv_b64 ).\n\
-             ls_file-sha1 = zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ls_file-data ).\n\
-             APPEND ls_file TO lt_files.\nCLEAR lv_b64. CLEAR lt_b64.\n"
-        ));
-        names.push(filename);
+        files.push(serde_json::json!({
+            "path": "/src/",
+            "filename": filename,
+            "data_b64": base64::engine::general_purpose::STANDARD.encode(content.as_bytes()),
+        }));
     }
-    if names.is_empty() {
+    if files.is_empty() {
         return Err(RfcError {
             code: -1,
             status: 400,
@@ -754,49 +583,28 @@ fn abapgit_import_payload(
             key: "IMPORT_OBJECT_EMPTY".into(),
         });
     }
-    Ok((payload, names))
+    Ok(serde_json::Value::Array(files))
 }
 
-/// 解析 classrun 输出（STATUS/M/ERR/WARN/RESULT 协议）。
-/// 返回 (ok, log_status, log_lines, problems, warnings)。
-fn parse_abapgit_import_output(
-    output: &str,
-) -> (bool, String, Vec<String>, Vec<String>, Vec<String>) {
-    let mut ok = false;
-    let mut status = String::new();
-    let mut log_lines = Vec::new();
-    let mut problems = Vec::new();
-    let mut warnings = Vec::new();
-    for line in output.lines() {
-        let line = line.trim_end();
-        if line == "RESULT=OK" {
-            ok = true;
-        } else if let Some(s) = line.strip_prefix("STATUS=") {
-            status = s.to_string();
-        } else if let Some(e) = line.strip_prefix("ERR=") {
-            if !e.is_empty() {
-                problems.push(e.to_string());
-            }
-        } else if let Some(w) = line.strip_prefix("WARN=") {
-            if !w.is_empty() {
-                warnings.push(format!(
-                    "abapGit 临时 repo 清理失败（GUI 可见，可手删）: {w}"
-                ));
-            }
-        } else if line == "REPO=REUSE" {
-            warnings.push(
-                "复用包上已有离线 abapGit repo（GUI 语义）：其远程文件集已替换为本次导入集".into(),
-            );
-        } else if let Some(m) = line.strip_prefix("M ") {
-            if !m.trim().is_empty() && log_lines.len() < 200 {
-                log_lines.push(m.to_string());
-            }
-        }
-    }
-    (ok, status, log_lines, problems, warnings)
+/// 桥结果里的 log 数组 → 行清单（白名单标量已在桥内转好；网关只取 text）。
+fn bridge_log_lines(out: &serde_json::Value) -> Vec<String> {
+    out.get("log")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m.get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .filter(|t| !t.trim().is_empty())
+                .take(200)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// abapgit 引擎导入。返回 (activated, log_lines)。
+/// abapgit 引擎导入（桥 op import_files）。返回 (activated, log_lines)。
 async fn import_via_abapgit(
     sys: &Arc<crate::systems::SystemHandle>,
     ident: &Identified,
@@ -806,105 +614,96 @@ async fn import_via_abapgit(
     warnings: &mut Vec<String>,
     problems: &mut Vec<String>,
 ) -> (String, Vec<String>) {
-    let mut activated = "activation_failed".to_string();
-    let (payload, _names) = match abapgit_import_payload(input, ident) {
+    let files_json = match abapgit_import_payload(input, ident) {
         Ok(p) => p,
         Err(e) => {
             problems.push(e.message);
-            return (activated, Vec::new());
+            return ("activation_failed".into(), Vec::new());
         }
     };
-    let source = abapgit_import_source("files", target, &payload, lang_version);
-    let outcome =
-        match crate::run::run_classrun(sys, &source, "$TMP", "zcl_sfa_imp", Some(600)).await {
-            Ok(o) => o,
-            Err(e) => {
-                problems.push(format!("abapGit 临时类编排失败: {}", e.message));
-                return (activated, Vec::new());
+    let mut payload = serde_json::json!({ "package": target, "files": files_json });
+    if !lang_version.is_empty() {
+        payload["lang_version"] = serde_json::Value::String(lang_version.to_string());
+    }
+    // 写操作：retry=false（响应丢失后的重试会双执行 deserialize）
+    match crate::bridge::call(sys, "import_files", payload, 600, false).await {
+        Ok(out) => {
+            warnings.push(format!(
+                "abapGit 离线 repo 驱动（桥 import_files：临时 repo {}）",
+                out.get("repo")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("CREATED")
+            ));
+            if out.get("repo").and_then(serde_json::Value::as_str) == Some("REUSED") {
+                warnings.push(
+                    "复用包上已有离线 abapGit repo（GUI 语义）：其远程文件集已替换为本次导入集"
+                        .into(),
+                );
             }
-        };
-    if !outcome.ok {
-        let detail = outcome
-            .problems
-            .first()
-            .cloned()
-            .unwrap_or_else(|| outcome.step.clone().unwrap_or_default());
-        problems.push(format!("abapGit 临时类执行失败（{detail}）"));
-        return (activated, Vec::new());
+            if let Some(w) = out
+                .get("repo_delete_warning")
+                .and_then(serde_json::Value::as_str)
+            {
+                warnings.push(format!(
+                    "abapGit 临时 repo 清理失败（GUI 可见，可手删）: {w}"
+                ));
+            }
+            if matches!(
+                ident.obj_type,
+                ObjectType::FunctionGroup | ObjectType::Function
+            ) {
+                warnings.push(
+                    "engine=abapgit 绕过网关写钩子：FM 签名若变更，请 POST /api/admin/reload 刷新 SDK 缓存".into(),
+                );
+            }
+            ("activated".into(), bridge_log_lines(&out))
+        }
+        Err(e) if e.key == "REPO_ONLINE" => {
+            problems.push(
+                "包上已有在线 abapGit repo（绑定 git 远端）：files 模式拒绝以保护 repo 态——拉取远端全量请用 mode=pull，写单对象请用 engine=native".into(),
+            );
+            ("failed".into(), Vec::new())
+        }
+        Err(e) => {
+            problems.push(e.message);
+            ("activation_failed".into(), Vec::new())
+        }
     }
-    let output = outcome.output.unwrap_or_default();
-    let (ok, _status, log_lines, mut probs, mut warns) = parse_abapgit_import_output(&output);
-    problems.append(&mut probs);
-    warnings.append(&mut warns);
-    if ok {
-        activated = "activated".into();
-    } else if problems.iter().any(|p| p.contains("REPO_ONLINE")) {
-        // 特殊形态：包上已有在线 repo（绑定 git）——保护用户态，不写入
-        problems.retain(|p| !p.contains("REPO_ONLINE"));
-        problems.push(
-            "包上已有在线 abapGit repo（绑定 git 远端）：files 模式拒绝以保护 repo 态——拉取远端全量请用 mode=pull，写单对象请用 engine=native".into(),
-        );
-        activated = "failed".into();
-    }
-    if matches!(
-        ident.obj_type,
-        ObjectType::FunctionGroup | ObjectType::Function
-    ) {
-        warnings.push(
-            "engine=abapgit 绕过网关写钩子：FM 签名若变更，请 POST /api/admin/reload 刷新 SDK 缓存"
-                .into(),
-        );
-    }
-    (activated, log_lines)
 }
 
-/// pull 模式：包上已有在线 repo → refresh 拉远端全量 → deserialize。
-/// 这是 GUI「Pull」按钮的同款代码；入参文件集被忽略。
+/// pull 模式（桥 op pull）：包上已有在线 repo → refresh 拉远端全量 →
+/// deserialize。GUI「Pull」按钮的同款代码；入参文件集被忽略。
 async fn import_via_abapgit_pull(
     sys: &Arc<crate::systems::SystemHandle>,
     target: &str,
     lang_version: &str,
-    warnings: &mut Vec<String>,
+    _warnings: &mut Vec<String>,
     problems: &mut Vec<String>,
 ) -> (String, Vec<String>) {
-    let mut activated = "failed".to_string();
-    let source = abapgit_import_source("pull", target, "", lang_version);
-    let outcome =
-        match crate::run::run_classrun(sys, &source, "$TMP", "zcl_sfa_pul", Some(600)).await {
-            Ok(o) => o,
-            Err(e) => {
-                problems.push(format!("abapGit 临时类编排失败: {}", e.message));
-                return (activated, Vec::new());
-            }
-        };
-    if !outcome.ok {
-        let detail = outcome
-            .problems
-            .first()
-            .cloned()
-            .unwrap_or_else(|| outcome.step.clone().unwrap_or_default());
-        problems.push(format!("abapGit 临时类执行失败（{detail}）"));
-        return (activated, Vec::new());
+    let mut payload = serde_json::json!({ "package": target });
+    if !lang_version.is_empty() {
+        payload["lang_version"] = serde_json::Value::String(lang_version.to_string());
     }
-    let output = outcome.output.unwrap_or_default();
-    let (ok, _status, log_lines, mut probs, mut warns) = parse_abapgit_import_output(&output);
-    problems.append(&mut probs);
-    warnings.append(&mut warns);
-    if ok {
-        activated = "activated".into();
-    } else if problems.iter().any(|p| p.contains("PULL_NO_REPO")) {
-        problems.retain(|p| !p.contains("PULL_NO_REPO"));
-        problems.push(
-            "包上没有在线 abapGit repo——pull 模式要求先存在绑定 git 远端的 repo（GUI New Online 或先建 repo）".into(),
-        );
-    } else if problems.iter().any(|p| p.contains("PULL_REPO_OFFLINE")) {
-        problems.retain(|p| !p.contains("PULL_REPO_OFFLINE"));
-        problems.push(
-            "包上是离线 abapGit repo——pull 模式只适用于在线 repo；离线 repo 用默认 files 模式"
-                .into(),
-        );
+    match crate::bridge::call(sys, "pull", payload, 600, false).await {
+        Ok(out) => ("activated".into(), bridge_log_lines(&out)),
+        Err(e) if e.key == "PULL_NO_REPO" => {
+            problems.push(
+                "包上没有在线 abapGit repo——pull 模式要求先存在绑定 git 远端的 repo（GUI New Online 或先建 repo）".into(),
+            );
+            ("failed".into(), Vec::new())
+        }
+        Err(e) if e.key == "PULL_REPO_OFFLINE" => {
+            problems.push(
+                "包上是离线 abapGit repo——pull 模式只适用于在线 repo；离线 repo 用默认 files 模式"
+                    .into(),
+            );
+            ("failed".into(), Vec::new())
+        }
+        Err(e) => {
+            problems.push(e.message);
+            ("failed".into(), Vec::new())
+        }
     }
-    (activated, log_lines)
 }
 
 // ========================================================================
@@ -1246,18 +1045,27 @@ async fn abapgit_engine_handler(
     if sys.read_only {
         return Err(RfcError {
             code: -1,
-            status: 409,
-            message: "只读系统 classrun 不可用（临时类创建即写）——engine=abapgit 需可写系统；engine=native 永远可用".into(),
-            key: "IMPORT_ENGINE_READONLY".into(),
+            status: 403,
+            message: "只读系统：import 是写操作（deserialize 落库）——engine=abapgit 不可用；只读系统只读（export 的 abapgit 引擎不受限，serialize 是纯读）".into(),
+            key: "READ_ONLY".into(),
         });
     }
-    if !crate::export_object::abapgit_available(&sys).await {
-        return Err(RfcError {
-            code: -1,
-            status: 409,
-            message: "系统未检测到 abapGit（探测失败或未安装）——engine=abapgit 不可用；engine=native 永远可用".into(),
-            key: "IMPORT_ENGINE_UNAVAILABLE".into(),
-        });
+    // 桥必须已装（探测一次；后续 call 直接走桥——探测失败给 503 装桥指引）
+    match crate::bridge::probe(&sys).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(RfcError {
+                code: -1,
+                status: 503,
+                message: format!(
+                    "abapGit 桥未安装——engine=abapgit 需桥包 {}/{}；调 POST /api/plugins/abapgit/install 自装，或用 engine=native",
+                    crate::bridge::BRIDGE_PACKAGE,
+                    crate::bridge::BRIDGE_FM
+                ),
+                key: "BRIDGE_NOT_INSTALLED".into(),
+            });
+        }
+        Err(e) => return Err(e),
     }
     if !activate_flag {
         warnings.push(
@@ -1426,7 +1234,7 @@ fn type_name(t: ObjectType) -> String {
 // ========================================================================
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_import(
+pub(crate) async fn execute_import(
     sys: &Arc<crate::systems::SystemHandle>,
     adt: &Arc<crate::adt::AdtEndpoint>,
     ident: &Identified,
@@ -2213,12 +2021,13 @@ mod tests {
         assert!(sanitize_file_name("").is_none());
     }
 
-    /// abapgit 载荷展开：分块行 ≤255、路径 /src/、sha1 两参调用齐全。
+    /// abapgit 载荷展开（桥协议）：路径 /src/、base64 内容、可逆解码。
     #[test]
     fn abapgit_payload_expansion() {
+        use base64::Engine as _;
         let mut files = BTreeMap::new();
-        let content = "x".repeat(1000); // > 200*4：保证多块 + 尾块
-        files.insert("zfoo.clas.abap".to_string(), content.clone());
+        let content = "CLASS zfoo DEFINITION.\nENDCLASS.";
+        files.insert("zfoo.clas.abap".to_string(), content.to_string());
         let input = InputSet {
             files,
             has_xml: false,
@@ -2228,18 +2037,15 @@ mod tests {
             name: "ZFOO".into(),
             group: String::new(),
         };
-        let (payload, names) = abapgit_import_payload(&input, &ident).expect("应展开");
-        assert_eq!(names, vec!["zfoo.clas.abap"]);
-        assert!(payload.contains("ls_file-path = '/src/'."), "{payload}");
-        assert!(
-            payload.contains("zcl_abapgit_hash=>sha1( iv_type = 'blob' iv_data = ls_file-data )"),
-            "{payload}"
-        );
-        for line in payload.lines() {
-            assert!(line.chars().count() <= 255, "行超 255: {}", line.len());
-        }
-        // 1000B → base64 1336 字符 → 7 块
-        assert_eq!(payload.matches("APPEND |").count(), 7);
+        let payload = abapgit_import_payload(&input, &ident).expect("应展开");
+        let arr = payload.as_array().expect("载荷应为 JSON 数组");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["path"], "/src/");
+        assert_eq!(arr[0]["filename"], "zfoo.clas.abap");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(arr[0]["data_b64"].as_str().expect("data_b64 必为字符串"))
+            .expect("应为合法 base64");
+        assert_eq!(String::from_utf8(decoded).unwrap(), content);
     }
 
     /// XML_STASH → 规范文件名（{name}.{token}.xml；msag 族在内）。
@@ -2260,49 +2066,25 @@ mod tests {
         );
     }
 
-    /// classrun 输出协议解析：RESULT/STATUS/ERR/WARN/M 行各归其位。
+    /// 桥 log 数组 → 行清单（只取 text，上限 200）。
     #[test]
-    fn parse_abapgit_import_output_protocol() {
-        let output =
-            "STATUS=S\nM TEXT=Object ZFOO imported\n---\nERR=\nWARN=repo cleanup\nRESULT=OK\n";
-        let (ok, status, log_lines, problems, warnings) = parse_abapgit_import_output(output);
-        assert!(ok);
-        assert_eq!(status, "S");
-        assert_eq!(log_lines, vec!["TEXT=Object ZFOO imported".to_string()]);
-        assert!(problems.is_empty(), "空 ERR= 行不算 problem: {problems:?}");
+    fn bridge_log_lines_extraction() {
+        let out = serde_json::json!({
+            "ok": true,
+            "log_status": "S",
+            "log": [
+                {"type": "S", "text": "Object ZFOO imported", "obj_type": "CLAS"},
+                {"type": "", "text": ""},
+                {"type": "W", "text": "inactive object"},
+            ],
+        });
+        let lines = bridge_log_lines(&out);
         assert_eq!(
-            warnings,
-            vec!["abapGit 临时 repo 清理失败（GUI 可见，可手删）: repo cleanup".to_string()]
+            lines,
+            vec![
+                "Object ZFOO imported".to_string(),
+                "inactive object".to_string()
+            ]
         );
-    }
-
-    /// 模板组装：files/pull 两模式都无残留占位符，花括号字符串原样保留。
-    #[test]
-    fn abapgit_template_placeholders() {
-        let files_src = abapgit_import_source("files", "ZPKG", "APPEND |a| TO lt_b64.", "");
-        assert!(!files_src.contains("@PAYLOAD@"));
-        assert!(!files_src.contains("@PKG@"));
-        assert!(files_src.contains("'ZPKG'"));
-        assert!(files_src.contains("zif_abapgit_git_definitions=>ty_files_tt"));
-        assert!(files_src.contains("REPO=CREATED"));
-        assert!(files_src.contains("ERR=REPO_ONLINE"));
-        // format! 会炸的花括号必须原样保留（与导出同款纪律）
-        assert!(files_src.contains("|M { ls_c-name }={ <f> }|"));
-        let pull_src = abapgit_import_source("pull", "ZPKG", "", "");
-        let patched = abapgit_import_source("pull", "ZPKG", "", "cloudDevelopment");
-        assert!(patched.contains("DOT=PATCHED"), "{patched}");
-        assert!(patched.contains("<ABAP_LANGUAGE_VERSION>cloudDevelopment</ABAP_LANGUAGE_VERSION>"));
-        assert!(
-            !files_src.contains("DOT=SET"),
-            "files 无 lang_version 不注入"
-        );
-        let files_patched = abapgit_import_source("files", "ZPKG", "", "cloudDevelopment");
-        assert!(files_patched.contains("DOT=SET"));
-        assert!(pull_src.contains("lo_repo->refresh( )"));
-        assert!(pull_src.contains("ERR=PULL_NO_REPO"));
-        assert!(!pull_src.contains("set_files_remote"));
-        // 两模式共享尾巴：异常上抛 + 自建 repo 清理
-        assert!(files_src.contains("lo_srv->delete( lo_repo )"));
-        assert!(pull_src.contains("lo_srv->delete( lo_repo )"));
     }
 }

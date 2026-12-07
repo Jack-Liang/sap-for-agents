@@ -128,6 +128,12 @@ fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> b
     if path.contains("/debug/") {
         return *method == M::PUT && path.contains("/variables/");
     }
+    // ⑦ abapGit repos 插件面：注册/pull/push/注销都是 SAP 侧写（repo 持久表
+    //    或反序列化开发对象）——非 GET 一律拦；GET（list/status）放行，
+    //    桥未装时由 repos.rs 自身答 503（自装是写，不在只读系统补装）
+    if path == "/api/repos" || path.starts_with("/api/repos/") {
+        return true;
+    }
     false // 对象面之外（配置面/执行面）不属本守卫
 }
 
@@ -246,6 +252,12 @@ pub fn app(state: SharedState) -> Router {
         // 包级导入（abapGit 反序列化模型移植）：POST /api/import/package/{devclass}
         .merge(crate::import::router())
         .merge(crate::import_object::router())
+        // 插件架构地基（v0.27）：内置 abapgit 桥插件的清单/安装/卸载
+        .merge(crate::plugins::router())
+        // abapGit repos 插件面（M3）：注册/列表/状态/pull/push/注销六端点
+        .merge(crate::repos::router())
+        // 瘦插件生态层（M6）：分发器 / zip·URL 安装 / doc / 桥兜底
+        .merge(crate::thin_plugins::router())
         // sapcli 借鉴批次（v0.21）：agent 运行面
         .merge(crate::explore::router())
         .merge(crate::cts::router())
@@ -485,6 +497,8 @@ async fn admin_reload_handler(
     // 同时顺带复位探测退避（周期探测的退避期内页面要等最长 10 分钟才翻绿，
     // 手动 reload 是当时就确认的通道）。
     crate::systems::probe_system(sap.0.clone()).await;
+    // 瘦插件热重扫（免编译目录发现——reload 的调用方语义就是"重新见分晓"）
+    let plugins_rescanned = crate::thin_plugins::rescan();
     Ok(Json(serde_json::json!({
         "status": "reloaded",
         "system": report.system,
@@ -493,7 +507,8 @@ async fn admin_reload_handler(
         "type_metadata_cleared": report.type_metadata_cleared,
         "sdk_desc_removed": report.sdk_desc_removed,
         "sdk_type_removed": report.sdk_type_removed,
-        "note": "连接池已换代 + SDK 描述符缓存已按名移除：新请求会重新拉取 RFC 签名；在途请求用旧连接跑完后丢弃。配置文件未重读。",
+        "plugins_rescanned": plugins_rescanned,
+        "note": "连接池已换代 + SDK 描述符缓存已按名移除：新请求会重新拉取 RFC 签名；在途请求用旧连接跑完后丢弃。配置文件未重读；plugins/ 目录已重扫。",
     })))
 }
 
@@ -568,8 +583,16 @@ async fn systems_handler(
                 "connected": s.connected(),
                 "connect_error": s.connect_error(),
                 // abapGit 在装与否（单对象导出 abapgit 引擎的可用性，v0.26）：
-                // true/false = 探测缓存命中；null = 尚未探测（首次导出时探）
+                // true/false = 探测缓存命中；null = 尚未探测（首次导出时探）。
+                // v0.26 升级为三字段一次探测缓存：版本用于 BRIDGE_VERSION_STALE
+                // 判断与 install 升级提示（abapgit=仓库版本，bridge=桥版本）
                 "abapgit": crate::export_object::probe_cached(&s.name),
+                "abapgit_version": crate::bridge::probe_cached(&s.name)
+                    .flatten()
+                    .map(|b| b.abapgit_version),
+                "bridge": crate::bridge::probe_cached(&s.name)
+                    .flatten()
+                    .map(|b| b.bridge_version),
             })
         })
         .collect();
@@ -1622,6 +1645,7 @@ mod tests {
             registry_file: "test-registry.json".into(),
             oauth_state_file: std::env::temp_dir().join("sap-oauth-test-state.json"),
             runtime_mode: false,
+            abapgit_plugin: true,
             update_check: false,
             // 临时目录：setup POST（test:false）会把系统落盘到这里，
             // 不能指向仓库相对路径污染工作区（曾把 no-such.toml 扫进过 git）
@@ -2096,6 +2120,7 @@ mod tests {
             registry_file: "test-registry.json".into(),
             oauth_state_file: std::env::temp_dir().join("sap-oauth-test-state.json"),
             runtime_mode: false,
+            abapgit_plugin: true,
             update_check: false,
             systems_file: toml_path.to_path_buf(),
             gateway_file: std::env::temp_dir().join("sap-gw-unconf-gateway.toml"),

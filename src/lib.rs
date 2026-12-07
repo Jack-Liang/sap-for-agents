@@ -17,6 +17,7 @@ pub mod adt;
 pub mod api;
 pub mod auth;
 pub mod bootstrap;
+pub mod bridge;
 pub mod checks;
 pub mod config;
 pub mod connection;
@@ -41,8 +42,10 @@ pub mod navigate;
 pub mod oauth_state;
 pub mod objects;
 pub mod openapi;
+pub mod plugins;
 pub mod pool;
 pub mod registry;
+pub mod repos;
 pub mod rfc_server;
 pub mod run;
 pub mod runtime;
@@ -54,6 +57,7 @@ pub mod settings;
 pub mod setup;
 pub mod string_utils;
 pub mod systems;
+pub mod thin_plugins;
 pub mod version;
 
 /// 进程内测试夹具（仅测试编译；不是公开 API）

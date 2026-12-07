@@ -75,6 +75,11 @@ pub struct AppConfig {
     /// （`SAP_OPEN_BROWSER`，默认开启；off/false/0/no 关闭——服务器/无头
     /// 部署防打扰）。已配置的部署从不自动打开。
     pub open_browser: bool,
+    /// abapGit 插件开关（`SAP_ABAPGIT_PLUGIN`，默认开启；off/false/0/no
+    /// 关闭）：关闭后 `/api/repos/**` 与 `/api/plugins/**` 的安装面整体
+    /// 503 `PLUGIN_DISABLED`（export/import 的 `engine=abapgit` 不受影响
+    /// ——那是 v0.26 的既有能力，不属于插件面）。
+    pub abapgit_plugin: bool,
 }
 
 /// 敏感文件落盘（unix 0600；已存在文件重写时一并收紧权限）。
@@ -253,6 +258,15 @@ pub fn load() -> Result<AppConfig, String> {
             )
         })
         .unwrap_or(true);
+    // abapGit 插件开关（默认开启；off 关闭 /api/repos 与插件安装面）
+    let abapgit_plugin = env::var("SAP_ABAPGIT_PLUGIN")
+        .map(|v| {
+            !matches!(
+                v.trim().to_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
     // 多系统配置文件（默认工作目录下的 sap_systems.toml；不存在则走环境变量合成）
     let systems_file = std::path::PathBuf::from(
         env::var("SAP_SYSTEMS_FILE").unwrap_or_else(|_| "sap_systems.toml".to_string()),
@@ -298,6 +312,7 @@ pub fn load() -> Result<AppConfig, String> {
         setup_enabled,
         setup_force,
         open_browser,
+        abapgit_plugin,
         lang,
     };
     // sap_gateway.toml 的 [gateway] 表覆盖 env（文件 > env > 默认；settings.rs）。
@@ -418,10 +433,20 @@ mod tests {
             "SAP_SYSTEMS_FILE",
             "SAP_SETUP",
             "SAP_OPEN_BROWSER",
+            "SAP_ABAPGIT_PLUGIN",
         ] {
             unsafe {
                 std::env::remove_var(k);
             }
+        }
+        // 网关设置文件指向不存在的临时路径——工作目录里部署者的
+        // sap_gateway.toml（file > env 优先级）会盖掉本组测试设置的
+        // SAP_* env（2026-12-08 实证：live 翻 read_only 落盘后整组红）
+        unsafe {
+            std::env::set_var(
+                "SAP_GATEWAY_FILE",
+                std::env::temp_dir().join("sfa-config-test-no-gateway.toml"),
+            );
         }
     }
 

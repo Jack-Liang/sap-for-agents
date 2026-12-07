@@ -137,6 +137,21 @@ pub(crate) fn runtime_mode_active() -> bool {
     *RUNTIME_MODE.get().unwrap_or(&false)
 }
 
+/// abapGit 插件开关（`SAP_ABAPGIT_PLUGIN=off` → 503 `PLUGIN_DISABLED`，
+/// 计划 §4.4）。静态 OnceLock——与 runtime_mode 同款（env 档位不热改）。
+static ABAPGIT_PLUGIN: OnceLock<bool> = OnceLock::new();
+
+/// 启动期设置 abapGit 插件开关。
+pub fn init_abapgit_plugin(enabled: bool) {
+    let _ = ABAPGIT_PLUGIN.set(enabled);
+}
+
+/// abapGit 插件是否启用（repos/插件安装面）。export/import 的
+/// `engine=abapgit` 是 v0.26 既有能力，不受此开关约束。
+pub(crate) fn abapgit_plugin_enabled() -> bool {
+    *ABAPGIT_PLUGIN.get().unwrap_or(&true)
+}
+
 /// 构造超时错误（504 Gateway Timeout，body 走 ErrorResponse）。
 pub(crate) fn timeout_error(timeout: Duration) -> RfcError {
     RfcError {

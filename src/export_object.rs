@@ -1,20 +1,21 @@
-//! 单对象 abapGit 导出（v0.26 混合引擎批次）。
+//! 单对象 abapGit 导出（v0.26 混合引擎批次；v0.27 abapgit 引擎换桥）。
 //!
 //! `GET /api/export/object/{type}/{*name}?format=json|zip|xml&engine=auto|abapgit|native`
 //!
-//! - **abapgit 引擎**：classrun 直调系统内已装 abapGit 的
-//!   `zcl_abapgit_objects=>serialize`——返回的就是 abapGit 自己产出的序列化
-//!   （字节级完美，类型覆盖 = abapGit 支持的全部 100+ 种）。临时类随建随删，
-//!   SAP 端零开发零残留。运行时零依赖：未装 abapGit 的系统自动回退 native。
+//! - **abapgit 引擎**：经 SAP 侧持久桥（`src/bridge.rs`，普通 RFC 一次调用）
+//!   直调系统内已装 abapGit 的 `zcl_abapgit_objects=>serialize`——返回的就是
+//!   abapGit 自己产出的序列化（字节级完美，类型覆盖 = abapGit 支持的全部
+//!   100+ 种）。v0.26 的 classrun 每请求建删临时类（DEVELOPER 会话撞顶根因）
+//!   已整体退役；桥是普通 RFC，只读系统同样可用（serialize 是纯读）。
+//!   未装 abapGit/桥的系统自动回退 native。
 //! - **native 引擎**：网关自有读取（ADT 源码 + RFC 元数据），全部源码型类型
 //!   可用；元数据 XML 按 src/abapgit_xml.rs 的移植进度尽力生成（v1: ddls），
 //!   缺口显式 warnings，不静默。
 //! - `func` 入参自动解析函数组，两引擎都产出整组文件集（abapGit 语义：FM
 //!   签名内联在组 XML 的 FUNCTIONS 段）。
-//! - 传输协议（实测纪律）：文件内容经 base64(xstring) 回传——classrun 输出
-//!   通道对 `&` 做 XML 实体转义（A4H 实证 `&&`→`&amp;&amp;`），base64 字母表
-//!   不可转义，网关侧解码即得原始字节；`BYTES=` 头逐文件校验。
-//! - 引擎探测按系统缓存（命中永久，未装负缓存 10 分钟）。
+//! - 传输协议（实测纪律保留）：文件内容 base64(xstring) 往返（RFC STRING
+//!   参数 + 桥内 base64 协议），网关侧解码即得原始字节。
+//! - 引擎探测按系统缓存（bridge::probe，双向 10 分钟 TTL）。
 
 use crate::error::RfcError;
 use crate::objects::{tadir_key_of, ObjectType};
@@ -23,9 +24,7 @@ use axum::response::IntoResponse;
 use base64::Engine as _;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 // ========================================================================
 // 路由
@@ -47,41 +46,8 @@ struct ExportObjectQuery {
 }
 
 // ========================================================================
-// classrun 传输协议（与 scripts/capture_abapgit_fixtures.py 同款）
+// abapgit 引擎（SAP 侧持久桥：一次普通 RFC——v0.27 ICM 根治）
 // ========================================================================
-
-/// serialize 模板。占位符用 @XXX@ 替换而非 format!——ABAP 字符串模板里的
-/// `{ }` 与 format! 冲突（采集脚本踩过同一个坑）。
-const SERIALIZE_TEMPLATE: &str = "DATA ls_item TYPE zif_abapgit_definitions=>ty_item.\n\
-ls_item-obj_type = '@OBJ_TYPE@'.\n\
-ls_item-obj_name = '@OBJ_NAME@'.\n\
-TRY.\n\
-  DATA(ls_res) = zcl_abapgit_objects=>serialize( is_item = ls_item io_i18n_params = zcl_abapgit_i18n_params=>new( ) ).\n\
-  LOOP AT ls_res-files INTO DATA(ls_file).\n\
-    out->write( '===BEGIN_FILE===' ).\n\
-    out->write( |PATH={ ls_file-path }| ).\n\
-    out->write( |NAME={ ls_file-filename }| ).\n\
-    out->write( |BYTES={ xstrlen( ls_file-data ) }| ).\n\
-    out->write( cl_web_http_utility=>encode_x_base64( ls_file-data ) ).\n\
-    out->write( '===END_FILE===' ).\n\
-  ENDLOOP.\n\
-CATCH zcx_abapgit_exception INTO DATA(lx).\n\
-  out->write( |ERR={ lx->get_text( ) }| ).\n\
-ENDTRY.";
-
-const PROBE_TEMPLATE: &str = "TRY.\n\
-  cl_abap_classdescr=>describe_by_name( 'ZCL_ABAPGIT_OBJECTS' ).\n\
-  out->write( 'OK' ).\n\
-CATCH cx_root.\n\
-  out->write( 'NO' ).\n\
-ENDTRY.";
-
-/// 探测负缓存 TTL：未装 abapGit 的系统每次导出都重探太吵，装了之后要等重启
-/// 又太钝——10 分钟是两边都过得去的折中。
-const PROBE_NEGATIVE_TTL: Duration = Duration::from_secs(600);
-
-/// 探测结果缓存：key = 系统名；true 永久缓存（库不会消失），false 带 TTL。
-static PROBE_CACHE: Mutex<Option<HashMap<String, (bool, Instant)>>> = Mutex::new(None);
 
 /// abapGit 序列化产物中的一个文件。
 #[derive(Debug, Clone, Serialize)]
@@ -93,159 +59,92 @@ pub struct ExportedFile {
     pub sha256: String,
 }
 
-/// 引擎探测（每系统缓存；只读系统直接 false——classrun 即写，只读语义禁用）。
-pub(crate) async fn abapgit_available(sys: &std::sync::Arc<crate::systems::SystemHandle>) -> bool {
-    if sys.read_only {
-        return false;
-    }
-    {
-        let cache = PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ok, at)) = cache.as_ref().and_then(|m| m.get(&sys.name)) {
-            if *ok || at.elapsed() < PROBE_NEGATIVE_TTL {
-                return *ok;
-            }
-        }
-    }
-    let ok =
-        match crate::run::run_classrun(sys, PROBE_TEMPLATE, "$TMP", "zcl_sfa_probe", None).await {
-            Ok(o) => o.ok && o.output.as_deref().unwrap_or("").trim().ends_with("OK"),
-            Err(_) => false,
-        };
-    let mut cache = PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let map = cache.get_or_insert_with(HashMap::new);
-    map.insert(sys.name.clone(), (ok, Instant::now()));
-    ok
-}
-
 /// abapGit 序列化产物（原始文件名 + 文本内容）。序列化器给的起始目录恒为
 /// "/"（包文件夹由网关补全），不保留。
+#[derive(Debug)]
 struct AbapGitRawFile {
     filename: String,
     content: String,
 }
 
-/// 解析 serialize 的 classrun 输出（boundary + base64 行协议）。
-/// 返回 (files, err)；err = 序列化器抛出的 zcx_abapgit_exception 文本。
-fn parse_serialize_output(output: &str) -> (Vec<AbapGitRawFile>, Option<String>) {
-    use base64::engine::general_purpose::STANDARD as B64;
-    let mut files = Vec::new();
-    let mut err = None;
-    let mut lines = output.lines().peekable();
-    let mut err_parts = String::new();
-    while let Some(line) = lines.next() {
-        match line.trim_end() {
-            "===BEGIN_FILE===" => {
-                let path = lines
-                    .next()
-                    .unwrap_or("")
-                    .strip_prefix("PATH=")
-                    .unwrap_or("");
-                let filename = lines
-                    .next()
-                    .unwrap_or("")
-                    .strip_prefix("NAME=")
-                    .unwrap_or("")
-                    .to_string();
-                // BYTES 头：逐文件校验（转义/截断类的通道噪声在这里现形）
-                let declared: usize = lines
-                    .next()
-                    .unwrap_or("")
-                    .strip_prefix("BYTES=")
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                let mut b64 = String::new();
-                for inner in lines.by_ref() {
-                    if inner.trim_end() == "===END_FILE===" {
-                        break;
-                    }
-                    b64.push_str(inner.trim());
-                }
-                match B64.decode(b64.as_bytes()) {
-                    Ok(raw) => {
-                        if declared != 0 && raw.len() != declared {
-                            err_parts.push_str(&format!(
-                                "{path}{filename}: 字节数不符（声明 {declared}，实收 {}）——传输通道异常\n",
-                                raw.len()
-                            ));
-                        }
-                        files.push(AbapGitRawFile {
-                            filename,
-                            content: String::from_utf8_lossy(&raw).into_owned(),
-                        });
-                    }
-                    Err(e) => {
-                        err_parts.push_str(&format!("{path}{filename}: base64 解码失败 {e}\n"))
-                    }
-                }
-            }
-            other if other.starts_with("ERR=") => {
-                err = Some(other[4..].to_string());
-            }
-            _ => {}
-        }
-    }
-    if !err_parts.is_empty() {
-        // 字节校验失败比序列化异常更严重：两者都上报时拼在一起
-        err = Some(match err {
-            Some(e) => format!("{e}\n{err_parts}"),
-            None => err_parts,
-        });
-    }
-    (files, err)
+/// 引擎探测：桥在即可用（bridge::probe 带双向 10 分钟缓存；bridge_info 是
+/// 一次轻 RFC）。只读系统不再排除——桥是普通 RFC，serialize 是纯读
+/// （classrun 时代的"只读即写"限制随之解除）。
+pub(crate) async fn abapgit_available(sys: &std::sync::Arc<crate::systems::SystemHandle>) -> bool {
+    matches!(crate::bridge::probe(sys).await, Ok(Some(_)))
 }
 
 /// 探测缓存的只读快照（/api/systems 卡片用；None = 尚未探测过）。
-/// 刻意不在卡片请求里现场探测——classrun 每系统 2-4s，卡片必须保持瞬时。
+/// 刻意不在卡片请求里现场探测——卡片必须保持瞬时。
 pub(crate) fn probe_cached(system: &str) -> Option<bool> {
-    let cache = PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .as_ref()
-        .and_then(|m| m.get(system))
-        .filter(|(ok, at)| *ok || at.elapsed() < PROBE_NEGATIVE_TTL)
-        .map(|(ok, _)| *ok)
+    crate::bridge::probe_cached(system).map(|o| o.is_some())
 }
 
-/// classrun 直调 `zcl_abapgit_objects=>serialize`。
+/// 桥 op serialize：`zcl_abapgit_objects=>serialize`（读操作，retry 安全）。
 async fn serialize_via_abapgit(
     sys: &std::sync::Arc<crate::systems::SystemHandle>,
     r3tr_type: &str,
     obj_name: &str,
 ) -> Result<Vec<AbapGitRawFile>, RfcError> {
-    let source = SERIALIZE_TEMPLATE
-        .replace("@OBJ_TYPE@", r3tr_type)
-        .replace("@OBJ_NAME@", obj_name);
-    let outcome = crate::run::run_classrun(sys, &source, "$TMP", "zcl_sfa_exp", Some(120)).await?;
-    if !outcome.ok {
-        let detail = outcome
-            .problems
-            .first()
-            .cloned()
-            .unwrap_or_else(|| outcome.step.clone().unwrap_or_default());
-        return Err(RfcError {
-            code: -1,
-            status: 502,
-            message: format!("abapGit 序列化临时类编排失败（{detail}）"),
-            key: "ABAPGIT_ENGINE_FAILED".into(),
-        });
-    }
-    let output = outcome.output.unwrap_or_default();
-    let (files, err) = parse_serialize_output(&output);
-    if let Some(e) = err {
-        // 序列化器业务异常（类型不支持/对象不存在/读取失败）——原样透传
-        return Err(RfcError {
-            code: -1,
-            status: 422,
-            message: format!("abapGit 序列化失败: {e}"),
-            key: "ABAPGIT_SERIALIZE_FAILED".into(),
+    let out = match crate::bridge::call(
+        sys,
+        "serialize",
+        serde_json::json!({ "type": r3tr_type, "name": obj_name }),
+        120,
+        true,
+    )
+    .await
+    {
+        Ok(out) => out,
+        // 序列化器业务异常（类型不支持/对象不存在/读取失败）→ 维持 v0.26
+        // 契约：422 + 上游原文；桥协议/连接层错误原样上抛
+        Err(e) if e.key == "BRIDGE_ERROR" => {
+            return Err(RfcError {
+                code: -1,
+                status: 422,
+                message: format!("abapGit 序列化失败: {}", e.message),
+                key: "ABAPGIT_SERIALIZE_FAILED".into(),
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    parse_serialize_result(&out).map_err(|message| RfcError {
+        code: -1,
+        status: 502,
+        message,
+        key: "BRIDGE_PROTOCOL".into(),
+    })
+}
+
+/// 桥 serialize 结果 → 文件集（base64 → 文本）。纯函数，单测锁定协议。
+fn parse_serialize_result(out: &serde_json::Value) -> Result<Vec<AbapGitRawFile>, String> {
+    use base64::engine::general_purpose::STANDARD as B64;
+    let empty = Vec::new();
+    let arr = out
+        .get("files")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or(&empty);
+    let mut files = Vec::with_capacity(arr.len());
+    for f in arr {
+        let filename = f
+            .get("filename")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let data_b64 = f
+            .get("data_b64")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let raw = B64
+            .decode(data_b64)
+            .map_err(|e| format!("桥 serialize 文件 {filename} base64 解码失败: {e}"))?;
+        files.push(AbapGitRawFile {
+            filename,
+            content: String::from_utf8_lossy(&raw).into_owned(),
         });
     }
     if files.is_empty() {
-        return Err(RfcError {
-            code: -1,
-            status: 502,
-            message: "abapGit 序列化返回空文件集（输出解析失败或序列化器无产出）".into(),
-            key: "ABAPGIT_SERIALIZE_EMPTY".into(),
-        });
+        return Err("abapGit 序列化返回空文件集（桥协议解析失败或序列化器无产出）".into());
     }
     Ok(files)
 }
@@ -441,21 +340,16 @@ async fn export_object_handler(
         });
     }
     let mut warnings: Vec<String> = Vec::new();
-    let engine = if engine_req == "abapgit" && sys.read_only {
-        return Err(RfcError {
-            code: -1,
-            status: 409,
-            message: "只读系统 classrun 不可用（临时类创建即写）——engine=abapgit 需可写系统；engine=native 永远可用".into(),
-            key: "EXPORT_ENGINE_READONLY".into(),
-        });
-    } else if engine_req == "auto" && sys.read_only {
-        warnings.push("只读系统：abapgit 引擎（classrun）不可用，已回退 native".into());
-        "native"
-    } else if engine_req == "abapgit" || (engine_req == "auto" && abapgit_available(&sys).await) {
+    // v0.27 换桥：abapgit 引擎经持久桥走普通 RFC（serialize 是纯读），只读
+    // 系统的限制解除；显式 engine=abapgit 而桥不在 → 503 BRIDGE_NOT_INSTALLED
+    // （诚实报缺，不静默回退）
+    let engine = if engine_req == "abapgit"
+        || (engine_req == "auto" && abapgit_available(&sys).await)
+    {
         "abapgit"
     } else {
         if engine_req == "auto" {
-            warnings.push("系统未检测到 abapGit（或探测失败）：已回退 native 引擎".into());
+            warnings.push("系统未检测到 abapGit 桥（未安装或探测失败）：已回退 native 引擎".into());
         }
         "native"
     };
@@ -658,70 +552,44 @@ fn r3tr_token(t: ObjectType) -> &'static str {
 mod tests {
     use super::*;
 
-    /// 三文件 happy path：base64 解码 + BYTES 校验 + PATH/NAME 提取。
-    /// 样例输出取自 A4H 真机 classrun（ZCL_SOBJ_DEMO 探针）。
+    /// 桥 serialize 结果解码：两文件 happy path（base64 → 文本）。
     #[test]
-    fn parse_happy_path_three_files() {
+    fn parse_serialize_result_happy_path() {
         use base64::engine::general_purpose::STANDARD as B64;
         let content = "CLASS zcl_x DEFINITION.\nENDCLASS.";
-        let b64 = B64.encode(content);
-        let bytes = content.len();
-        let xml_content = "<?xml?>";
-        let xml_b64 = B64.encode(xml_content);
-        let output = format!(
-            "===BEGIN_FILE===\nPATH=/\nNAME=zcl_x.clas.abap\nBYTES={bytes}\n{b64}\n===END_FILE===\n\
-===BEGIN_FILE===\nPATH=/\nNAME=zcl_x.clas.xml\nBYTES={}\n{xml_b64}\n===END_FILE===\n",
-            xml_content.len()
-        );
-        let (files, err) = parse_serialize_output(&output);
-        assert!(err.is_none(), "{err:?}");
+        let xml = "<?xml?>";
+        let out = serde_json::json!({
+            "ok": true,
+            "files": [
+                {"path": "/src/", "filename": "zcl_x.clas.abap",
+                 "sha1": "aa", "data_b64": B64.encode(content)},
+                {"path": "/src/", "filename": "zcl_x.clas.xml",
+                 "sha1": "bb", "data_b64": B64.encode(xml)},
+            ],
+        });
+        let files = parse_serialize_result(&out).expect("应解码");
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].filename, "zcl_x.clas.abap");
         assert_eq!(files[0].content, content);
         assert_eq!(files[1].filename, "zcl_x.clas.xml");
+        assert_eq!(files[1].content, xml);
     }
 
-    /// BYTES 与实收不符 → 记入 err（通道噪声现形）。
+    /// 空文件集 / 缺 files 键 → 502 语义错误（桥协议破损如实上报）。
     #[test]
-    fn parse_byte_count_mismatch_surfaces() {
-        use base64::engine::general_purpose::STANDARD as B64;
-        let b64 = B64.encode("abc");
-        let output =
-            format!("===BEGIN_FILE===\nPATH=/\nNAME=x.abap\nBYTES=99\n{b64}\n===END_FILE===\n");
-        let (files, err) = parse_serialize_output(&output);
-        assert_eq!(files.len(), 1);
-        let err = err.expect("字节不符必须上抛");
-        assert!(err.contains("字节数不符"), "{err}");
-        assert!(err.contains("99"), "{err}");
+    fn parse_serialize_result_empty_is_error() {
+        assert!(parse_serialize_result(&serde_json::json!({ "ok": true, "files": [] })).is_err());
+        assert!(parse_serialize_result(&serde_json::json!({ "ok": true })).is_err());
     }
 
-    /// zcx_abapgit_exception → ERR= 行（类型不支持/对象不存在）。
+    /// 非法 base64 → 定位到具体文件的错误（协议噪声现形）。
     #[test]
-    fn parse_err_line() {
-        let output = "ERR=Object ZCL_MISSING does not exist\n";
-        let (files, err) = parse_serialize_output(output);
-        assert!(files.is_empty());
-        assert_eq!(err.as_deref(), Some("Object ZCL_MISSING does not exist"));
-    }
-
-    /// 空输出 → 无文件无错误（上层判空兜底）。
-    #[test]
-    fn parse_empty_output() {
-        let (files, err) = parse_serialize_output("");
-        assert!(files.is_empty());
-        assert!(err.is_none());
-    }
-
-    /// 序列化模板占位符替换（@OBJ_TYPE@/@OBJ_NAME@）。
-    #[test]
-    fn serialize_template_placeholders() {
-        let source = SERIALIZE_TEMPLATE
-            .replace("@OBJ_TYPE@", "CLAS")
-            .replace("@OBJ_NAME@", "ZCL_X");
-        assert!(source.contains("'CLAS'"), "{source}");
-        assert!(source.contains("'ZCL_X'"), "{source}");
-        assert!(!source.contains("@OBJ_TYPE@"));
-        // ABAP 字符串模板的花括号必须原样保留（format! 会炸的坑）
-        assert!(source.contains("|PATH={ ls_file-path }|"));
+    fn parse_serialize_result_bad_base64() {
+        let out = serde_json::json!({
+            "ok": true,
+            "files": [{"path": "/src/", "filename": "x.abap", "data_b64": "!!not-b64!!"}],
+        });
+        let err = parse_serialize_result(&out).expect_err("非法 base64 必须报错");
+        assert!(err.contains("x.abap"), "{err}");
     }
 }

@@ -45,6 +45,15 @@ pub async fn gateway_info(state: &SharedState) -> Value {
     // capabilities.setup 最终值按部署形态判定（v0.20 方案 A）：SAP_SETUP=off
     // 关闭；force / 已启用鉴权 / 回环监听 → 运行期可写，否则锁定
     out["capabilities"]["setup"] = json!(crate::setup::writable_status(&state.cfg().listen_addr).0);
+    // capabilities.abapgit_repo（v0.27 插件地基）：默认系统的桥探测**缓存**
+    // 快照（与 /api/systems 卡片同源，零 SAP 往返；启动探针接入前未探测即
+    // false——装桥走 POST /api/plugins/abapgit/install）
+    out["capabilities"]["abapgit_repo"] = json!(state
+        .default()
+        .as_ref()
+        .and_then(|sys| crate::bridge::probe_cached(&sys.name))
+        .map(|o| o.is_some())
+        .unwrap_or(false));
     // latest 与 SAP 块独立：任一不可用不影响另一个
     out["latest"] = latest_json().await;
 

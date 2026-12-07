@@ -161,6 +161,16 @@ async fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     if cfg.runtime_mode {
         tracing::warn!("🚀 运行档位（SAP_MODE=runtime）：仅保留 GET /api/registry 与 POST /api/invokes/**，其余 /api/* 返回 403 RUNTIME_MODE");
     }
+    // 瘦插件热发现（plugins/*/plugin.json——数据不是代码，零 Rust 编译）
+    let thin = crate::thin_plugins::rescan();
+    if thin > 0 {
+        tracing::info!("瘦插件已发现 {thin} 个（plugins/ 目录）");
+    }
+    // abapGit 插件开关（SAP_ABAPGIT_PLUGIN=off → /api/repos/** 503 PLUGIN_DISABLED）
+    crate::runtime::init_abapgit_plugin(cfg.abapgit_plugin);
+    if !cfg.abapgit_plugin {
+        tracing::info!("abapGit 插件已禁用（SAP_ABAPGIT_PLUGIN=off）：/api/repos/** 返回 503");
+    }
     // API 注册表（v0.12：Agent 跨会话记忆；本地 JSON 文件，坏文件自动备份）
     crate::registry::init(cfg.registry_file.clone());
     tracing::info!(

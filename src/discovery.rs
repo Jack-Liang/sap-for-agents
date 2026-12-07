@@ -784,13 +784,35 @@ pub fn read_table(
 // ========================================================================
 // 包导出/对象元数据的底层读取（TADIR/TDEVC/ENLFDIR/REPOSRC/DD02L）
 // ========================================================================
-// 全部为 [`read_table`] 的薄封装：单行 WHERE（RFC_READ_TABLE 的 OPTIONS.TEXT
-// 每行上限 72 字符——下方拼接的条件都保持在一行内）、固定字段清单、结构化
-// 返回。供 export.rs（包导出）与 server.rs（对象 meta 动词）共用。
+// 全部为 [`read_table`] 的薄封装：WHERE 统一过 [`where_lines`]（RFC_READ_TABLE
+// 的 OPTIONS.TEXT 每行上限 72 字符，超长自动切块——长对象名实测补上这条纪律）、
+// 固定字段清单、结构化返回。供 export.rs（包导出）与 server.rs（对象 meta 动词）共用。
 
 /// SQL 字面量转义：单引号翻倍（ABAP 字面量）。调用方值只允许出现在引号内。
 fn quote_sql(v: &str) -> String {
     v.replace('\'', "''")
+}
+
+/// WHERE 单句 → OPTIONS 行序列。RFC_READ_TABLE 的 TEXT 每行上限 72 字符，
+/// 超长句被 SAP 拒（OPTION_NOT_VALID「The input text for…」——长对象名实测，
+/// CLAS 21 字符名 + 标准前缀即 74 字符爆线）。SDK 会把每行右填充到 72、SAP
+/// 端按行**原样拼接**，因此除末行外每片必须恰好 72 字符（中途切块实测命中；
+/// 末行的尾填充落在整个条件末尾，无害）。
+pub(crate) fn where_lines(clause: &str) -> Vec<String> {
+    let bytes = clause.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while bytes.len() - at > 72 {
+        // 对象名/字段名均为 ASCII；按字节切，遇多字节边界则回退到字符边界
+        let mut end = at + 72;
+        while end > at && !clause.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push(clause[at..end].to_string());
+        at = end;
+    }
+    out.push(clause[at..].to_string());
+    out
 }
 
 /// R3TR 对象目录行（TADIR）。
@@ -817,10 +839,10 @@ pub fn read_tadir_rows(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let where_clauses = vec![format!(
+    let where_clauses = where_lines(&format!(
         "PGMID = 'R3TR' AND DEVCLASS = '{}'",
         quote_sql(devclass)
-    )];
+    ));
     Ok(map_tadir_rows(read_table(
         meta,
         conn,
@@ -843,11 +865,11 @@ pub fn read_tadir_one(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let where_clauses = vec![format!(
+    let where_clauses = where_lines(&format!(
         "PGMID = 'R3TR' AND OBJECT = '{}' AND OBJ_NAME = '{}'",
         quote_sql(object),
         quote_sql(obj_name)
-    )];
+    ));
     let rows = read_table(meta, conn, "TADIR", &fields, &where_clauses, 1, '\u{1}')?;
     Ok(map_tadir_rows(rows).into_iter().next())
 }
@@ -905,7 +927,7 @@ pub fn read_tdevc_row(
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let where_clauses = vec![format!("DEVCLASS = '{}'", quote_sql(devclass))];
+    let where_clauses = where_lines(&format!("DEVCLASS = '{}'", quote_sql(devclass)));
     Ok(map_devc_rows(read_table(
         meta,
         conn,

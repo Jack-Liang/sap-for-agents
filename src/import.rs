@@ -546,6 +546,7 @@ async fn import_package_handler(
 
     // ③ 激活阶段（两阶段激活的第二阶段；activate=false → 全部保持 inactive）
     let mut activation: Vec<serde_json::Value> = Vec::new();
+    let mut accounting_warnings: Vec<String> = Vec::new();
     if activate {
         let mut queue: Vec<(u8, usize)> = done
             .iter()
@@ -619,6 +620,61 @@ async fn import_package_handler(
                 }
             }
         }
+        // M2 激活核账（金标收口）：两轮激活后对全量 inactive 清单核账——
+        // 声称成功但仍在清单的静默取消者逐个补激活（verified 语义：重试 +
+        // 复核），复核仍不过 → 改判失败；清单读不到 → 警告降级保留声称值
+        match crate::objects::fetch_inactive_object_uris(adt).await {
+            Ok(uris) => {
+                for d in done
+                    .iter_mut()
+                    .filter(|d| d.act_rank.is_some() && d.error.is_none())
+                {
+                    let ot = object_type_of(&d.kind).unwrap_or(ObjectType::Program);
+                    let base = ot.base_rel(&d.name, &d.group);
+                    if uris
+                        .iter()
+                        .any(|u| crate::objects::inactive_uri_matches(&base, u))
+                    {
+                        let ok = match crate::objects::verified_activation(
+                            adt,
+                            &base,
+                            &d.name,
+                            &mut accounting_warnings,
+                        )
+                        .await
+                        {
+                            Ok(o) => o.success,
+                            Err(e) => {
+                                accounting_warnings
+                                    .push(format!("{} 补激活失败: {}", d.name, e.message));
+                                false
+                            }
+                        };
+                        if ok {
+                            d.problems.clear();
+                            activation.push(serde_json::json!({
+                                "type": d.kind, "name": d.name,
+                                "result": "recovered_by_accounting",
+                            }));
+                        } else {
+                            d.problems
+                                .push(format!("激活核账未通过（{} 仍在未激活清单）", d.name));
+                            activation.push(serde_json::json!({
+                                "type": d.kind, "name": d.name,
+                                "result": "activation_failed",
+                                "problems": ["inactive 清单核账未通过"],
+                            }));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                accounting_warnings.push(format!(
+                    "未激活清单核对失败（保留激活声称值）: {}",
+                    e.message
+                ));
+            }
+        }
     }
 
     // ④ 汇总
@@ -671,6 +727,7 @@ async fn import_package_handler(
             "failed": count_action("failed"),
         },
         "activation": activation,
+        "warnings": accounting_warnings,
     })))
 }
 

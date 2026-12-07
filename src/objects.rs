@@ -169,7 +169,7 @@ impl ObjectType {
     }
 
     /// ADT 类型 ID（adtcore:type）。
-    fn adt_type_id(&self) -> &'static str {
+    pub(crate) fn adt_type_id(&self) -> &'static str {
         match self {
             Self::Program => "PROG/P",
             Self::Include => "PROG/I",
@@ -252,7 +252,7 @@ impl ObjectType {
 
     /// 创建集合资源（POST 目标）+ XML 根元素与命名空间。
     /// Function 的父级是函数组（containerRef），其余是包（packageRef）。
-    fn creation(&self, group: &str) -> (String, &'static str, &'static str) {
+    pub(crate) fn creation(&self, group: &str) -> (String, &'static str, &'static str) {
         match self {
             Self::Program => (
                 "programs/programs".into(),
@@ -344,7 +344,7 @@ impl ObjectType {
 
     /// 创建 POST 时的 Content-Type（实机验证：仅 Srvb / Msag 需要专属 MIME，
     /// Dcl / Bdef / Srvd 与常规对象一致使用 `application/*`）。
-    fn creation_content_type(&self) -> &'static str {
+    pub(crate) fn creation_content_type(&self) -> &'static str {
         match self {
             Self::Srvb => "application/vnd.sap.adt.businessservices.servicebinding.v2+xml",
             Self::Msag => "application/vnd.sap.adt.mc.messageclass+xml",
@@ -969,13 +969,227 @@ fn parse_inactive_object_uris(body: &str) -> Vec<String> {
 
 /// inactive 清单 URI 与对象 base 的比对：两侧剥掉 /sap/bc/adt 前缀与尾斜杠
 /// 后不区分大小写（vsp objectInactive 同款归一）。
-fn inactive_uri_matches(base: &str, uri: &str) -> bool {
+pub(crate) fn inactive_uri_matches(base: &str, uri: &str) -> bool {
     fn norm(s: &str) -> String {
         let s = s.trim();
         let s = s.strip_prefix("/sap/bc/adt/").unwrap_or(s);
         s.trim_end_matches('/').to_lowercase()
     }
     !base.trim().is_empty() && !uri.trim().is_empty() && norm(uri) == norm(base)
+}
+
+/// inactive 清单富条目（sweep 用）：激活 URI + 对象类型/名 + 最后修改用户。
+#[derive(Debug, Clone)]
+pub(crate) struct InactiveEntry {
+    pub uri: String,
+    pub name: String,
+    pub typ: String,
+    pub user: String,
+}
+
+/// 解析 inactiveobjects 清单的富条目：`entry > object[@user] > ref@uri,name,type`。
+/// 空 `<ioc:object/>`（占位条目）跳过；transport 槽不算（同 parse_inactive_object_uris）。
+fn parse_inactive_entries(body: &str) -> Vec<InactiveEntry> {
+    let mut out = Vec::new();
+    let mut cur_user: Option<String> = None;
+    for e in walk_xml(body) {
+        if e.name == "object" && e.parent_is("entry") {
+            cur_user = e.attr("user").map(str::to_string);
+        }
+        if e.name == "ref" && e.parent_is("object") {
+            if let (Some(uri), Some(name)) = (e.attr("uri"), e.attr("name")) {
+                if uri.trim().is_empty() || name.trim().is_empty() {
+                    continue;
+                }
+                out.push(InactiveEntry {
+                    uri: uri.to_string(),
+                    name: name.to_string(),
+                    typ: e.attr("type").unwrap_or("").to_string(),
+                    user: cur_user.clone().unwrap_or_default(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// 激活核账（M2 激活根治）：激活 POST 200 + 声称成功 ≠ 已激活——SAP 静默
+/// 跳过或混合分块静默取消时内嵌消息为空而对象仍在 inactive 清单（vsp 在
+/// append 结构上实证）。金标：**`activated.success=true ⟺ 不在 inactive
+/// 清单`**。全类型统一：命中 → 单对象激活重试一次（不带混合块，绕开静默
+/// 取消）→ 复核 → 仍在列 → 改判失败 + 问题行；重试后清单读不到 → 状态
+/// 未知按失败处理（可见缺口，不撒谎）；首次清单读不到 → 警告降级保留
+/// 声称值（老版本无该端点，不误伤）。
+pub(crate) async fn verified_activation(
+    adt: &AdtEndpoint,
+    base: &str,
+    name: &str,
+    warnings: &mut Vec<String>,
+) -> Result<ActivationOutcome, RfcError> {
+    let mut out = activate_object(adt, base, name).await?;
+    if !out.success {
+        return Ok(out);
+    }
+    match fetch_inactive_object_uris(adt).await {
+        Ok(uris) => {
+            if uris.iter().any(|u| inactive_uri_matches(base, u)) {
+                let retry = activate_object(adt, base, name).await?;
+                match fetch_inactive_object_uris(adt).await {
+                    Ok(uris2) => {
+                        if uris2.iter().any(|u| inactive_uri_matches(base, u)) {
+                            out.success = false;
+                            out.messages.extend(retry.messages);
+                            out.problems.push(format!(
+                                "SAP 报告激活成功，但 {name} 仍在未激活清单                                 （单对象重试后复核仍未通过——静默取消实锤）"
+                            ));
+                        } else {
+                            out.messages.push(ActivationMessage {
+                                severity: "S".into(),
+                                line: 0,
+                                text: "激活首次静默未生效，单对象重试后 inactive 清单核账通过"
+                                    .into(),
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        out.success = false;
+                        out.messages.extend(retry.messages);
+                        out.problems.push(format!(
+                            "单对象重试后无法复核（未激活清单读取失败: {}）——                             激活状态未知，请用 GET /api/objects/{name}/meta 核查",
+                            e.message
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "未激活清单核对失败（保留激活声称值）: {}",
+                e.message
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// 会话尾清扫（M2 sweep 端点核心）：列 inactive 清单 → 过滤（默认只取
+/// `ioc:user` 等于网关登录用户的条目——绝不动别人写了一半的对象；`all`
+/// 为显式授权全量）→ 逐个 [`verified_activation`]（含静默取消单对象重试
+/// 与复核）→ 逐项报告。会话结束前一条命令清干净自己的残留。
+pub(crate) async fn sweep_activation(
+    adt: &AdtEndpoint,
+    mine_only: bool,
+    sweep_all: bool,
+    limit: usize,
+    explicit: &[(crate::objects::ObjectType, String)],
+) -> Result<serde_json::Value, RfcError> {
+    let gw_user = adt.user().to_uppercase();
+    // 显式点名优先（"激活我刚写的这几个"）：类型+名 → base_rel，不走清单
+    let mut selected: Vec<InactiveEntry> = explicit
+        .iter()
+        .map(|(ot, name)| {
+            let n = name.trim().to_uppercase();
+            InactiveEntry {
+                uri: format!("/sap/bc/adt/{}", ot.base_rel(&n, "")),
+                name: n,
+                typ: ot.adt_type_id().to_string(),
+                user: String::new(),
+            }
+        })
+        .collect();
+    let mut selected_total = selected.len() as u32;
+    if selected.is_empty() {
+        let entries = fetch_inactive_entries(adt).await?;
+        let matching: Vec<InactiveEntry> = entries
+            .iter()
+            .filter(|e| sweep_all || !mine_only || e.user.to_uppercase() == gw_user)
+            .cloned()
+            .collect();
+        selected_total = matching.len() as u32;
+        selected = matching.into_iter().take(limit).collect();
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    for e in &selected {
+        let base = e
+            .uri
+            .trim()
+            .strip_prefix("/sap/bc/adt/")
+            .unwrap_or(&e.uri)
+            .trim_end_matches('/')
+            .to_string();
+        let out = verified_activation(adt, &base, &e.name, &mut warnings).await;
+        let (ok, problems, retried) = match out {
+            Ok(o) => (
+                o.success,
+                o.problems,
+                o.messages
+                    .iter()
+                    .any(|m| m.text.contains("单对象重试后 inactive 清单核账通过")),
+            ),
+            Err(err) => (false, vec![err.message], false),
+        };
+        results.push(serde_json::json!({
+            "name": e.name,
+            "type": e.typ,
+            "user": e.user,
+            "uri": e.uri,
+            "activated": ok,
+            "retried": retried,
+            "problems": problems,
+        }));
+    }
+    let activated = results
+        .iter()
+        .filter(|r| r["activated"].as_bool().unwrap_or(false))
+        .count();
+    let failed = results.len() - activated;
+    Ok(serde_json::json!({
+        "format": "sap-for-agents-activate-sweep/1",
+        "scanned": selected_total,
+        "selected_total": selected_total,
+        "processed": results.len(),
+        "activated": activated,
+        "failed": failed,
+        "more_pending": selected_total as usize > results.len(),
+        "results": results,
+        "warnings": warnings,
+    }))
+}
+
+/// 富条目 GET（fetch_inactive_object_uris 的同源兄弟——同一响应两种投影）。
+async fn fetch_inactive_entries(adt: &AdtEndpoint) -> Result<Vec<InactiveEntry>, RfcError> {
+    let resp = adt
+        .request_raw(
+            axum::http::Method::GET,
+            "activation/inactiveobjects",
+            &[],
+            None,
+            None,
+            "application/vnd.sap.adt.inactivectsobjects.v1+xml, application/xml;q=0.8",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    if !(200..300).contains(&resp.status) {
+        let body_text = String::from_utf8_lossy(&resp.body).to_string();
+        if body_text.contains("exc:exception") {
+            return Err(adt_exception_error(&body_text, "未激活清单读取失败"));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: 502,
+            message: format!(
+                "未激活清单读取失败（ADT 返回 {}）: {}",
+                resp.status,
+                truncate(&body_text, 200)
+            ),
+            key: "ADT_INACTIVE_LIST_FAILED".into(),
+        });
+    }
+    Ok(parse_inactive_entries(&String::from_utf8_lossy(&resp.body)))
 }
 
 // ========================================================================
@@ -1209,7 +1423,7 @@ fn devclass_or_tmp(spec: &CreateSpec) -> String {
 }
 
 /// ADT 创建单次 POST。返回 Err 时 message 已含 SAP 的说法。
-async fn create_post_adt(
+pub(crate) async fn create_post_adt(
     adt: &AdtEndpoint,
     rel: &str,
     body: &str,
@@ -1620,7 +1834,10 @@ async fn create_object_rfc(
                                     conn,
                                     "TADIR",
                                     &["OBJECT".to_string(), "OBJ_NAME".to_string()],
-                                    &[format!("OBJECT = 'FUGR' AND OBJ_NAME = '{}'", g_chk)],
+                                    &crate::discovery::where_lines(&format!(
+                                        "OBJECT = 'FUGR' AND OBJ_NAME = '{}'",
+                                        g_chk
+                                    )),
                                     1,
                                     '\u{1}',
                                 )
@@ -2084,10 +2301,11 @@ pub async fn write_object_source_in(
     }
     drop_session(adt, &base, &sess).await;
 
-    // ④ 激活（逻辑结果，不升为传输错误）
+    // ④ 激活（逻辑结果，不升为传输错误；M2 核账：全类型 inactive 清单
+    //    反核 + 静默取消单对象重试——金标 success=true ⟺ 不在清单）
     let name_upper = name.trim().to_uppercase();
     let activated = if activate {
-        Some(activate_object(adt, &base, &name_upper).await?)
+        Some(verified_activation(adt, &base, &name_upper, &mut warnings).await?)
     } else {
         None
     };
@@ -2252,35 +2470,13 @@ async fn write_ddic_source(
     // ③ 激活（与锁编排同一通道；逻辑结果，不升为传输错误）
     let name_upper = name.trim().to_uppercase();
     let mut warnings: Vec<String> = Vec::new();
-    let mut activated = if activate {
-        Some(activate_object(adt, &base, &name_upper).await?)
+    // ③' 激活核账（M2 推广到全类型；此处原为 tabl/stru 专属反核，静默取消
+    //     时单对象重试是新增——此前只改判不重试）
+    let activated = if activate {
+        Some(verified_activation(adt, &base, &name_upper, &mut warnings).await?)
     } else {
         None
     };
-
-    // ③' 激活「成功」后用全量未激活清单反核（vsp 实证：append 结构激活可
-    //     返回 200 无消息而 DD02L 里只有 inactive 版本——假成功不进内嵌清单，
-    //     parse_activation_result 的 inactive 挡不住）。命中 → 改判失败并给
-    //     问题行；清单读不到（老版本缺该端点等）降级为警告，不改判成功。
-    if let Some(out) = activated.as_mut().filter(|o| o.success) {
-        match fetch_inactive_object_uris(adt).await {
-            Ok(uris) => {
-                if uris.iter().any(|u| inactive_uri_matches(&base, u)) {
-                    out.success = false;
-                    out.problems.push(format!(
-                        "SAP 报告激活成功，但 {} 仍在未激活清单中（inactive 列表核对未通过）",
-                        name_upper
-                    ));
-                }
-            }
-            Err(e) => {
-                warnings.push(format!(
-                    "未激活清单核对失败（不影响写入结果）: {}",
-                    e.message
-                ));
-            }
-        }
-    }
 
     Ok(WriteOutcome {
         obj_type: obj_type.api_name().to_string(),
@@ -3328,8 +3524,9 @@ pub async fn create_srvb_object(
 
     let upper = name.trim().to_uppercase();
     let base = ObjectType::Srvb.base_rel(&upper, "");
+    let mut srvb_warnings: Vec<String> = Vec::new();
     let activated = if activate {
-        Some(activate_object(adt, &base, &upper).await?)
+        Some(verified_activation(adt, &base, &upper, &mut srvb_warnings).await?)
     } else {
         None
     };
@@ -3342,6 +3539,7 @@ pub async fn create_srvb_object(
         "binding_version": if spec.binding_version.trim().is_empty() { "V4".to_string() } else { spec.binding_version.trim().to_uppercase() },
         "created": true,
         "activated": activated,
+        "warnings": srvb_warnings,
     }))
 }
 
@@ -3862,6 +4060,7 @@ mod orchestration_tests {
     const SRC_PATH: &str = "/sap/bc/adt/programs/programs/ZFOO/source/main";
     const SRC_PATH_LOWER: &str = "/sap/bc/adt/programs/programs/zfoo/source/main";
     const ACT_PATH: &str = "/sap/bc/adt/activation";
+    const ACT_INACTIVE_PATH: &str = "/sap/bc/adt/activation/inactiveobjects";
 
     /// 锁柄（真实形态：base64，含 `=`——顺带验证 query 的编解码往返）
     const H: &str = "grishko23TD5dTRff2WJt1Q==";
@@ -3922,6 +4121,14 @@ mod orchestration_tests {
         activation: &'static str,
         /// 首个 MODIFY 锁请求以 400「accessMode」拒绝（降级链场景）
         reject_modify_once: bool,
+        /// inactiveobjects 清单里的对象 URI（M2 静默取消样本：激活 POST 声称
+        /// 成功而对象仍在清单）
+        inactive_uris: Vec<String>,
+        /// 激活 POST 是否真的从清单移除对象（false = 静默取消恒态；true =
+        /// 首次静默失败、第二次——即网关的单对象重试——生效）
+        activate_clears_inactive: bool,
+        /// 已收到的激活 POST 计数（clears 语义的时序依据）
+        activation_posts: usize,
     }
 
     impl Scenario {
@@ -3932,6 +4139,9 @@ mod orchestration_tests {
                 put: (200, ""),
                 activation: ACT_OK,
                 reject_modify_once: false,
+                inactive_uris: Vec::new(),
+                activate_clears_inactive: false,
+                activation_posts: 0,
             }
         }
     }
@@ -4022,8 +4232,33 @@ mod orchestration_tests {
     }
 
     async fn activation_post(State(sc): State<Shared>) -> Response {
-        let body = sc.lock().unwrap_or_else(|e| e.into_inner()).activation;
+        let mut sc = sc.lock().unwrap_or_else(|e| e.into_inner());
+        let body = sc.activation;
+        sc.activation_posts += 1;
+        // 静默取消模型：首次激活无效（清单不动），第二次（网关重试）才生效
+        if sc.activate_clears_inactive && sc.activation_posts >= 2 {
+            sc.inactive_uris.clear();
+        }
         xml(200, body)
+    }
+
+    async fn inactive_objects_get(State(sc): State<Shared>) -> Response {
+        let sc = sc.lock().unwrap_or_else(|e| e.into_inner());
+        let refs: String = sc
+            .inactive_uris
+            .iter()
+            .map(|u| {
+                format!(
+                    r#"<ioc:entry><ioc:object ioc:user="DEVELOPER"><ioc:ref adtcore:uri="{u}" adtcore:name="ZFOO" adtcore:type="PROG/P" xmlns:adtcore="http://www.sap.com/adt/core"/></ioc:object><ioc:transport/></ioc:entry>"#
+                )
+            })
+            .collect();
+        xml(
+            200,
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><ioc:inactiveObjects xmlns:ioc="http://www.sap.com/abapxml/inactiveCtsObjects">{refs}</ioc:inactiveObjects>"#
+            ),
+        )
     }
 
     /// 启动 mock ADT，并给出指向它的系统句柄（lazy RFC 池，不触 FFI）。
@@ -4037,6 +4272,8 @@ mod orchestration_tests {
                 ACT_PATH,
                 get(|| async { xml(200, "") }).post(activation_post),
             )
+            // inactiveobjects 全量清单（M2 激活核账用）——按场景供给
+            .route(ACT_INACTIVE_PATH, get(inactive_objects_get))
             .with_state(Arc::new(Mutex::new(sc)));
         let mock = MockAdt::start(routes).await;
         let sys = Arc::new(SystemHandle::for_test(
@@ -4069,11 +4306,12 @@ mod orchestration_tests {
         .await
     }
 
-    /// 激活步骤的调用（取 token 的 GET + 真正的 POST）
-    fn activation_sequence() -> [String; 2] {
+    /// 激活步骤的调用（取 token 的 GET + 真正的 POST + M2 核账清单 GET）
+    fn activation_sequence() -> [String; 3] {
         [
             format!("GET activation{ACT_QUERY}"),
             format!("POST activation{ACT_QUERY}"),
+            "GET activation/inactiveobjects".to_string(),
         ]
     }
 
@@ -4102,6 +4340,7 @@ mod orchestration_tests {
                 GET_OBJ.to_string(),
                 activation_sequence()[0].clone(),
                 activation_sequence()[1].clone(),
+                activation_sequence()[2].clone(),
             ]
         );
 
@@ -4343,8 +4582,8 @@ mod orchestration_tests {
             seq[2],
             "POST programs/programs/ZFOO?_action=LOCK&accessMode=EXCLUSIVE"
         );
-        assert_eq!(seq.len(), 8, "{seq:#?}");
-        // 两次锁请求仍在同一编排会话里（token / cookie 不变）
+        assert_eq!(seq.len(), 9, "{seq:#?}"); // +1 = M2 激活核账清单 GET
+                                              // 两次锁请求仍在同一编排会话里（token / cookie 不变）
         let calls = mock.calls();
         for c in &calls[1..3] {
             assert_eq!(c.header("x-sap-adt-sessiontype"), Some("stateful"));
@@ -4381,6 +4620,7 @@ mod orchestration_tests {
                 format!("GET {REL_LOWER}"),
                 act[0].clone(),
                 act[1].clone(),
+                act[2].clone(),
             ]
         );
         let posts = mock.calls_of(Method::POST);
@@ -4388,6 +4628,65 @@ mod orchestration_tests {
         assert!(activation
             .body_text()
             .contains("adtcore:uri=\"/sap/bc/adt/programs/programs/zfoo\""));
+    }
+
+    /// M2 激活根治验收（金标样本）：激活 POST 200 + 声称成功，但对象仍在
+    /// inactive 清单且重试后仍在（静默取消恒态）→ 改判失败 + 问题行。
+    #[tokio::test]
+    async fn silent_activation_cancel_downgrades_to_failure() {
+        let mut sc = Scenario::granted("A4HK900123");
+        sc.inactive_uris = vec!["/sap/bc/adt/programs/programs/ZFOO".into()];
+        sc.activate_clears_inactive = false;
+        let (_mock, sys) = start(sc).await;
+
+        let out = write(&sys, None, true).await.expect("写入本身应成功");
+        let activated = out.activated.expect("activate=true 应带回激活结果");
+        assert!(!activated.success, "静默取消必须改判失败: {activated:?}");
+        assert!(
+            activated
+                .problems
+                .iter()
+                .any(|p| p.contains("仍在未激活清单") && p.contains("静默取消实锤")),
+            "{:?}",
+            activated.problems
+        );
+        // 两次激活 POST（首击 + 单对象重试）+ 两次清单 GET（两次核账）
+        let seq = _mock.sequence();
+        let posts = seq
+            .iter()
+            .filter(|r| r.starts_with("POST activation"))
+            .count();
+        let gets = seq.iter().filter(|r| r.contains("inactiveobjects")).count();
+        assert_eq!(posts, 2, "{seq:#?}");
+        assert_eq!(gets, 2, "{seq:#?}");
+    }
+
+    /// M2 验收（静默取消被单对象重试治愈）：首次核账命中清单 → 重试后清单
+    /// 已清 → 保持 success=true + 核账通过消息。
+    #[tokio::test]
+    async fn silent_activation_recovered_by_single_object_retry() {
+        let mut sc = Scenario::granted("A4HK900123");
+        sc.inactive_uris = vec!["/sap/bc/adt/programs/programs/ZFOO".into()];
+        sc.activate_clears_inactive = true;
+        let (_mock, sys) = start(sc).await;
+
+        let out = write(&sys, None, true).await.expect("写入本身应成功");
+        let activated = out.activated.expect("activate=true 应带回激活结果");
+        assert!(activated.success, "{activated:?}");
+        assert!(
+            activated
+                .messages
+                .iter()
+                .any(|m| m.text.contains("单对象重试后 inactive 清单核账通过")),
+            "{:?}",
+            activated.messages
+        );
+        let seq = _mock.sequence();
+        let posts = seq
+            .iter()
+            .filter(|r| r.starts_with("POST activation"))
+            .count();
+        assert_eq!(posts, 2, "{seq:#?}");
     }
 
     #[tokio::test]

@@ -324,7 +324,55 @@ pub fn tools_manifest() -> Vec<Value> {
                 "required": ["source"]
             }
         }),
+        json!({
+            "name": "repo_manage",
+            "description": "abapGit repo lifecycle over the SAP-side persistent bridge: list (all repos + metadata) / add (register an online repo {url, package} — private repos need auth{type:'basic',user,password} or {type:'bearer',token}) / status (match=false rows + counts; all=true full matrix) / delete (deregister ONLY — package objects are untouched; response reports objects_in_package). Blocked on read-only systems for add/delete.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "add", "status", "delete"], "description": "Repo management action" },
+                    "url": { "type": "string", "description": "add: git remote URL" },
+                    "package": { "type": "string", "description": "add/status/delete: package (devclass)" },
+                    "branch": { "type": "string", "description": "add: branch (default = remote default)" },
+                    "folder_logic": { "type": "string", "enum": ["full", "prefix"], "description": "add: file layout (default full)" },
+                    "abap_lang_vers": { "type": "string", "description": "add: ABAP language version for the repo dot (e.g. cloudDevelopment on cloud-dev systems)" },
+                    "auth": { "type": "object", "description": "add/pull/push of private repos: {type:'basic',user,password} or {type:'bearer',token} — per-call, never stored", "properties": {
+                        "type": { "type": "string", "enum": ["basic", "bearer"] },
+                        "user": { "type": "string" }, "password": { "type": "string" }, "token": { "type": "string" }
+                    } },
+                    "all": { "type": "boolean", "description": "status: full matrix (default only match=false rows)" },
+                    "refresh": { "type": "boolean", "description": "status: fetch remote first" },
+                    "system": { "type": "string", "description": "Target system (default = default system)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "repo_sync",
+            "description": "abapGit repo sync over the SAP-side persistent bridge: pull (refresh + deserialize whole remote repo into the package — GUI Pull semantics) / push (stage changed local files or an explicit file list, commit and git push — never force; author defaults to GIT_AUTHOR_NAME/EMAIL env, missing author → error; push REQUIRES auth). Both blocked on read-only systems.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["pull", "push"], "description": "Sync action" },
+                    "package": str_param("Package (devclass) with a registered online repo"),
+                    "message": { "type": "string", "description": "push: commit message" },
+                    "files": { "type": "string", "enum": ["changed"], "description": "push: stage mode, default 'changed' (stage_logic mechanical translation)" },
+                    "author": { "type": "object", "description": "push: {name, email} — defaults to GIT_AUTHOR_* env", "properties": {
+                        "name": { "type": "string" }, "email": { "type": "string" }
+                    } },
+                    "auth": { "type": "object", "description": "pull of private repos / push (required): {type:'basic',user,password} or {type:'bearer',token} — per-call, never stored", "properties": {
+                        "type": { "type": "string", "enum": ["basic", "bearer"] },
+                        "user": { "type": "string" }, "password": { "type": "string" }, "token": { "type": "string" }
+                    } },
+                    "system": { "type": "string", "description": "Target system (default = default system)" }
+                },
+                "required": ["action", "package"]
+            }
+        }),
     ]
+    .into_iter()
+    .chain(crate::thin_plugins::mcp_tool_defs())
+    .collect()
 }
 
 // ========================================================================
@@ -1177,12 +1225,123 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             let source = req_str(&args, "source")?;
             crate::navigate::format_abap_source(adt, &source).await
         }
-        _ => Err(RfcError {
-            code: -1,
-            status: 404,
-            message: format!("unknown tool: {name}"),
-            key: "TOOL_NOT_FOUND".into(),
-        }),
+        "repo_manage" => {
+            let sys = tool_system(&state, &args)?;
+            let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
+            let action = req_str(&args, "action")?;
+            // strip 协议级键后按 body 形状透传（handler 自带 deny_unknown_fields）
+            let mut a = args.clone();
+            if let Some(m) = a.as_object_mut() {
+                m.remove("action");
+                m.remove("system");
+            }
+            let resp = match action.as_str() {
+                "list" => crate::repos::list_handler(sap).await?,
+                "add" => {
+                    let body: crate::repos::AddBody =
+                        serde_json::from_value(a).map_err(|e| RfcError {
+                            code: -1,
+                            status: 400,
+                            message: format!("repo add arguments: {e}"),
+                            key: "MCP_ARG_INVALID".into(),
+                        })?;
+                    crate::repos::add_handler(sap, axum::Json(body)).await?
+                }
+                "status" => {
+                    let package = req_str(&args, "package")?;
+                    let q = crate::repos::StatusQuery {
+                        refresh: args
+                            .get("refresh")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        all: args.get("all").and_then(|v| v.as_bool()).unwrap_or(false),
+                    };
+                    crate::repos::status_handler(
+                        sap,
+                        axum::extract::Path(package),
+                        axum::extract::Query(q),
+                    )
+                    .await?
+                }
+                "delete" => {
+                    let package = req_str(&args, "package")?;
+                    crate::repos::delete_handler(sap, axum::extract::Path(package)).await?
+                }
+                other => {
+                    return Err(RfcError {
+                        code: -1,
+                        status: 400,
+                        message: format!(
+                            "未知 repo_manage action: {other}（list/add/status/delete）"
+                        ),
+                        key: "MCP_ARG_INVALID".into(),
+                    })
+                }
+            };
+            debug_resp_json(resp).await
+        }
+        "repo_sync" => {
+            let sys = tool_system(&state, &args)?;
+            let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
+            let action = req_str(&args, "action")?;
+            let package = req_str(&args, "package")?;
+            let mut a = args.clone();
+            if let Some(m) = a.as_object_mut() {
+                m.remove("action");
+                m.remove("system");
+                m.remove("package");
+            }
+            let resp = match action.as_str() {
+                "pull" => {
+                    let body: crate::repos::PullBody =
+                        serde_json::from_value(a).map_err(|e| RfcError {
+                            code: -1,
+                            status: 400,
+                            message: format!("repo pull arguments: {e}"),
+                            key: "MCP_ARG_INVALID".into(),
+                        })?;
+                    crate::repos::pull_handler(
+                        sap,
+                        axum::extract::Path(package),
+                        Some(axum::Json(body)),
+                    )
+                    .await?
+                }
+                "push" => {
+                    let body: crate::repos::PushBody =
+                        serde_json::from_value(a).map_err(|e| RfcError {
+                            code: -1,
+                            status: 400,
+                            message: format!("repo push arguments: {e}"),
+                            key: "MCP_ARG_INVALID".into(),
+                        })?;
+                    crate::repos::push_handler(sap, axum::extract::Path(package), axum::Json(body))
+                        .await?
+                }
+                other => {
+                    return Err(RfcError {
+                        code: -1,
+                        status: 400,
+                        message: format!("未知 repo_sync action: {other}（pull/push）"),
+                        key: "MCP_ARG_INVALID".into(),
+                    })
+                }
+            };
+            debug_resp_json(resp).await
+        }
+        _ => {
+            // 瘦插件 MCP 镜像（热发现的插件每 op 一个工具）
+            let sys = tool_system(&state, &args)?;
+            match crate::thin_plugins::mcp_dispatch(sys, name, &args).await {
+                Some(result) => result,
+                None => Err(RfcError {
+                    code: -1,
+                    status: 404,
+                    message: format!("unknown tool: {name}"),
+                    key: "TOOL_NOT_FOUND".into(),
+                }),
+            }
+        }
     }
 }
 

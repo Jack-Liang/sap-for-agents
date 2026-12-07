@@ -32,6 +32,10 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             axum::routing::post(objects_activate_batch_handler),
         )
         .route(
+            "/api/objects/activate/sweep",
+            axum::routing::post(objects_activate_sweep_handler),
+        )
+        .route(
             "/api/objects/grep",
             axum::routing::post(objects_grep_handler),
         )
@@ -1239,22 +1243,60 @@ pub async fn activate_objects_batch(
     }
 
     if batch_outcome.success || !retry_individually || targets.len() <= 1 {
+        // M2 激活核账（金标：activated=true ⟺ 不在 inactive 清单）：批量声称
+        // 成功也要对全量清单逐个核对——混合分块静默取消时 POST 200 无消息而
+        // 对象未激活。漏网者单对象激活重试 + 复核；清单读不到 → 警告降级
+        // 保留声称值（老版本无该端点，不误伤）。
+        let mut warnings: Vec<String> = Vec::new();
+        let mut stragglers: Vec<usize> = Vec::new();
+        match crate::objects::fetch_inactive_object_uris(adt).await {
+            Ok(uris) => {
+                for (i, t) in targets.iter().enumerate() {
+                    if uris
+                        .iter()
+                        .any(|u| crate::objects::inactive_uri_matches(&t.base, u))
+                    {
+                        stragglers.push(i);
+                    }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "未激活清单核对失败（保留激活声称值）: {}",
+                    e.message
+                ));
+            }
+        }
+        let mut verified: Vec<bool> = vec![batch_outcome.success; targets.len()];
+        for i in stragglers {
+            let t = &targets[i];
+            match crate::objects::verified_activation(adt, &t.base, &t.name, &mut warnings).await {
+                Ok(out) => verified[i] = out.success,
+                Err(e) => {
+                    verified[i] = false;
+                    warnings.push(format!("{} 单对象重试失败: {}", t.name, e.message));
+                }
+            }
+        }
         let objs: Vec<serde_json::Value> = targets
             .iter()
-            .map(|t| {
+            .zip(&verified)
+            .map(|(t, v)| {
                 serde_json::json!({
                     "type": t.obj_type.api_name(),
                     "name": t.name,
                     "uri": format!("{ADT_PREFIX}{}", t.base),
+                    "activated": v,
                 })
             })
             .collect();
         return Ok(serde_json::json!({
-            "activated": batch_outcome.success,
+            "activated": verified.iter().all(|v| *v),
             "mode": "batch",
             "count": targets.len(),
             "outcome": batch_outcome,
             "objects": objs,
+            "warnings": warnings,
         }));
     }
 
@@ -1289,6 +1331,54 @@ pub async fn activate_objects_batch(
             });
         }
     }
+    // M2 激活核账（同批量分支）：逐个激活路径的声称成功同样反核
+    let mut warnings: Vec<String> = Vec::new();
+    if let Ok(uris) = crate::objects::fetch_inactive_object_uris(adt).await {
+        for (i, r) in results.iter_mut().enumerate() {
+            if !r["success"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let t = &targets[i];
+            if uris
+                .iter()
+                .any(|u| crate::objects::inactive_uri_matches(&t.base, u))
+            {
+                crate::objects::activate_object(adt, &t.base, &t.name).await?;
+                let still = crate::objects::fetch_inactive_object_uris(adt)
+                    .await
+                    .map(|us| {
+                        us.iter()
+                            .any(|u| crate::objects::inactive_uri_matches(&t.base, u))
+                    });
+                match still {
+                    Ok(false) => {
+                        r["retried"] = serde_json::Value::Bool(true);
+                        r["verified"] = serde_json::Value::Bool(true);
+                    }
+                    Ok(true) => {
+                        r["success"] = serde_json::Value::Bool(false);
+                        r["verified"] = serde_json::Value::Bool(false);
+                        if let Some(a) = r["problems"].as_array_mut() {
+                            a.push(serde_json::Value::String(format!(
+                                "重试后 {} 仍在未激活清单（静默取消）",
+                                t.name
+                            )));
+                        }
+                    }
+                    Err(e) => {
+                        r["success"] = serde_json::Value::Bool(false);
+                        r["verified"] = serde_json::Value::Bool(false);
+                        warnings.push(format!(
+                            "{} 重试后无法复核（清单读取失败）——激活状态未知: {}",
+                            t.name, e.message
+                        ));
+                    }
+                }
+            }
+        }
+    } else {
+        warnings.push("未激活清单核对失败（保留激活声称值）——老版本系统无该端点".into());
+    }
     let all_ok = results
         .iter()
         .all(|r| r["success"].as_bool().unwrap_or(false));
@@ -1298,6 +1388,7 @@ pub async fn activate_objects_batch(
         "count": targets.len(),
         "batch_outcome": batch_outcome,
         "results": results,
+        "warnings": warnings,
     }))
 }
 
@@ -1307,6 +1398,69 @@ async fn objects_activate_batch_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let sys = sap.arc();
     let out = activate_objects_batch(&sys, &body.objects, body.retry_individually).await?;
+    Ok(axum::Json(out).into_response())
+}
+
+/// POST /api/objects/activate/sweep —— 会话尾清扫：列 inactive 清单，默认只
+/// 取网关登录用户（`ioc:user`）的残留，逐个激活核账（含静默取消单对象重试）。
+/// `{"all": true}` 显式授权全量；read_only 拒绝。绝不动别人写了一半的对象
+/// （AGENTS.md「不批量激活自己没碰过的对象」纪律的端点化）。
+#[derive(serde::Deserialize, Default)]
+struct SweepBody {
+    /// 只清扫网关用户的对象（默认 true）
+    #[serde(default)]
+    mine: Option<bool>,
+    /// 显式授权全量清扫（越过 mine 过滤）
+    #[serde(default)]
+    all: bool,
+    /// 本批最多激活几个（默认 25；大残留历史重复调用即可——级联激活会让
+    /// 实际清空速度快于线性）
+    #[serde(default)]
+    limit: Option<usize>,
+    /// 显式点名（{"type":"class","name":"Z_FOO"}）——跳过清单，直接逐个激活核账
+    #[serde(default)]
+    objects: Vec<SweepObject>,
+}
+
+#[derive(serde::Deserialize)]
+struct SweepObject {
+    #[serde(rename = "type")]
+    type_: String,
+    name: String,
+}
+
+async fn objects_activate_sweep_handler(
+    sap: Sap,
+    body: Option<axum::Json<SweepBody>>,
+) -> Result<axum::response::Response, RfcError> {
+    let sys = sap.arc();
+    if sys.read_only {
+        return Err(RfcError {
+            code: -1,
+            status: 403,
+            message: "只读系统：激活清扫是写操作".into(),
+            key: "READ_ONLY".into(),
+        });
+    }
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let (mine, all, limit, explicit) = body
+        .map(|axum::Json(b)| {
+            let explicit = b
+                .objects
+                .iter()
+                .filter_map(|o| {
+                    crate::objects::ObjectType::parse(&o.type_).map(|ot| (ot, o.name.clone()))
+                })
+                .collect::<Vec<_>>();
+            (
+                b.mine.unwrap_or(true),
+                b.all,
+                b.limit.unwrap_or(25).clamp(1, 200),
+                explicit,
+            )
+        })
+        .unwrap_or((true, false, 25, Vec::new()));
+    let out = crate::objects::sweep_activation(adt, mine, all, limit, &explicit).await?;
     Ok(axum::Json(out).into_response())
 }
 

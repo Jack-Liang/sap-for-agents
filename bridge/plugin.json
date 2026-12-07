@@ -1,0 +1,71 @@
+{
+  "name": "abapgit",
+  "version": "1.0.3",
+  "description": "abapGit 桥插件：仓库生命周期（注册/列表/状态/pull/push）+ 单对象序列化/反序列化引擎",
+  "kind": "rich",
+  "bridge": {
+    "package": "$SFA_BRIDGE",
+    "fm": "Z_SFA_BRIDGE",
+    "class": "ZCL_SFA_ABAPGIT_BRIDGE",
+    "protocol": 1
+  },
+  "ops": [
+    {
+      "op": "bridge_info",
+      "summary": "桥版本 + abapGit 版本自报（探测/升级判断）",
+      "write": false,
+      "timeout_default": 30
+    },
+    {
+      "op": "serialize",
+      "summary": "单对象 abapGit 序列化（export engine=abapgit 后端）",
+      "write": false,
+      "timeout_default": 120
+    },
+    {
+      "op": "import_files",
+      "summary": "文件集反序列化（import engine=abapgit 后端，离线临时 repo 随建随删）",
+      "write": true,
+      "timeout_default": 300
+    },
+    {
+      "op": "pull",
+      "summary": "在线 repo 拉远端全量并反序列化（GUI Pull 语义）",
+      "write": true,
+      "timeout_default": 300
+    },
+    {
+      "op": "repo_list",
+      "summary": "列出全部 repo（key/包/URL/分支/离线/dot 元数据）",
+      "write": false,
+      "timeout_default": 30
+    },
+    {
+      "op": "repo_add",
+      "summary": "注册在线 repo（new_online 全流程：校验/分支解析/落库/首连）",
+      "write": true,
+      "timeout_default": 120
+    },
+    {
+      "op": "repo_status",
+      "summary": "repo 状态矩阵（match=false 行 + 计数；all=true 全矩阵）",
+      "write": false,
+      "timeout_default": 60
+    },
+    {
+      "op": "repo_delete",
+      "summary": "注销 repo（纯元数据删除，代码不动；附包内对象数供语义实测）",
+      "write": true,
+      "timeout_default": 30
+    },
+    {
+      "op": "push",
+      "summary": "stage（changed/清单）+ git push（永不 force）",
+      "write": true,
+      "timeout_default": 120
+    }
+  ],
+  "mcp_tool": "repo_manage",
+  "doc": "docs/repos.md",
+  "min_gateway": "0.26.0"
+}
