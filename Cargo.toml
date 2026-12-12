@@ -24,7 +24,7 @@ dotenvy = "0.15"
 # 二进制字段 Base64 编解码
 base64 = "0.23"
 # 导出文件摘要（单对象导出 JSON 的 files[].sha256）
-sha2 = "0.10"
+sha2 = "0.11"
 # 结构化日志
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
