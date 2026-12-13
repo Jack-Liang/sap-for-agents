@@ -11,6 +11,8 @@ An AI-native SAP gateway: a long-running HTTP service that lets AI agents — an
 
 The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 
+> **ZCode plugin**: [Jack-Liang/sap-for-agents-plugin](https://github.com/Jack-Liang/sap-for-agents-plugin) — packages this gateway as a ZCode plugin (AI skill docs: guided setup, full endpoint reference, ABAP object write orchestration). Install and go — no manual doc-feeding needed.
+
 ![Web UI of the gateway: the agents.md link to paste into your AI, a connectivity check, and the endpoint lists](docs/images/demo.jpg)
 
 > ⚠️ **Risk disclaimer**: this is an **exploratory, experimental project**, primarily built for learning, testing, and local development scenarios. It has not been hardened for production use, offers no guarantee of stability or correctness, and its APIs may change at any time. It grants RFC access with the full privileges of the configured `SAP_USER` — before using it, you must evaluate the risks yourself (data exposure, unauthorized calls, compliance, etc.) and take your own precautions. Use it against production SAP systems at your own risk; the authors accept no liability for any loss arising from its use.

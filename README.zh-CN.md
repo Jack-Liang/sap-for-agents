@@ -11,6 +11,8 @@ AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HT
 
 面向 AI 的操作手册在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)。
 
+> **ZCode 插件**:[Jack-Liang/sap-for-agents-plugin](https://github.com/Jack-Liang/sap-for-agents-plugin) —— 把本网关封装为 ZCode 插件(AI 技能文档:安装引导、全端点参考、ABAP 对象写编排),装好即用,无需手动喂文档。
+
 ![网关 Web UI 截图：可粘给 AI 的 agents.md 链接、连通性检查与端点清单](docs/images/demo.jpg)
 
 > ⚠️ **风险提示**：这是一个**探索性、实验性项目**，主要面向学习、测试与本地开发场景。未经生产加固，不保证稳定性与正确性，API 可能随时变更。它以所配置 `SAP_USER` 的完整权限授予 RFC 访问——使用前请自行评估风险（数据暴露、未授权调用、合规等）并采取防护措施。对生产 SAP 系统使用风险自负，作者对由此产生的任何损失不承担责任。
