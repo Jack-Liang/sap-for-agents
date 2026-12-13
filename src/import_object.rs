@@ -1018,12 +1018,9 @@ async fn abapgit_readback(
         .ok()?;
     let norm = crate::export::normalize_text;
     let matches = norm(&current) == norm(want);
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(current.as_bytes());
     Some(serde_json::json!({
         "matches_input": matches,
-        "source_sha256": format!("{:x}", h.finalize()),
+        "source_sha256": crate::export::sha256_hex(current.as_bytes()),
     }))
 }
 
@@ -1600,13 +1597,10 @@ async fn import_source_object_inner(
     if let Ok(current) = crate::objects::read_current_source(adt, obj_type, name, group).await {
         let norm = crate::export::normalize_text;
         let matches = norm(&current) == norm(source);
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(current.as_bytes());
         *readback = Some(serde_json::json!({
             "matches_input": matches,
             "reconstructed": reconstructed,
-            "source_sha256": format!("{:x}", h.finalize()),
+            "source_sha256": crate::export::sha256_hex(current.as_bytes()),
         }));
         if !matches && !reconstructed {
             return Err(vec![

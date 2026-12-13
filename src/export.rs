@@ -28,6 +28,7 @@ use crate::objects::ObjectType;
 use crate::systems::{Sap, SystemHandle};
 use axum::response::IntoResponse;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -540,6 +541,18 @@ pub(crate) fn normalize_text(s: &str) -> String {
     }
 }
 
+/// SHA-256 摘要的小写十六进制（64 字符）——导出 `files[].sha256` 与导入回读
+/// `source_sha256` 共用的对外格式。digest 0.11 起输出类型是 `hybrid_array::Array`，
+/// 不再实现 `LowerHex`（`format!("{:x}", finalize())` 随之失效），改为逐字节编码。
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(data).iter() {
+        let _ = write!(hex, "{byte:02x}"); // 写入 String 的 fmt 永不失败
+    }
+    hex
+}
+
 /// package.devc.xml（abapGit DEVC 序列化器形状的子集）。
 fn devc_xml(devclass: &str, ctext: &str, parent: &str) -> String {
     let xml_escape = |s: &str| {
@@ -1011,6 +1024,21 @@ mod tests {
         assert_eq!(normalize_text("A\r\nB"), "A\nB\n");
         assert_eq!(normalize_text("A\nB\n"), "A\nB\n");
         assert_eq!(normalize_text(""), "\n");
+    }
+
+    // ---- SHA-256 十六进制 ----
+
+    #[test]
+    fn sha256_hex_is_lowercase_and_zero_padded() {
+        // FIPS 180-4 标准向量（含 00/01 字节，钉住 `02x` 补零与小写）
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     // ---- package.devc.xml ----
