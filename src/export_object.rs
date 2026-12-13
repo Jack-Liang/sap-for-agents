@@ -23,7 +23,6 @@ use crate::systems::Sap;
 use axum::response::IntoResponse;
 use base64::Engine as _;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 // ========================================================================
@@ -385,9 +384,7 @@ async fn export_object_handler(
     let mut files = Vec::with_capacity(raw_files.len());
     for f in raw_files {
         let bytes_len = f.content.len();
-        let mut hasher = Sha256::new();
-        hasher.update(f.content.as_bytes());
-        let sha = format!("{:x}", hasher.finalize());
+        let sha = crate::export::sha256_hex(f.content.as_bytes());
         files.push(ExportedFile {
             path: format!("{folder}{}", f.filename),
             content: f.content,
