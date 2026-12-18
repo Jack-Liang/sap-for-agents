@@ -35,7 +35,7 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct RunBody {
+pub struct RunBody {
     /// ABAP 片段（方法体语句，不含 CLASS/METHOD 骨架；`out->write()` 输出）
     source: String,
     /// 临时类所在包（默认 $TMP）
@@ -85,7 +85,7 @@ pub struct RunOutcome {
 // 处理器
 // ========================================================================
 
-async fn abap_run_handler(
+pub async fn abap_run_handler(
     sap: Sap,
     axum::Json(body): axum::Json<RunBody>,
 ) -> Result<axum::response::Response, RfcError> {

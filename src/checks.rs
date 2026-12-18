@@ -62,7 +62,7 @@ fn osl_type(t: &str) -> Option<&'static str> {
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct AunitBody {
+pub struct AunitBody {
     objects: Vec<ObjectRef>,
     /// json(默认，解析 ABAPUnit XML) | junit4(原样透传) | raw(原样透传)
     #[serde(default)]
@@ -86,7 +86,7 @@ const ACCEPT_AUNIT_TESTRUNS: &str =
     "application/vnd.sap.adt.abapunit.testruns.result.v2+xml, application/xml, */*";
 const AUNIT_DEFAULT_TIMEOUT: u64 = 120;
 
-async fn aunit_run_handler(
+pub async fn aunit_run_handler(
     sap: Sap,
     axum::Json(body): axum::Json<AunitBody>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -1079,7 +1079,7 @@ async fn run_aunit_with_coverage(
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct AtcBody {
+pub struct AtcBody {
     objects: Vec<ObjectRef>,
     /// 检查变体（缺省 → 读 atc/customizing 的 systemCheckVariant）
     #[serde(default)]
@@ -1092,7 +1092,7 @@ struct AtcBody {
     include_exempted: Option<bool>,
 }
 
-async fn atc_run_handler(
+pub async fn atc_run_handler(
     sap: Sap,
     axum::Json(body): axum::Json<AtcBody>,
 ) -> Result<axum::response::Response, RfcError> {

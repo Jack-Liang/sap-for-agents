@@ -57,7 +57,7 @@ const ACCEPT_ORGANIZER: &str = "application/vnd.sap.adt.transportorganizer.v1+xm
 // ========================================================================
 
 #[derive(serde::Deserialize, Default)]
-struct ListQuery {
+pub struct ListQuery {
     /// 过滤 owner（如 DEVELOPER；"*" 或省略时不过滤额外用户，返回默认搜索配置下的全部）
     #[serde(default)]
     user: Option<String>,
@@ -160,7 +160,7 @@ fn normalize_type_filter(raw: &str) -> String {
     raw.trim().to_uppercase()
 }
 
-async fn list_requests_handler(
+pub async fn list_requests_handler(
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<ListQuery>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -266,11 +266,11 @@ async fn list_requests_handler(
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct UpdateBody {
+pub struct UpdateBody {
     description: String,
 }
 
-async fn update_request_handler(
+pub async fn update_request_handler(
     sap: Sap,
     axum::extract::Path(number): axum::extract::Path<String>,
     axum::Json(body): axum::Json<UpdateBody>,
@@ -324,7 +324,7 @@ async fn update_request_handler(
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct CreateBody {
+pub struct CreateBody {
     /// workbench(默认) | customizing | transport-of-copies | development-correction | repair
     #[serde(default)]
     r#type: Option<String>,
@@ -337,7 +337,7 @@ struct CreateBody {
     owner: Option<String>,
 }
 
-async fn create_request_handler(
+pub async fn create_request_handler(
     sap: Sap,
     axum::Json(body): axum::Json<CreateBody>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -469,7 +469,7 @@ pub struct TransportRequest {
     pub tasks: Vec<TransportTask>,
 }
 
-async fn get_request_handler(
+pub async fn get_request_handler(
     sap: Sap,
     axum::extract::Path(number): axum::extract::Path<String>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -565,7 +565,7 @@ fn parse_transport(text: &str, want: &str) -> Result<TransportRequest, RfcError>
 // ========================================================================
 
 #[derive(serde::Deserialize, Default)]
-struct ReleaseQuery {
+pub struct ReleaseQuery {
     #[serde(default)]
     recursive: Option<bool>,
 }
@@ -608,7 +608,7 @@ async fn release_one(
     Ok((status == "released", status, status_text))
 }
 
-async fn release_request_handler(
+pub async fn release_request_handler(
     sap: Sap,
     axum::extract::Path(number): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<ReleaseQuery>,
@@ -650,7 +650,7 @@ async fn release_request_handler(
 // 删除：DELETE /api/cts/requests/{number}
 // ========================================================================
 
-async fn delete_request_handler(
+pub async fn delete_request_handler(
     sap: Sap,
     axum::extract::Path(number): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<ReleaseQuery>,

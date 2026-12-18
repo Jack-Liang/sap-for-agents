@@ -32,7 +32,7 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
 // ========================================================================
 
 #[derive(serde::Deserialize, Default)]
-struct SearchQuery {
+pub struct SearchQuery {
     q: Option<String>,
     #[serde(default)]
     max_results: Option<usize>,
@@ -56,7 +56,7 @@ pub struct SearchHit {
 const SEARCH_DEFAULT_MAX: usize = 51;
 const SEARCH_MAX_CAP: usize = 100;
 
-async fn objects_search_handler(
+pub async fn objects_search_handler(
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<SearchQuery>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -129,7 +129,7 @@ async fn objects_search_handler(
 // ========================================================================
 
 #[derive(serde::Deserialize)]
-struct OsqlBody {
+pub struct OsqlBody {
     /// OpenSQL SELECT 语句（如 `select mandt, cccategory from t000`）
     sql: String,
     /// 最多返回行数（默认 100，上限 5000）
@@ -154,7 +154,7 @@ pub struct OsqlColumn {
 const OSQL_DEFAULT_ROWS: usize = 100;
 const OSQL_MAX_ROWS: usize = 5000;
 
-async fn table_osql_handler(
+pub async fn table_osql_handler(
     sap: Sap,
     axum::Json(body): axum::Json<OsqlBody>,
 ) -> Result<axum::response::Response, RfcError> {
@@ -204,16 +204,35 @@ async fn table_osql_handler(
     let resp = match body.timeout_secs {
         Some(secs) => tokio::time::timeout(std::time::Duration::from_secs(secs.max(1)), fut)
             .await
-            .map_err(|_| RfcError {
-                code: -1,
-                status: 504,
-                message: format!("OpenSQL 查询超时（{secs}s）——可传 timeout_secs 放宽"),
-                key: "OSQL_TIMEOUT".into(),
+            .map_err(|_| {
+                // 参数留档：服务端 dump 常以超时面貌出现（数据预览 SELECT 炸在
+                // SAP 侧，连接被掐），把 SQL 写进日志才能跟 ST22 对时
+                tracing::warn!(
+                    sql = %sql,
+                    rows = rows,
+                    timeout_secs = secs,
+                    "OpenSQL 查询超时，参数留档（与 ST22 dump 对时用）"
+                );
+                RfcError {
+                    code: -1,
+                    status: 504,
+                    message: format!("OpenSQL 查询超时（{secs}s）——可传 timeout_secs 放宽"),
+                    key: "OSQL_TIMEOUT".into(),
+                }
             })??,
         None => fut.await?,
     };
     let body_xml = String::from_utf8_lossy(&resp.body).to_string();
     if !(200..300).contains(&resp.status) {
+        // 参数留档：freestyle SELECT 服务端解析/执行失败（含 dump 后的 5xx），
+        // 失败时记下 SQL 与响应摘要，与 ST22 对时定位
+        tracing::warn!(
+            sql = %sql,
+            rows = rows,
+            status = resp.status,
+            body_head = %body_xml.chars().take(300).collect::<String>(),
+            "OpenSQL 数据预览失败，参数留档（与 ST22 dump 对时用）"
+        );
         return Err(adt_err(resp.status, &body_xml, "OpenSQL 查询失败"));
     }
 

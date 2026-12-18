@@ -11,7 +11,7 @@ AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HT
 
 面向 AI 的操作手册在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)。
 
-> **ZCode 插件**:[Jack-Liang/sap-for-agents-plugin](https://github.com/Jack-Liang/sap-for-agents-plugin) —— 把本网关封装为 ZCode 插件(AI 技能文档:安装引导、全端点参考、ABAP 对象写编排),装好即用,无需手动喂文档。
+> **Agent Skill**:[Jack-Liang/sap-for-agents-skills](https://github.com/Jack-Liang/sap-for-agents-skills) —— 把本网关封装为 Agent Skill,面向任意支持的 AI 编程工具(Claude Code、Codex CLI、Cursor 等;技能文档:安装引导、全端点参考、ABAP 对象写编排),装好即用,无需手动喂文档。
 
 ![网关 Web UI 截图：可粘给 AI 的 agents.md 链接、连通性检查与端点清单](docs/images/demo.jpg)
 

@@ -8,7 +8,9 @@
 //!   响应即回（不做 SSE 流、不持会话；GET /mcp 按规范返回 405）
 //! - 方法：`initialize` / `notifications/*` / `ping` / `tools/list` / `tools/call`
 //! - 通知（无 id 的消息）按规范回 202 空体
-//! - 版本协商：回显客户端请求的 protocolVersion（未知则回本服支持版本）
+//! - 版本协商：请求版本在白名单内则回显，否则回落本服最新支持版本
+//!   （2025-06-18 起工具结果附 structuredContent，按 `MCP-Protocol-Version`
+//!   请求头逐请求判定——无状态模式没有会话记忆）
 //!
 //! 工具面 = 网关既有能力的薄封装（读元数据 + 读源码 + 读转储 + 通用调用 +
 //! 语法检查 + 写编排 write_source/edit_code/create_object），全部复用
@@ -22,8 +24,14 @@ use crate::runtime::SharedState;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
-/// 本服支持的 MCP 协议版本（Streamable HTTP 无状态模式）
-const PROTOCOL_VERSION: &str = "2025-03-26";
+/// 本服支持的 MCP 协议版本（Streamable HTTP 无状态模式），协商白名单：
+/// - 2025-03-26：引入 Streamable HTTP（本传输的最低版本）
+/// - 2025-06-18：结构化工具输出（tools/call 结果可附 structuredContent）
+const PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2025-06-18"];
+/// 协商回落版本：客户端请求的版本不受支持时的应答（客户端自行决定去留）
+const PROTOCOL_LATEST: &str = "2025-06-18";
+/// structuredContent 引入的协议版本（ISO 日期串，字典序即时间序）
+const STRUCTURED_CONTENT_SINCE: &str = "2025-06-18";
 
 // ========================================================================
 // 工具清单（inputSchema 为 JSON Schema 子集）
@@ -116,6 +124,40 @@ pub fn tools_manifest() -> Vec<Value> {
                 "where": { "type": "array", "items": { "type": "string" }, "description": "WHERE fragments, one per line" },
                 "rowcount": { "type": "integer", "description": "Max rows (default 1000, max 10000)" }
             }, "required": ["table", "fields"] }
+        }),
+        json!({
+            "name": "objects_search",
+            "description": "Quick search across ALL ABAP object types (class/table/CDS/function group/...) via ADT. Complements search_functions (function modules only); each hit carries an ADT URI readable via the REST proxy. Term auto-gets a trailing *",
+            "inputSchema": { "type": "object", "properties": {
+                "q": str_param("Search term (required, e.g. BAPIRET)"),
+                "max_results": { "type": "integer", "description": "Cap (default 51, max 100)" }
+            }, "required": ["q"] }
+        }),
+        json!({
+            "name": "grep_source",
+            "description": "Grep ABAP source across a package (object_pattern filter) or an explicit object list — pure ADT, works on-prem and BTP",
+            "inputSchema": { "type": "object", "properties": {
+                "pattern": str_param("Text substring to find (required)"),
+                "package": { "type": "string", "description": "Package to enumerate objects from (or use objects)" },
+                "object_pattern": { "type": "string", "description": "Object name wildcard within package (default \"*\", e.g. ZCL_*)" },
+                "objects": { "type": "array", "items": { "type": "object", "properties": {
+                    "type": { "type": "string", "description": "prog/incl/class/intf/func/fugr/cds/..." },
+                    "name": str_param("Object name (uppercase)")
+                }, "required": ["type", "name"] }, "description": "Explicit object list (alternative to package)" },
+                "case_sensitive": { "type": "boolean", "description": "Default false" },
+                "max_objects": { "type": "integer", "description": "Max objects read (default 50, max 200)" },
+                "max_matches": { "type": "integer", "description": "Max matched lines (default 200, max 1000)" },
+                "context_lines": { "type": "integer", "description": "Context lines per match (default 0, max 5)" }
+            }, "required": ["pattern"] }
+        }),
+        json!({
+            "name": "read_table_osql",
+            "description": "OpenSQL SELECT via ADT data preview: pooled tables and JOINs that read_table (RFC_READ_TABLE) refuses, no 512-byte row cap. SELECT/WITH only",
+            "inputSchema": { "type": "object", "properties": {
+                "sql": str_param("OpenSQL statement (required, e.g. 'select mandt, cccategory from t000')"),
+                "rows": { "type": "integer", "description": "Max rows (default 100, max 5000)" },
+                "timeout_secs": { "type": "integer", "description": "Query timeout seconds" }
+            }, "required": ["sql"] }
         }),
         json!({
             "name": "list_dumps",
@@ -223,6 +265,58 @@ pub fn tools_manifest() -> Vec<Value> {
                 "name": str_param("Object name (a Z name works for scratch checks)"),
                 "source": str_param("Full ABAP source to check")
             }, "required": ["type", "name", "source"] }
+        }),
+        json!({
+            "name": "run_abap",
+            "description": "Run an ABAP snippet (temp classrun class, auto-deleted). Fastest verification path: statements via out->write(), output returns as text. Blocked on read_only systems (temp class creation is a write)",
+            "inputSchema": { "type": "object", "properties": {
+                "source": str_param("ABAP statements — a method body, no CLASS/METHOD skeleton (required)"),
+                "package": { "type": "string", "description": "Temp class package (default $TMP)" },
+                "prefix": { "type": "string", "description": "Temp class name prefix (default zcl_sfa_run)" },
+                "timeout_secs": { "type": "integer", "description": "Execution timeout seconds" }
+            }, "required": ["source"] }
+        }),
+        json!({
+            "name": "run_aunit",
+            "description": "Run ABAP Unit tests — the test step of the write→test loop after write_source/edit_code/create_object. Results always parsed JSON (junit4/raw formats are REST-only)",
+            "inputSchema": { "type": "object", "properties": {
+                "objects": { "type": "array", "items": { "type": "object", "properties": {
+                    "type": { "type": "string", "enum": ["class", "program", "interface", "fugr", "func", "package"], "description": "Tested unit type (package can't mix with others)" },
+                    "name": str_param("Object name (uppercase)")
+                }, "required": ["type", "name"] }, "description": "Objects to test (required)" },
+                "timeout_secs": { "type": "integer", "description": "Whole run deadline (default 120)" },
+                "coverage": { "type": "boolean", "description": "Collect coverage (default false)" },
+                "include_statements": { "type": "boolean", "description": "With coverage: statement-level detail (default false)" }
+            }, "required": ["objects"] }
+        }),
+        json!({
+            "name": "run_atc",
+            "description": "Run ATC code checks — the quality gate after writing code. Can take ~60s even for small classes",
+            "inputSchema": { "type": "object", "properties": {
+                "objects": { "type": "array", "items": { "type": "object", "properties": {
+                    "type": { "type": "string", "enum": ["class", "program", "interface", "fugr", "func", "package"], "description": "Checked unit type" },
+                    "name": str_param("Object name (uppercase)")
+                }, "required": ["type", "name"] }, "description": "Objects to check (required)" },
+                "variant": { "type": "string", "description": "Check variant (default: systemCheckVariant from customizing)" },
+                "max_verdicts": { "type": "integer", "description": "Max findings (default 100)" },
+                "include_exempted": { "type": "boolean", "description": "Include exempted findings (default false)" }
+            }, "required": ["objects"] }
+        }),
+        json!({
+            "name": "cts_manage",
+            "description": "CTS transport requests: create / list / get / update (description) / release / delete. Write actions blocked on read_only systems. Release a request after adding objects via write_source's transport field",
+            "inputSchema": { "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["create", "list", "get", "update", "release", "delete"], "description": "Management action" },
+                "number": { "type": "string", "description": "Request number (get/update/release/delete)" },
+                "description": { "type": "string", "description": "Short description (required for create/update)" },
+                "type": { "type": "string", "enum": ["workbench", "customizing", "transport-of-copies", "development-correction", "repair"], "description": "create: request type (default workbench)" },
+                "target": { "type": "string", "description": "create: target system (workbench) or client (customizing)" },
+                "owner": { "type": "string", "description": "create: request owner (default ADT login user)" },
+                "user": { "type": "string", "description": "list: filter owner" },
+                "status": { "type": "string", "enum": ["D", "R"], "description": "list: D(modifiable) | R(released)" },
+                "max": { "type": "integer", "description": "list: cap (default 50, max 500)" },
+                "recursive": { "type": "boolean", "description": "release/delete: include child tasks (default false)" }
+            }, "required": ["action"] }
         }),
         json!({
             "name": "debug_manage",
@@ -425,11 +519,17 @@ async fn debug_resp_json(resp: axum::response::Response) -> Result<Value, RfcErr
     })
 }
 
-fn tool_ok(payload: Value) -> Value {
-    json!({
+fn tool_ok(payload: Value, structured: bool) -> Value {
+    let mut out = json!({
         "content": [{ "type": "text", "text": payload.to_string() }],
         "isError": false
-    })
+    });
+    // 2025-06-18 结构化工具输出：text 通道保留（老客户端/人类可读），
+    // structuredContent 让支持它的客户端免一次"文本里抠 JSON"
+    if structured {
+        out["structuredContent"] = payload;
+    }
+    out
 }
 
 /// 工具执行失败的 MCP 错误载荷（协议层仍 200，isError: true——MCP 语义：
@@ -443,9 +543,24 @@ fn tool_err(e: &RfcError) -> Value {
     })
 }
 
+/// 版本协商（规范语义）：请求版本受支持则回显，否则回落到本服最新支持版本。
+/// 客户端收到不认识的回落版本应自行断开——绝不假装说客户端请求的版本。
+fn negotiate_version(requested: Option<&str>) -> &'static str {
+    requested
+        .and_then(|v| PROTOCOL_VERSIONS.iter().find(|p| **p == v))
+        .copied()
+        .unwrap_or(PROTOCOL_LATEST)
+}
+
+/// 该协商版本是否附带 structuredContent（ISO 日期串字典序比较）
+fn supports_structured(version: &str) -> bool {
+    version >= STRUCTURED_CONTENT_SINCE
+}
+
 /// `POST /mcp` 入口：解析单条 JSON-RPC 消息并分发。
 pub async fn mcp_handler(
     axum::extract::State(state): axum::extract::State<SharedState>,
+    headers: axum::http::HeaderMap,
     body: Result<axum::Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(axum::Json(msg)) = body else {
@@ -472,13 +587,13 @@ pub async fn mcp_handler(
         "initialize" => rpc_result(
             id,
             json!({
-                "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL_VERSION),
+                "protocolVersion": negotiate_version(params.get("protocolVersion").and_then(|v| v.as_str())),
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": {
                     "name": "sap-for-agents",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
-                "instructions": "SAP NWRFC→REST gateway as tools. New session? Start with list_registry_apis (cross-session memory of agent-built APIs), then get_gateway_info. Workflow for new work: search_functions → get_function_interface → get_function_doc → invoke_rfc. Parameter names are UPPERCASE. Code edits: use the REST API (see /agents.md)."
+                "instructions": "SAP NWRFC→REST gateway as tools. New session? Start with list_registry_apis (cross-session memory of agent-built APIs), then get_gateway_info. Workflow for new work: search_functions → get_function_interface → get_function_doc → invoke_rfc. Dev loop after writing code: syntax_check → run_aunit → run_atc (quality gate) → cts_manage (transport). Parameter names are UPPERCASE. Package-level export/import: use the REST API (see /agents.md)."
             }),
         ),
         "ping" => rpc_result(id, json!({})),
@@ -486,8 +601,14 @@ pub async fn mcp_handler(
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            // 无状态模式没有会话记忆：按请求头重新协商（2025-06-18 规范；
+            // 头缺失按回落版本处理，宽松向前）
+            let header_ver = headers
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok());
+            let structured = supports_structured(negotiate_version(header_ver));
             match call_tool(state, name, args).await {
-                Ok(payload) => rpc_result(id, tool_ok(payload)),
+                Ok(payload) => rpc_result(id, tool_ok(payload, structured)),
                 Err(e) => rpc_result(id, tool_err(&e)),
             }
         }
@@ -717,6 +838,39 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             })
             .await?;
             Ok(json!({ "table": resp_table, "count": rows.len(), "rows": rows }))
+        }
+        "objects_search" => {
+            let sys = tool_system(&state, &args)?;
+            let q: crate::explore::SearchQuery =
+                parse_args("objects_search", strip_protocol_keys(&args))?;
+            let resp = crate::explore::objects_search_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::extract::Query(q),
+            )
+            .await?;
+            debug_resp_json(resp).await
+        }
+        "grep_source" => {
+            let sys = tool_system(&state, &args)?;
+            let body: crate::navigate::GrepBody =
+                parse_args("grep_source", strip_protocol_keys(&args))?;
+            let resp = crate::navigate::objects_grep_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::Json(body),
+            )
+            .await?;
+            debug_resp_json(resp).await
+        }
+        "read_table_osql" => {
+            let sys = tool_system(&state, &args)?;
+            let body: crate::explore::OsqlBody =
+                parse_args("read_table_osql", strip_protocol_keys(&args))?;
+            let resp = crate::explore::table_osql_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::Json(body),
+            )
+            .await?;
+            debug_resp_json(resp).await
         }
         "list_dumps" => {
             let sys = tool_system(&state, &args)?;
@@ -1006,6 +1160,111 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             };
             let issues = crate::objects::syntax_check(adt, &base, &source).await?;
             Ok(json!({ "type": otype, "name": name, "count": issues.len(), "issues": issues }))
+        }
+        "run_abap" => {
+            let sys = tool_system(&state, &args)?;
+            // REST 侧由路径守卫拦（*/abap/run 创建即写），MCP 同规内联拦
+            ensure_not_read_only(&sys, "abap run（临时 classrun 类创建即写）")?;
+            let body: crate::run::RunBody = parse_args("run_abap", strip_protocol_keys(&args))?;
+            let resp = crate::run::abap_run_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::Json(body),
+            )
+            .await?;
+            debug_resp_json(resp).await
+        }
+        "run_aunit" => {
+            let sys = tool_system(&state, &args)?;
+            // junit4/raw 是 CI 透传格式（非 JSON 响应），MCP 恒用解析后的 JSON；
+            // 剥掉 format 让其回落默认 json
+            let mut a = strip_protocol_keys(&args);
+            if let Some(m) = a.as_object_mut() {
+                m.remove("format");
+            }
+            let body: crate::checks::AunitBody = parse_args("run_aunit", a)?;
+            let resp = crate::checks::aunit_run_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::Json(body),
+            )
+            .await?;
+            debug_resp_json(resp).await
+        }
+        "run_atc" => {
+            let sys = tool_system(&state, &args)?;
+            let body: crate::checks::AtcBody = parse_args("run_atc", strip_protocol_keys(&args))?;
+            let resp = crate::checks::atc_run_handler(
+                crate::systems::Sap(std::sync::Arc::clone(&sys)),
+                axum::Json(body),
+            )
+            .await?;
+            debug_resp_json(resp).await
+        }
+        "cts_manage" => {
+            let sys = tool_system(&state, &args)?;
+            let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
+            let action = req_str(&args, "action")?;
+            let resp = match action.as_str() {
+                // 读动作放行；建/改/放行/删与 REST 路径守卫同规（/cts/ 写域全拦）
+                "list" => {
+                    let q: crate::cts::ListQuery =
+                        parse_args("cts_manage", strip_protocol_keys(&args))?;
+                    crate::cts::list_requests_handler(sap, axum::extract::Query(q)).await?
+                }
+                "get" => {
+                    let number = req_str(&args, "number")?;
+                    crate::cts::get_request_handler(sap, axum::extract::Path(number)).await?
+                }
+                "create" => {
+                    ensure_not_read_only(&sys, "CTS 建传输请求")?;
+                    let body: crate::cts::CreateBody =
+                        parse_args("cts_manage", strip_protocol_keys(&args))?;
+                    crate::cts::create_request_handler(sap, axum::Json(body)).await?
+                }
+                "update" => {
+                    ensure_not_read_only(&sys, "CTS 改传输请求描述")?;
+                    let number = req_str(&args, "number")?;
+                    let body: crate::cts::UpdateBody =
+                        parse_args("cts_manage", strip_protocol_keys(&args))?;
+                    crate::cts::update_request_handler(
+                        sap,
+                        axum::extract::Path(number),
+                        axum::Json(body),
+                    )
+                    .await?
+                }
+                "release" | "delete" => {
+                    ensure_not_read_only(&sys, "CTS 放行/删除传输请求")?;
+                    let number = req_str(&args, "number")?;
+                    let q: crate::cts::ReleaseQuery =
+                        parse_args("cts_manage", strip_protocol_keys(&args))?;
+                    if action == "release" {
+                        crate::cts::release_request_handler(
+                            sap,
+                            axum::extract::Path(number),
+                            axum::extract::Query(q),
+                        )
+                        .await?
+                    } else {
+                        crate::cts::delete_request_handler(
+                            sap,
+                            axum::extract::Path(number),
+                            axum::extract::Query(q),
+                        )
+                        .await?
+                    }
+                }
+                other => {
+                    return Err(RfcError {
+                        code: -1,
+                        status: 400,
+                        message: format!(
+                        "未知 cts_manage action: {other}（create/list/get/update/release/delete）"
+                    ),
+                        key: "MCP_ARG_INVALID".into(),
+                    })
+                }
+            };
+            debug_resp_json(resp).await
         }
         "debug_manage" => {
             let sys = tool_system(&state, &args)?;
@@ -1358,6 +1617,44 @@ fn req_str(args: &Value, key: &str) -> Result<String, RfcError> {
         })
 }
 
+/// 剥掉协议级键（action/system）后交反序列化——这些键属于工具面，
+/// 不属于目标 REST body 的形状
+fn strip_protocol_keys(args: &Value) -> Value {
+    let mut a = args.clone();
+    if let Some(m) = a.as_object_mut() {
+        m.remove("action");
+        m.remove("system");
+    }
+    a
+}
+
+/// 工具参数 → REST body 反序列化（错误统一 400 MCP_ARG_INVALID，可自纠错）
+fn parse_args<T: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<T, RfcError> {
+    serde_json::from_value(args).map_err(|e| RfcError {
+        code: -1,
+        status: 400,
+        message: format!("{tool} arguments: {e}"),
+        key: "MCP_ARG_INVALID".into(),
+    })
+}
+
+/// 只读分级：REST 侧由路径守卫拦（*/abap/run、/cts/ 写域、批量激活），
+/// MCP 逐工具同规内联拦——/mcp 路由本身刻意不在只读守卫范围（执行面）
+fn ensure_not_read_only(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    what: &str,
+) -> Result<(), RfcError> {
+    if sys.read_only || crate::settings::current().read_only {
+        return Err(RfcError {
+            code: -1,
+            status: 403,
+            message: format!("只读模式已启用（read_only），{what} 被禁用"),
+            key: "READ_ONLY".into(),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,6 +1678,14 @@ mod tests {
             "get_gateway_info",
             "list_registry_apis",
             "syntax_check",
+            // 开发闭环补齐（v0.28）：执行 → 测试 → 质量门 → 传输
+            "run_abap",
+            "run_aunit",
+            "run_atc",
+            "cts_manage",
+            "objects_search",
+            "grep_source",
+            "read_table_osql",
         ] {
             assert!(names.contains(&expected), "缺少工具 {expected}");
         }
@@ -1399,8 +1704,36 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_constant_is_streamable_http() {
-        // 2025-03-26 引入 Streamable HTTP；无状态模式是其合法子集
-        assert_eq!(PROTOCOL_VERSION, "2025-03-26");
+    fn protocol_negotiation_echoes_supported_and_falls_back() {
+        // 白名单内回显（2025-03-26 = Streamable HTTP 引入版）
+        assert_eq!(negotiate_version(Some("2025-03-26")), "2025-03-26");
+        assert_eq!(negotiate_version(Some("2025-06-18")), "2025-06-18");
+        // 未来/更老版本与缺失：回落本服最新支持版本，由客户端决定去留——
+        // 绝不假装说客户端请求的版本
+        assert_eq!(negotiate_version(Some("2026-07-28")), PROTOCOL_LATEST);
+        assert_eq!(negotiate_version(Some("2024-11-05")), PROTOCOL_LATEST);
+        assert_eq!(negotiate_version(None), PROTOCOL_LATEST);
+    }
+
+    #[test]
+    fn structured_content_gated_on_negotiated_version() {
+        // ISO 日期串字典序即时间序
+        assert!(supports_structured("2025-06-18"));
+        assert!(!supports_structured("2025-03-26"));
+    }
+
+    #[test]
+    fn tool_ok_carries_structured_content_alongside_text() {
+        let payload = json!({ "ok": true, "count": 1 });
+        let s = tool_ok(payload.clone(), true);
+        assert_eq!(s["isError"], false);
+        assert_eq!(s["structuredContent"], payload, "结构化通道携带原载荷");
+        assert!(
+            s["content"][0]["text"].is_string(),
+            "text 通道保留（老客户端/人类可读）"
+        );
+        // 老协商版本不出现 structuredContent 键（而非 null）
+        let plain = tool_ok(payload, false);
+        assert!(plain.get("structuredContent").is_none());
     }
 }

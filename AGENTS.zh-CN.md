@@ -73,7 +73,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 想要本网关的机器可读 OpenAPI 规范 | `GET /openapi.json`（公开免鉴权） |
 | 想要**按 BAPI 生成类型化 operation** 的规范（参数/类型/字段全展开） | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
 | 改函数前想知道**谁在调用它**（where-used 引用查询） | `GET /api/functions/{name}/where-used` |
-| 你是 MCP 客户端（Claude 等）——把网关挂载为 MCP 工具服务器 | `POST /mcp`（Streamable HTTP 无状态） |
+| 你是 MCP 客户端（Claude 等）——把网关挂载为 MCP 工具服务器 | `POST /mcp`（Streamable HTTP 无状态；协议 2025-03-26/2025-06-18，后者带结构化工具输出） |
 | 想知道**任意对象被谁引用**（class / intf / prog / tabl / stru / cds / func，ADT where-used） | `GET /api/objects/{type}/{name}/where-used` |
 | 想看对象**结构大纲**（方法/类型/起止行号，免拉整文件） | `GET /api/objects/{type}/{name}/outline` |
 | 想看类/接口的**继承树**（父类/接口与子类/实现类） | `GET /api/objects/{type}/{name}/hierarchy` |
@@ -958,6 +958,7 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 ```
 
 - MCP 镜像工具已随版发布：`navigate_object`（`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`）、`batch_activate` 与 `format_abap`。
+- §12 的端点同样有 MCP 镜像（面向 MCP-only 客户端的 写→测→质量门→传输 闭环）：`run_abap`、`run_aunit`（恒为解析后 JSON——junit4/raw 仅 REST）、`run_atc`、`cts_manage`（`action`: create/list/get/update/release/delete；写动作遵守 `read_only`），另有探索工具 `objects_search`、`grep_source`、`read_table_osql`。
 - 只读分级：`where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` 与 `GET /api/cts/requests` 在 `read_only` 部署放行；`POST /api/objects/activate` 与 `PUT /api/cts/requests/{tr}` 返回 `403 READ_ONLY`。
 
 ### 16. abapGit 仓库（git ⇄ SAP 经持久桥同步）

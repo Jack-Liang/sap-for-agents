@@ -1496,6 +1496,68 @@ mod tests {
         String::from_utf8_lossy(&bytes).to_string()
     }
 
+    /// POST /mcp 一次 JSON-RPC 往返（helper：MCP e2e 测试用）
+    async fn mcp_roundtrip(state: &SharedState, body: &str) -> serde_json::Value {
+        let resp = app(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = body_string(resp.into_body()).await;
+        serde_json::from_str(&body).expect("MCP 响应应为合法 JSON")
+    }
+
+    #[tokio::test]
+    async fn mcp_negotiates_protocol_and_lists_dev_loop_tools() {
+        // ① 客户端请求未来版本 → 回落本服最新支持版本（不假装说客户端的版本）
+        let v = mcp_roundtrip(
+            &test_state(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}"#,
+        )
+        .await;
+        assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(v["result"]["serverInfo"]["name"], "sap-for-agents");
+
+        // ② 白名单内回显（2025-03-26 = Streamable HTTP 引入版，老客户端继续可用）
+        let v = mcp_roundtrip(
+            &test_state(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+        )
+        .await;
+        assert_eq!(v["result"]["protocolVersion"], "2025-03-26");
+
+        // ③ tools/list 带上开发闭环工具（写→测→质量门→传输）
+        let v = mcp_roundtrip(
+            &test_state(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+        )
+        .await;
+        let names: Vec<&str> = v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for expected in [
+            "run_abap",
+            "run_aunit",
+            "run_atc",
+            "cts_manage",
+            "objects_search",
+            "grep_source",
+            "read_table_osql",
+        ] {
+            assert!(names.contains(&expected), "tools/list 缺少 {expected}");
+        }
+    }
+
     #[tokio::test]
     async fn health_returns_ok() {
         let resp = static_app()

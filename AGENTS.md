@@ -73,7 +73,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Want a machine-readable OpenAPI spec of this gateway | `GET /openapi.json` (public) |
 | Want a spec with **typed operations per BAPI** (params/types/fields expanded) | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
 | Want to know **who calls a function** before editing it (where-used) | `GET /api/functions/{name}/where-used` |
-| You are an MCP client (Claude etc.) — mount the gateway as an MCP tool server | `POST /mcp` (Streamable HTTP, stateless) |
+| You are an MCP client (Claude etc.) — mount the gateway as an MCP tool server | `POST /mcp` (Streamable HTTP, stateless; protocol 2025-03-26/2025-06-18, structured tool output on the latter) |
 | Want to know **who uses ANY object** (class / intf / prog / table / stru / CDS / func) | `GET /api/objects/{type}/{name}/where-used` |
 | Want an object's **structural outline** (methods / types / line ranges, without full source) | `GET /api/objects/{type}/{name}/outline` |
 | Want a class/interface **inheritance hierarchy** (supertypes & subtypes) | `GET /api/objects/{type}/{name}/hierarchy` |
@@ -963,6 +963,7 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 ```
 
 - MCP mirrors ship as `navigate_object` (`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`), `batch_activate`, and `format_abap`.
+- §12's endpoints mirror to MCP as well (the write→test→quality→transport loop for MCP-only clients): `run_abap`, `run_aunit` (always parsed JSON — junit4/raw are REST-only), `run_atc`, `cts_manage` (`action`: create/list/get/update/release/delete; write actions honor `read_only`), plus exploration tools `objects_search`, `grep_source`, `read_table_osql`.
 - Read-only rules: `where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` and `GET /api/cts/requests` are allowed on `read_only` deployments; `POST /api/objects/activate` and `PUT /api/cts/requests/{tr}` return `403 READ_ONLY`.
 
 ### 16. abapGit repos (git ⇄ SAP sync via the persistent bridge)

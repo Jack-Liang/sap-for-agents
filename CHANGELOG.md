@@ -4,6 +4,39 @@
 新版本发布时在对应位置追加一节，格式与既有条目保持一致。
 历史版本（v0.4.x–v0.9.x）的发布说明较简短，原文照录。
 
+## [v0.27.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.27.0) — MCP 开发闭环七工具 + 协议 2025-06-18 + 表读防 dump（2026-12-18）
+
+MCP-only 客户端（Claude Desktop 等）此前在「写完代码」之后断链——本版把 写→测→质量门→传输 的闭环补齐，同时升级协议面并根治 `/api/table/read` 的对端 dump。全部 888q 真机实证。
+
+### MCP 工具面：开发闭环七工具（26 → 33）
+
+- **`run_abap`**（`/api/abap/run` 镜像）：临时 classrun 跑 ABAP 片段，读 `read_only` 拦截（临时类创建即写）。
+- **`run_aunit`**（`/api/tests/aunit`）：ABAP Unit，恒为解析后 JSON——junit4/raw 是 CI 透传格式，仅 REST。
+- **`run_atc`**（`/api/atc/run`）：ATC 质量门。
+- **`cts_manage`**（`/api/cts/requests*`）：create/list/get/update/release/delete 六动作聚合（仿 `repo_manage` 模式）；list/get 放行，写动作遵守 `read_only`。
+- **`objects_search` / `grep_source` / `read_table_osql`**：跨类型对象快搜、包/对象清单源码 grep、OpenSQL 数据预览（池表与 JOIN，补 `read_table` 读不了的面）。
+- 全部复用 REST handler（run/checks/explore/navigate/cts 五模块 handler+body 转 pub，22 处可见性调整）——同一代码路径，行为与 REST 完全一致，零逻辑复制。
+
+### MCP 协议面：2025-03-26 / 2025-06-18 双版本
+
+- **版本协商修复**：原实现盲目回显客户端请求的任意版本（规范违规——2026 版客户端会误判服务端说新协议）。现改为白名单回显 + 回落 `2025-06-18`，客户端自行决定去留。
+- **structuredContent**（2025-06-18）：`tools/call` 成功结果在 text 通道外附带结构化载荷；无状态模式按 `MCP-Protocol-Version` 请求头逐请求判定，头缺失宽松向前。
+- `initialize` 的 `instructions` 补开发闭环工作流指引。
+
+### `/api/table/read` 防_dump：WHERE 调用前预检 + 失败参数留档
+
+888q 实证根因：RFC_READ_TABLE 新版走 **Open SQL strict mode**（SAP Note 382318），动态 WHERE（OPTIONS）里的字面量类型错误直接对端 dump（`SAPSQL_PARSE_ERROR @ SAPLSDTX`，15 起，多为 shell 吃掉单引号）。
+
+- **调用前预检**（`WHERE_STRICT_MODE` 400，调用不发出）：按 DDIC 列类型精确判定——`DATUM = 20261210`（日期列）拦并给修复建议，`PRICE > 100`（INT 列）放行，`UNAME = ERNAM`（列对列）放行；无字段清单时退化为结构检查（引号配平/跨行拼接、子查询、悬空运算符），不误杀。错误消息自带修复形态（`LYTST → 'LYTST'`），AI 可自纠错。
+- **失败参数留档**：`discovery::read_table` 失败路径 WARN 全参数（table/fields/where_clauses/rowcount + err）；`table_osql_handler` 超时与非 2xx 路径 WARN SQL 与响应摘要——与 ST22 对时定位。
+- 覆盖 REST + MCP + 内部薄封装（单点 `discovery::read_table` 生效）。
+
+### 其他
+
+- 仓库链接更名：`sap-for-agents-plugin` → [sap-for-agents-skills](https://github.com/Jack-Liang/sap-for-agents-skills)（README 双语 + RELEASING 同步步骤改为 Agent Skills 布局与 gateway_version 机制）。
+- Agent Skill 快照同步发布（skill 0.4.1，`gateway_version: 0.27.0`）。
+- 单测 370 → 375（协商/structuredContent/manifest 锁定/e2e/WHERE 预检 5 组）。
+
 ## [v0.26.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v0.26.0) — 统一发版：单对象 abapGit 导出/导入 + repos 插件 + 激活根治（2026-12-08）
 
 单对象粒度的 abapGit 序列化往返 + git ⇄ SAP 仓库同步面 + 「写完不激活」根治 + 插件架构地基。四块一个 minor 交付（26 从未发版，v0.26.0 号合法）。

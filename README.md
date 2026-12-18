@@ -11,7 +11,7 @@ An AI-native SAP gateway: a long-running HTTP service that lets AI agents — an
 
 The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 
-> **ZCode plugin**: [Jack-Liang/sap-for-agents-plugin](https://github.com/Jack-Liang/sap-for-agents-plugin) — packages this gateway as a ZCode plugin (AI skill docs: guided setup, full endpoint reference, ABAP object write orchestration). Install and go — no manual doc-feeding needed.
+> **Agent Skill**: [Jack-Liang/sap-for-agents-skills](https://github.com/Jack-Liang/sap-for-agents-skills) — packages this gateway as an Agent Skill for any supporting AI coding tool (Claude Code, Codex CLI, Cursor, …; skill docs: guided setup, full endpoint reference, ABAP object write orchestration). Install and go — no manual doc-feeding needed.
 
 ![Web UI of the gateway: the agents.md link to paste into your AI, a connectivity check, and the endpoint lists](docs/images/demo.jpg)
 

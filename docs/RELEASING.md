@@ -22,7 +22,7 @@
    lib /def:sapnwrfc.def /machine:x64 /out:nwrfcsdk\lib\windows-x86_64\sapnwrfc.lib
    cargo build --release
    ```
-6. If endpoints, behaviors, or the setup flow changed, sync the ZCode plugin snapshot in [Jack-Liang/sap-for-agents-plugin](https://github.com/Jack-Liang/sap-for-agents-plugin): update its `references/` docs against the new gateway version, bump the plugin version, and release there too — the plugin's bundled docs are a point-in-time snapshot and drift until synced (the gateway's live `/agents.md` mitigates this, but the snapshot is what fresh installs see).
+6. If endpoints, behaviors, or the setup flow changed, sync the Agent Skill snapshot in [Jack-Liang/sap-for-agents-skills](https://github.com/Jack-Liang/sap-for-agents-skills): update its `skills/sap-for-agents/references/` docs against the new gateway version, bump the `gateway_version` marker in SKILL.md (and the skill version in its README changelog), and push there too — the skill's bundled docs are a point-in-time snapshot and drift until synced (the gateway's live `/agents.md` mitigates this, but the snapshot is what fresh installs see).
 
 > CI workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml). Changes to [build.rs](../build.rs) let the `SAP_SDK_DIR` environment variable point to any SDK install directory, for use with Docker / CI / custom paths.
 > After the workflow goes green: `gh release edit vX.Y.Z --title "…" --notes-file <file>` to replace the generated notes with the CHANGELOG section, and verify the five platform assets.

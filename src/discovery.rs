@@ -678,6 +678,62 @@ pub fn read_table(
     rowcount: u32,
     delimiter: char,
 ) -> Result<Vec<HashMap<String, String>>, RfcError> {
+    // 调用前预检（SAP Note 382318：新版 RFC_READ_TABLE 走 Open SQL strict mode，
+    // 字面量类型错误/子查询在对端直接 dump——SAPSQL_PARSE_ERROR @ SAPLSDTX，
+    // 888q 实证）。字段清单走元数据缓存（每表首次 DDIC 拉取后常驻），拉不到
+    // 就退化为结构检查（引号配平 + 子查询），不因预检堵死读取。
+    let field_types: Option<std::collections::HashMap<String, i32>> =
+        meta.get_type_fields(conn, table).ok().map(|fs| {
+            fs.into_iter()
+                .map(|f| (f.name.to_uppercase(), f.type_))
+                .collect()
+        });
+    if let Err(e) = validate_where_for_rfc(table, field_types.as_ref(), where_clauses) {
+        tracing::warn!(
+            table = %table,
+            where_clauses = ?where_clauses,
+            err = %e.message,
+            "WHERE 预检拦截，SAP 侧 dump 已避免"
+        );
+        return Err(e);
+    }
+    // 参数留档：RFC_READ_TABLE 的动态 WHERE（OPTIONS）非法时对端直接 dump
+    // （SAPSQL_PARSE_ERROR @ SAPLSDTX「parsing a dynamic entry」，888q 实证），
+    // 失败时把完整参数写进日志，才能跟 ST22 对时定位是哪次调用炸的
+    match read_table_inner(
+        meta,
+        conn,
+        table,
+        fields,
+        where_clauses,
+        rowcount,
+        delimiter,
+    ) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            tracing::warn!(
+                table = %table,
+                fields = ?fields,
+                where_clauses = ?where_clauses,
+                rowcount = rowcount,
+                err_key = %e.key,
+                err = %e.message,
+                "RFC_READ_TABLE 失败，查表参数留档（与 ST22 dump 对时用）"
+            );
+            Err(e)
+        }
+    }
+}
+
+fn read_table_inner(
+    meta: &crate::metadata::MetadataCache,
+    conn: &RfcConnection,
+    table: &str,
+    fields: &[String],
+    where_clauses: &[String],
+    rowcount: u32,
+    delimiter: char,
+) -> Result<Vec<HashMap<String, String>>, RfcError> {
     let base_inputs = HashMap::from([
         (
             "QUERY_TABLE".to_string(),
@@ -779,6 +835,235 @@ pub fn read_table(
         }
         Err(e) => Err(e),
     }
+}
+
+// ========================================================================
+// WHERE 预检：RFC_READ_TABLE 专属（调用前拦截 strict-mode 必炸片段）
+// ========================================================================
+
+/// RFC_READ_TABLE 数值类 RFCTYPE（字面量可不带引号的列类型）：
+/// BCD/FLOAT/INT/INT2/INT1/INT8（值见 ffi::rfctype）
+const RFC_TYPES_NUMERIC: &[i32] = &[2, 7, 8, 9, 10, 31];
+
+/// WHERE 分词：单引号字面量整体成词（`''` 是字面量内的转义单引号），
+/// 括号独立成词，空白分隔。返回 None = 存在未闭合的单引号。
+fn tokenize_where(fragment: &str) -> Option<Vec<String>> {
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut chars = fragment.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                if !cur.is_empty() {
+                    toks.push(std::mem::take(&mut cur));
+                }
+                let mut lit = String::from("'");
+                loop {
+                    match chars.next() {
+                        Some('\'') => {
+                            if chars.peek() == Some(&'\'') {
+                                lit.push('\'');
+                                chars.next();
+                                lit.push('\'');
+                            } else {
+                                lit.push('\'');
+                                break;
+                            }
+                        }
+                        Some(ch) => lit.push(ch),
+                        None => return None, // 未闭合
+                    }
+                }
+                toks.push(lit);
+            }
+            '(' | ')' => {
+                if !cur.is_empty() {
+                    toks.push(std::mem::take(&mut cur));
+                }
+                toks.push(c.to_string());
+            }
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    toks.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    Some(toks)
+}
+
+fn where_precheck_err(detail: String) -> RfcError {
+    RfcError {
+        code: -1,
+        status: 400,
+        message: format!(
+            "WHERE 预检未过，调用未发出（RFC_READ_TABLE 走 Open SQL strict mode，\
+             这类片段对端必 dump：SAPSQL_PARSE_ERROR，见 SAP Note 382318）：{detail}"
+        ),
+        key: "WHERE_STRICT_MODE".into(),
+    }
+}
+
+fn is_quoted(tok: &str) -> bool {
+    tok.starts_with('\'')
+}
+
+/// 裸标识符（可能是列名）：字母/下划线/斜杠开头（SAP 命名空间带 `/`）
+fn is_identifier(tok: &str) -> bool {
+    !is_quoted(tok)
+        && tok
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '/')
+}
+
+/// 裸数字字面量（可带符号/小数点）
+fn is_numeric_literal(tok: &str) -> bool {
+    !is_quoted(tok)
+        && !tok.is_empty()
+        && tok
+            .strip_prefix(['-', '+'])
+            .unwrap_or(tok)
+            .chars()
+            .all(|c| c.is_ascii_digit())
+}
+
+/// 比较运算符（符号与 ABAP 词形都认；IN 的操作数是括号列表）
+fn is_cmp_op(tok: &str) -> bool {
+    matches!(
+        tok.to_ascii_uppercase().as_str(),
+        "=" | "EQ"
+            | "<>"
+            | "NE"
+            | "!="
+            | ">"
+            | "GT"
+            | "<"
+            | "LT"
+            | ">="
+            | "GE"
+            | "<="
+            | "LE"
+            | "LIKE"
+            | "IN"
+    )
+}
+
+/// 校验一个裸操作数（IN 列表项或普通操作数）：
+/// - 字母类裸 token：不在字段清单里 → 疑似被 shell 吃掉引号的字面量（有清单才判，
+///   无清单不敢误杀列对列比较）
+/// - 数字类裸 token：按左近列的 RFCTYPE 判——非数值列的数字必须带引号
+///   （`DATUM = 20261210` 即 888q 实证的 dump 形态）
+fn check_bare_operand(
+    operand: &str,
+    column: Option<&str>,
+    field_types: Option<&std::collections::HashMap<String, i32>>,
+    fragment_for_msg: &str,
+) -> Result<(), RfcError> {
+    if is_quoted(operand) {
+        return Ok(());
+    }
+    if is_numeric_literal(operand) {
+        if let (Some(fields), Some(col)) = (field_types, column) {
+            let quoted_needed = fields
+                .get(col)
+                .map(|t| !RFC_TYPES_NUMERIC.contains(t))
+                .unwrap_or(false);
+            if quoted_needed {
+                return Err(where_precheck_err(format!(
+                    "`{fragment_for_msg}` 里 `{operand}`：列 {col} 不是数值列，\
+                     字面量必须带单引号（如 {col} = '{operand}'）"
+                )));
+            }
+        }
+        return Ok(());
+    }
+    // 字母类裸 token：只判“长得像标识符/字面量”的（跳过逗号等标点——
+    // 列表分隔符不是操作数）
+    if is_identifier(operand) {
+        if let Some(fields) = field_types {
+            let up = operand.to_uppercase();
+            if !fields.contains_key(&up) {
+                return Err(where_precheck_err(format!(
+                    "`{fragment_for_msg}` 里裸 token `{operand}` 不是目标表的字段——\
+                     像是被 shell 吃掉引号的字面量。修复：{operand} → '{operand}'\
+                     （curl -d 外层用双引号包 JSON，或按 shell 规则转义单引号）"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`read_table`] 的调用前 WHERE 预检。纯函数，单测锁定。
+///
+/// 拦截 strict mode 下必炸（对端 dump）的形态：
+/// - 未闭合的单引号（跨行拼接后整体判定——长条件被 [`where_lines`] 切块，
+///   引号可能跨块，逐片段判会误杀）
+/// - 子查询（Note 382318 注入检查：不允许，激活访问规则后强制）
+/// - 运算符后缺操作数
+/// - 裸字面量（按字段类型精确判定；无字段清单时退化为只做结构检查）
+pub fn validate_where_for_rfc(
+    _table: &str,
+    field_types: Option<&std::collections::HashMap<String, i32>>,
+    where_clauses: &[String],
+) -> Result<(), RfcError> {
+    let joined = where_clauses
+        .iter()
+        .filter(|w| !w.trim().is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.is_empty() {
+        return Ok(());
+    }
+    let Some(toks) = tokenize_where(&joined) else {
+        return Err(where_precheck_err(
+            "WHERE 存在未闭合的单引号（字面量被截断）".into(),
+        ));
+    };
+    if toks.iter().any(|t| t.eq_ignore_ascii_case("SELECT")) {
+        return Err(where_precheck_err(
+            "WHERE 里不允许子查询（RFC_READ_TABLE 注入检查，SAP Note 382318）".into(),
+        ));
+    }
+    let mut i = 0;
+    while i < toks.len() {
+        if !is_cmp_op(&toks[i]) {
+            i += 1;
+            continue;
+        }
+        // 列名 = 运算符左侧最近的标识符（跳过 NOT 等关键字）
+        let column = toks[..i]
+            .iter()
+            .rev()
+            .find(|t| is_identifier(t))
+            .map(|s| s.to_uppercase());
+        let frag = joined.as_str();
+        // IN (...)：括号内逐项检查
+        if toks.get(i + 1).map(|t| t == "(").unwrap_or(false) {
+            let mut j = i + 2;
+            while j < toks.len() && toks[j] != ")" {
+                check_bare_operand(&toks[j], column.as_deref(), field_types, frag)?;
+                j += 1;
+            }
+            i = j + 1;
+            continue;
+        }
+        let Some(operand) = toks.get(i + 1) else {
+            return Err(where_precheck_err(format!(
+                "`{frag}`：运算符 `{}` 后缺少操作数",
+                toks[i]
+            )));
+        };
+        check_bare_operand(operand, column.as_deref(), field_types, frag)?;
+        i += 2;
+    }
+    Ok(())
 }
 
 // ========================================================================
@@ -1697,5 +1982,102 @@ mod tests {
         let rows = parse_delimited_rows(&wa_space, "DATA", "WA", &fields, ' ', true);
         assert_eq!(rows[0]["MANDT"], "001");
         assert_eq!(rows[0]["CCCATEGORY"], "");
+    }
+
+    // ================= WHERE 预检（validate_where_for_rfc） =================
+
+    use super::validate_where_for_rfc;
+    use std::collections::HashMap;
+
+    fn fields(map: &[(&str, i32)]) -> Option<HashMap<String, i32>> {
+        Some(
+            map.iter()
+                .map(|(n, t)| ((*n).to_string(), *t))
+                .collect::<HashMap<_, _>>(),
+        )
+    }
+
+    /// 888q 实证的 dump 形态：shell 吃掉引号 → 裸字面量
+    #[test]
+    fn where_precheck_catches_quote_stripped_literal() {
+        let f = fields(&[("UNAME", 0), ("DATUM", 1)]);
+        // 字母类裸 token 不是字段 → 拒
+        let e = validate_where_for_rfc("SNAP", f.as_ref(), &["UNAME = LYTST".into()]).unwrap_err();
+        assert_eq!(e.key, "WHERE_STRICT_MODE");
+        assert_eq!(e.status, 400);
+        assert!(
+            e.message.contains("LYTST"),
+            "报错要点名裸 token: {}",
+            e.message
+        );
+        // 日期列裸数字 → 拒（DATUM = '20261210' 才对）
+        let e =
+            validate_where_for_rfc("SNAP", f.as_ref(), &["DATUM = 20261210".into()]).unwrap_err();
+        assert!(e.message.contains("20261210"), "{}", e.message);
+    }
+
+    #[test]
+    fn where_precheck_passes_legal_forms() {
+        let f = fields(&[("UNAME", 0), ("DATUM", 1), ("PRICE", 8), ("ERNAM", 0)]);
+        for w in [
+            vec!["UNAME = 'LYTST'"],
+            vec!["DATUM = '20261210'"],
+            vec!["PRICE > 100"],           // INT 列裸数字合法
+            vec!["PRICE BETWEEN 1 AND 5"], // BETWEEN 首操作数合法
+            vec!["UNAME = ERNAM"],         // 列对列（都在字段清单）
+            vec!["UNAME LIKE 'A%'"],
+            vec!["UNAME IN ('A', 'B')"],
+            vec!["UNAME EQ 'X' AND DATUM <> '20260101'"], // ABAP 词形运算符
+            vec![],                                       // 无条件
+            vec!["   "],                                  // 全空白片段
+        ] {
+            let clauses: Vec<String> = w.iter().map(|s| s.to_string()).collect();
+            assert!(
+                validate_where_for_rfc("T", f.as_ref(), &clauses).is_ok(),
+                "合法形态被误杀: {clauses:?}"
+            );
+        }
+    }
+
+    /// 无字段清单（DDIC 拉不到）→ 退化为结构检查，不误杀可能的合法片段
+    #[test]
+    fn where_precheck_degrades_without_field_types() {
+        assert!(validate_where_for_rfc("T", None, &["UNAME = LYTST".into()]).is_ok());
+        assert!(validate_where_for_rfc("T", None, &["DATUM = 20261210".into()]).is_ok());
+        // 但结构错误仍拦
+        assert!(validate_where_for_rfc("T", None, &["A = 'X".into()]).is_err());
+        assert!(validate_where_for_rfc("T", None, &["ID IN (SELECT ID FROM T2)".into()]).is_err());
+    }
+
+    #[test]
+    fn where_precheck_structural_errors() {
+        let f = fields(&[("A", 0)]);
+        // 未闭合引号（跨片段拼接后整体判定）
+        assert!(
+            validate_where_for_rfc("T", f.as_ref(), &["A = 'XY".into(), "AND B = 'Z'".into()])
+                .is_err()
+        );
+        // 子查询
+        assert!(
+            validate_where_for_rfc("T", f.as_ref(), &["A IN (SELECT X FROM Y)".into()]).is_err()
+        );
+        // 运算符悬空
+        let e = validate_where_for_rfc("T", f.as_ref(), &["A =".into()]).unwrap_err();
+        assert!(e.message.contains("缺少操作数"), "{}", e.message);
+        // IN 列表里的裸串/裸数字同样按列类型判
+        let e = validate_where_for_rfc("T", f.as_ref(), &["A IN (1000, 2000)".into()]).unwrap_err();
+        assert!(e.message.contains("1000"), "{}", e.message);
+    }
+
+    /// 字面量内的 '' 转义不该被当成闭合
+    #[test]
+    fn where_precheck_handles_escaped_quote_in_literal() {
+        let f = fields(&[("NAME", 0)]);
+        assert!(validate_where_for_rfc(
+            "T",
+            f.as_ref(),
+            &["NAME = 'O''BRIEN' AND NAME <> ''".into()]
+        )
+        .is_ok());
     }
 }

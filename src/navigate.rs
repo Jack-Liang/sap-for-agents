@@ -1897,7 +1897,7 @@ const GREP_MAX_MATCHES_CAP: usize = 1000;
 const GREP_CONCURRENCY: usize = 6;
 
 #[derive(serde::Deserialize)]
-struct GrepBody {
+pub struct GrepBody {
     /// 要搜索的文本片段（子串匹配）
     pattern: String,
     /// 是否区分大小写（默认 false）
@@ -2013,7 +2013,7 @@ fn grep_source_lines(
     hits
 }
 
-async fn objects_grep_handler(
+pub async fn objects_grep_handler(
     sap: Sap,
     axum::Json(body): axum::Json<GrepBody>,
 ) -> Result<axum::response::Response, RfcError> {
