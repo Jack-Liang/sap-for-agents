@@ -268,6 +268,8 @@ pub fn app(state: SharedState) -> Router {
         // 远程 ABAP 调试面（v0.22）：断点/listen/栈/变量读写/步进。
         // read_only 分级：观察类放行，仅变量写被只读守卫拦（见 is_read_only_blocked）
         .merge(crate::debug::router())
+        // ADT 能力探测（v1.0.0 P0）：discovery 集合清单 → 命名能力表 + 能力门
+        .merge(crate::adt_caps::router())
         // ABAP 对象写入编排（锁→写→解锁→激活一体；replace/syntax 见 dispatcher）
         .route(
             "/api/objects/{*path}",
@@ -565,6 +567,11 @@ async fn systems_handler(
         .list()
         .iter()
         .map(|s| {
+            // ADT 能力探测（v1.0.0 P0）：只读缓存快照；缺失/过期则顺手
+            // spawn 后台补探（不阻塞本响应——卡片先出 null，下轮刷新即绿）
+            let caps = crate::adt_caps::probe_cached(&s.name);
+            crate::adt_caps::spawn_refresh(s);
+            let caps = &caps;
             serde_json::json!({
                 "name": s.name,
                 "default": default.as_ref().is_some_and(|d| Arc::ptr_eq(s, d)),
@@ -597,6 +604,11 @@ async fn systems_handler(
                 "bridge": crate::bridge::probe_cached(&s.name)
                     .flatten()
                     .map(|b| b.bridge_version),
+                // ADT 能力自述（v1.0.0 P0）：discovery 集合清单 → 命名能力表。
+                // null = 尚未探测（后台补探已触发，下轮刷新即有）；false 的
+                // 项 = 该系统 ADT 版本没有对应集合，相关端点会干净拒绝
+                "adt_capabilities": caps.as_ref().map(|c| &c.caps),
+                "platform": caps.as_ref().map(|c| c.platform),
             })
         })
         .collect();

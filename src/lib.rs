@@ -14,6 +14,7 @@
 
 pub mod abapgit_xml;
 pub mod adt;
+pub mod adt_caps;
 pub mod api;
 pub mod auth;
 pub mod bootstrap;
