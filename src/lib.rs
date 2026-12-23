@@ -20,6 +20,7 @@ pub mod auth;
 pub mod bootstrap;
 pub mod bridge;
 pub mod checks;
+pub mod cloud_readiness;
 pub mod complete;
 pub mod config;
 pub mod connection;
