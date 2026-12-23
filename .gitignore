@@ -54,3 +54,6 @@ sap_oauth_state.json
 
 # 网关运行时产物（探活输出 / 重启脚本日志与 PID——会话期文件，不入库）
 gw_*
+
+# 运行时缓存（cloudification 仓库 24h 缓存等）
+cache/
