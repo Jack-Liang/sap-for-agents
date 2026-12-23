@@ -433,7 +433,7 @@ fn ensure_writable(sap: &Sap) -> Result<(), RfcError> {
 }
 
 /// Unix 秒 → ISO 8601 UTC（SAP expiresAt 形态 yyyy-MM-ddTHH:mm:ssZ）。
-fn iso8601(unix: u64) -> String {
+pub(crate) fn iso8601(unix: u64) -> String {
     // 简易 civil-from-days（Howard Hinnant 算法）——logpoints 过期时间够用
     let days = unix / 86400;
     let secs = unix % 86400;

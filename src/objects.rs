@@ -378,6 +378,10 @@ impl XmlElem {
     pub(crate) fn parent_is(&self, parent: &str) -> bool {
         self.parents.last().map(String::as_str) == Some(parent)
     }
+    /// 全部属性 → BTreeMap（后写覆盖先写——重复属性名取末个）
+    pub(crate) fn attrs_map(&self) -> std::collections::BTreeMap<String, String> {
+        self.attrs.iter().cloned().collect()
+    }
 }
 
 /// 遍历 XML 文档，产出每个元素（Start 与 Empty 都产出）。

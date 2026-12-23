@@ -65,6 +65,7 @@ pub mod setup;
 pub mod string_utils;
 pub mod systems;
 pub mod thin_plugins;
+pub mod traces;
 pub mod transport_diff;
 pub mod version;
 
