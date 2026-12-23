@@ -327,7 +327,7 @@ pub(crate) async fn object_write_handler(
 }
 
 /// 解析 GET /api/objects/{type}/{name}/{action}[/{sub}]：
-/// 支持 `source` / `meta` / `where-used` / `outline` / `hierarchy` / `versions`
+/// 支持 `source` / `meta` / `where-used` / `outline` / `hierarchy` / `versions` / `diff`
 /// 以及两段式 `versions/{id}`（兼容带 `/NS/` 命名空间的对象名）。
 pub(crate) fn split_object_get_path(
     path: &str,
@@ -360,6 +360,7 @@ pub(crate) fn split_object_get_path(
             "context" => (prefix, "context", None),
             "messages" => (prefix, "messages", None),
             "versions" => (prefix, "versions", None),
+            "diff" => (prefix, "diff", None),
             ver_id => {
                 // 两段式 versions/{id}：剥离倒数第二段 "versions"
                 if let Some((obj_name, "versions")) = prefix.rsplit_once('/') {
@@ -405,6 +406,7 @@ pub(crate) fn split_object_get_path(
 /// - `/hierarchy`   —— 类/接口继承树（supertypes/subtypes）
 /// - `/versions`    —— 源码版本历史列表
 /// - `/versions/{id}` —— 读取指定历史版本源码
+/// - `/diff`        —— 两版本间统一 diff（?from=&to=&context=）
 pub(crate) async fn object_get_handler(
     sap: Sap,
     axum::extract::Path(path): axum::extract::Path<String>,
@@ -521,11 +523,29 @@ pub(crate) async fn object_get_handler(
             .await?;
             Ok(Json(v))
         }
+        "diff" => {
+            let sys = sap.arc();
+            let group = resolve_group_if_needed(&sys, obj_type, &name, q.group).await?;
+            let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+            let v = crate::navigate::object_version_diff(crate::navigate::VersionDiffSpec {
+                adt,
+                obj_type,
+                name: &name,
+                group: &group,
+                include: q.include.as_deref(),
+                from_sel: q.from.as_deref(),
+                to_sel: q.to.as_deref(),
+                context: q.context.unwrap_or(3),
+            })
+            .await?;
+            Ok(Json(v))
+        }
         _ => Err(RfcError {
             code: -1,
             status: 400,
-            message: "GET 仅支持 /source /meta /where-used /outline /hierarchy /versions[/{id}]"
-                .into(),
+            message:
+                "GET 仅支持 /source /meta /where-used /outline /hierarchy /versions[/{id}] /diff"
+                    .into(),
             key: "METHOD_ACTION_MISMATCH".into(),
         }),
     }
@@ -555,6 +575,15 @@ pub(crate) struct ObjectMetaQuery {
     /// /context 是否包含标准对象（CL_/IF_/CX_/BAPI*，默认 false 只聚焦 Z*/Y*）
     #[serde(default)]
     include_standard: Option<bool>,
+    /// /diff 的 from 选择器（版本 id/传输号子串/索引；缺省 = 次新）
+    #[serde(default)]
+    from: Option<String>,
+    /// /diff 的 to 选择器（缺省 = 最新）
+    #[serde(default)]
+    to: Option<String>,
+    /// /diff 上下文行数（默认 3，0–20）
+    #[serde(default)]
+    context: Option<usize>,
 }
 
 /// DELETE /api/objects/{type}/{name}[?group=&transport=] —— 删除对象。

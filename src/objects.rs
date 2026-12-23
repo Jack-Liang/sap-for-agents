@@ -203,7 +203,7 @@ impl ObjectType {
     }
 
     /// URL 段大小写：CDS/RAP/MSAG 家族用小写（A4H 816 真机实证），其余大写。
-    fn url_name(&self, name: &str) -> String {
+    pub(crate) fn url_name(&self, name: &str) -> String {
         let n = name.trim();
         let cased: String = if matches!(
             self,

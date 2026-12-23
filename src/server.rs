@@ -279,7 +279,13 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::quickfix::router())
         // 传输统一 diff（v1.0.0 P1.3）：GET /api/cts/requests/{n}/diff
         .merge(crate::transport_diff::router())
+        // 删除前检查（v1.0.0 P1.5）：POST /api/objects/delete-check（静态路由
+        // 优先于下方的 /api/objects/{*path} 通配——matchit 语义）
         // ABAP 对象写入编排（锁→写→解锁→激活一体；replace/syntax 见 dispatcher）
+        .route(
+            "/api/objects/delete-check",
+            axum::routing::post(crate::delete_check::delete_check_handler),
+        )
         .route(
             "/api/objects/{*path}",
             axum::routing::put(object_write_handler)

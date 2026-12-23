@@ -25,6 +25,7 @@ pub mod connection;
 pub mod cts;
 pub mod debug;
 pub mod debug_session;
+pub mod delete_check;
 pub mod discovery;
 pub mod dumps;
 pub mod error;

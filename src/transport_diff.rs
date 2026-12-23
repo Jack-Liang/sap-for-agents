@@ -305,7 +305,8 @@ impl VersionEntryFull {
 }
 
 /// 对象版本 feed 原文抓取（元数据 → relations/versions 链接 → feed XML）。
-async fn fetch_version_feed(
+/// navigate.rs 的版本 diff（P1.4）复用同一通道。
+pub(crate) async fn fetch_version_feed(
     adt: &crate::adt::AdtEndpoint,
     t: &DiffTarget,
 ) -> Result<Vec<VersionEntryFull>, RfcError> {
@@ -426,8 +427,64 @@ pub(crate) fn parse_versions_with_links(xml: &str) -> Vec<VersionEntryFull> {
     out
 }
 
-/// 读一个版本的源码全文（content uri）。
-async fn read_version_source(
+// ========================================================================
+// 版本条目共用通道（P1.4 版本 diff 复用）
+// ========================================================================
+
+/// 组件式入口：取一个对象的版本条目（含 link）。
+pub(crate) async fn version_entries_for(
+    adt: &crate::adt::AdtEndpoint,
+    obj_type: ObjectType,
+    name: &str,
+    group: &str,
+    include: Option<&str>,
+) -> Result<Vec<VersionEntryFull>, RfcError> {
+    let t = DiffTarget {
+        dedupe_key: String::new(),
+        obj_type,
+        name: name.to_string(),
+        group: group.to_string(),
+        include: include.and_then(|s| match s {
+            "definitions" => Some("definitions"),
+            "implementations" => Some("implementations"),
+            "testclasses" => Some("testclasses"),
+            "macros" => Some("macros"),
+            _ => None,
+        }),
+    };
+    fetch_version_feed(adt, &t).await
+}
+
+/// 选择器解析：版本 id 精确 → 传输号子串（title/link）→ 数字索引。
+pub(crate) fn resolve_version_selector(
+    entries: &[VersionEntryFull],
+    sel: &str,
+) -> Result<VersionEntryFull, RfcError> {
+    if let Some(e) = entries.iter().find(|e| e.id == sel) {
+        return Ok(e.clone());
+    }
+    let upper = sel.to_ascii_uppercase();
+    if let Some(e) = entries.iter().find(|e| e.mentions_transport(&upper)) {
+        return Ok(e.clone());
+    }
+    if let Ok(i) = sel.parse::<usize>() {
+        if i < entries.len() {
+            return Ok(entries[i].clone());
+        }
+    }
+    Err(RfcError {
+        code: -1,
+        status: 404,
+        message: format!(
+            "版本选择器 {sel:?} 未命中（id/传输号子串/索引皆不匹配；共 {} 条版本）",
+            entries.len()
+        ),
+        key: "VERSION_NOT_FOUND".into(),
+    })
+}
+
+/// 读一个版本的源码全文（content uri）——pub(crate) 供 navigate 复用。
+pub(crate) async fn read_version_source(
     adt: &crate::adt::AdtEndpoint,
     content_uri: &str,
 ) -> Result<String, RfcError> {
@@ -688,7 +745,7 @@ mod tests {
         assert_eq!(func.obj_type, ObjectType::Function);
     }
 
-    const FEED_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(crate) const FEED_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
     <id>urn:uuid:v3</id><title>v3 latest</title><updated>2026-12-03T10:00:00Z</updated>
@@ -758,5 +815,32 @@ mod tests {
             .to_string();
         assert!(patch.starts_with("--- a/zfoo"));
         assert!(patch.contains("+++ b/zfoo"));
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::tests::FEED_XML;
+    use super::*;
+
+    #[test]
+    fn selector_resolves_id_transport_and_index() {
+        let v = parse_versions_with_links(FEED_XML);
+        // id 精确
+        assert_eq!(
+            resolve_version_selector(&v, "urn:uuid:v2").unwrap().id,
+            "urn:uuid:v2"
+        );
+        // 传输号子串（link href）
+        assert_eq!(
+            resolve_version_selector(&v, "A4HK900200").unwrap().id,
+            "urn:uuid:v3"
+        );
+        // 数字索引（0=最新）
+        assert_eq!(resolve_version_selector(&v, "0").unwrap().id, "urn:uuid:v3");
+        // 未命中 → 404
+        let err = resolve_version_selector(&v, "NOPE").unwrap_err();
+        assert_eq!(err.status, 404);
+        assert_eq!(err.key, "VERSION_NOT_FOUND");
     }
 }

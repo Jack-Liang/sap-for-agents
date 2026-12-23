@@ -1050,6 +1050,103 @@ pub async fn object_version_source(
 }
 
 // ========================================================================
+// 4b. 版本 diff（v1.0.0 P1.4）：GET /api/objects/{type}/{name}/diff
+// ========================================================================
+
+/// 两个版本间的源码统一 diff（对标 abap-adt-mcp objectDiff——纯客户端组合）。
+/// from/to 选择器：版本 id 精确 / 传输号子串 / 数字索引（0=最新）；
+/// 缺省 to=最新、from=次新。单版本对象 400。
+/// 版本 diff 参数（8 参超 clippy 阈值——打包）。
+pub struct VersionDiffSpec<'a> {
+    pub adt: &'a AdtEndpoint,
+    pub obj_type: ObjectType,
+    pub name: &'a str,
+    pub group: &'a str,
+    pub include: Option<&'a str>,
+    pub from_sel: Option<&'a str>,
+    pub to_sel: Option<&'a str>,
+    pub context: usize,
+}
+
+pub async fn object_version_diff(spec: VersionDiffSpec<'_>) -> Result<serde_json::Value, RfcError> {
+    let VersionDiffSpec {
+        adt,
+        obj_type,
+        name,
+        group,
+        include,
+        from_sel,
+        to_sel,
+        context,
+    } = spec;
+    let entries =
+        crate::transport_diff::version_entries_for(adt, obj_type, name, group, include).await?;
+    if entries.len() < 2 {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!(
+                "对象 {} 只有 {} 条版本记录——diff 至少需要两条",
+                name.trim().to_uppercase(),
+                entries.len()
+            ),
+            key: "DIFF_NEEDS_TWO_VERSIONS".into(),
+        });
+    }
+    let to = match to_sel {
+        Some(sel) if !sel.trim().is_empty() => {
+            crate::transport_diff::resolve_version_selector(&entries, sel.trim())?
+        }
+        _ => entries[0].clone(),
+    };
+    let from = match from_sel {
+        Some(sel) if !sel.trim().is_empty() => {
+            crate::transport_diff::resolve_version_selector(&entries, sel.trim())?
+        }
+        _ => entries[1].clone(),
+    };
+    if from.content_uri == to.content_uri {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "from 与 to 解析到同一条版本——diff 无意义".into(),
+            key: "DIFF_SAME_VERSION".into(),
+        });
+    }
+    let from_src = crate::transport_diff::read_version_source(adt, &from.content_uri).await?;
+    let to_src = crate::transport_diff::read_version_source(adt, &to.content_uri).await?;
+    let diff = similar::TextDiff::from_lines(&from_src, &to_src);
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            _ => {}
+        }
+    }
+    let patch = diff
+        .unified_diff()
+        .context_radius(context.clamp(0, 20))
+        .header(
+            &format!("a/{}", obj_type.url_name(name)),
+            &format!("b/{}", obj_type.url_name(name)),
+        )
+        .to_string();
+    Ok(serde_json::json!({
+        "type": obj_type.api_name(),
+        "name": name.trim().to_uppercase(),
+        "include": include,
+        "from": {"id": from.id, "title": from.title, "updated": from.updated, "links": from.link_hrefs},
+        "to": {"id": to.id, "title": to.title, "updated": to.updated, "links": to.link_hrefs},
+        "added": added,
+        "removed": removed,
+        "context": context.clamp(0, 20),
+        "patch": patch,
+    }))
+}
+
+// ========================================================================
 // 5. ABAP Pretty-Printer：POST /api/abap/format
 // ========================================================================
 
