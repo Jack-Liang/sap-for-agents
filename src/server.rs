@@ -1039,9 +1039,9 @@ async fn index_handler(req: axum::http::Request<axum::body::Body>) -> axum::resp
     // （含 zh 开头 → 中文）；默认英文。与 README/AGENTS 双语策略一致（英文为主）。
     let prefer_zh = lang_prefers_zh(&req);
     let template = if prefer_zh {
-        include_str!("index.zh.html")
+        crate::ui::inject_nav(include_str!("index.zh.html"), "home", "zh")
     } else {
-        include_str!("index.html")
+        crate::ui::inject_nav(include_str!("index.html"), "home", "en")
     };
     // 页脚更新提示：仅当 GitHub 上确有更新时显示（version 模块缓存）
     let (hint_vis, latest_ver, latest_url) = match crate::version::update_hint().await {
@@ -1093,9 +1093,9 @@ async fn setup_page_handler(
     req: axum::http::Request<axum::body::Body>,
 ) -> impl axum::response::IntoResponse {
     let template = if lang_prefers_zh(&req) {
-        include_str!("setup.zh.html")
+        crate::ui::inject_nav(include_str!("setup.zh.html"), "console", "zh")
     } else {
-        include_str!("setup.html")
+        crate::ui::inject_nav(include_str!("setup.html"), "console", "en")
     };
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
