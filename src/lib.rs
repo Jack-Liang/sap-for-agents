@@ -39,6 +39,7 @@ pub mod import;
 pub mod import_object;
 pub mod invoke;
 pub mod invoke_engine;
+pub mod logpoints;
 pub mod mcp;
 pub mod metadata;
 pub mod method_source;

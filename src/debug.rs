@@ -816,6 +816,15 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             "/api/debug/sessions/{sid}/variables/{name}",
             axum::routing::put(variable_write_handler),
         )
+        // 观察点（v1.0.0 P3.9）：会话级 watchpoint（qs 传参；PUT 返回新 id）
+        .route(
+            "/api/debug/sessions/{sid}/watchpoints",
+            post(watchpoint_create_handler),
+        )
+        .route(
+            "/api/debug/sessions/{sid}/watchpoints/{id}",
+            axum::routing::put(watchpoint_update_handler).delete(watchpoint_delete_handler),
+        )
         .route(
             "/api/debug/sessions/{sid}/control",
             post(session_control_handler),
@@ -1887,4 +1896,214 @@ mod tests {
             "/sap/bc/adt/programs/programs/X/source/main"
         );
     }
+}
+
+// ========================================================================
+// 观察点（v1.0.0 P3.9）：会话级 watchpoint——附加后对变量值变化/条件命中暂停。
+// ADT 契约（abap-adt-api debugger.ts）：POST/PUT/DELETE debugger/watchpoints，
+// 参数走 query string（无 body）；PUT 条件变更 SAP 返回**新 id**；
+// DELETE 对未知 id 也答成功（如实透传）。read_only 同断点（放行）。
+// ========================================================================
+
+#[derive(serde::Deserialize)]
+pub struct WatchpointCreate {
+    /// 观察的变量名（当前帧上下文）
+    pub variable: String,
+    /// 可选条件表达式（如 LV_X > 3）
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default = "default_active")]
+    pub active: bool,
+}
+
+fn default_active() -> bool {
+    true
+}
+
+/// 解析 watchpoint 响应（id/variableName/condition/active 属性，宽容缺省）。
+fn parse_watchpoint(body: &str) -> serde_json::Value {
+    for chunk in xml_split_tags(body, "watchpoint") {
+        let id = xml_attr(&chunk, "watchpoint", "id").unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let var = xml_attr(&chunk, "watchpoint", "variableName")
+            .or_else(|| xml_attr(&chunk, "watchpoint", "variable"))
+            .unwrap_or_default();
+        let cond = xml_attr(&chunk, "watchpoint", "condition").unwrap_or_default();
+        let active = xml_attr(&chunk, "watchpoint", "active")
+            .map(|a| a == "true")
+            .unwrap_or(true);
+        return json!({
+            "id": id,
+            "variable": var,
+            "condition": cond,
+            "active": active,
+        });
+    }
+    json!({})
+}
+
+/// take_run + stopped 校验（watchpoint 三 handler 共用；channel 由调用方
+/// 紧接着 run_chan(&run) 取——guard 借用 run，不能跨函数返回）
+fn wp_take(sap: &Sap, sid: &str) -> Result<Arc<Run>, RfcError> {
+    let run = take_run(sap.name.as_str(), sid)?;
+    require_stopped(&run)?;
+    Ok(run)
+}
+
+pub(crate) async fn watchpoint_create_handler(
+    sap: Sap,
+    axum::extract::Path(sid): axum::extract::Path<String>,
+    body: axum::Json<WatchpointCreate>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    let run = wp_take(&sap, &sid)?;
+    let chan = run_chan(&run).await;
+    if body.variable.trim().is_empty() {
+        return Err(slot_err(400, "DEBUG_WATCHPOINT_INVALID", "variable 必填"));
+    }
+    let mut qs = format!(
+        "debugger/watchpoints?variableName={}",
+        urlencode(&body.variable)
+    );
+    if let Some(c) = body.condition.as_deref().filter(|c| !c.trim().is_empty()) {
+        qs.push_str(&format!("&condition={}", urlencode(c)));
+    }
+    qs.push_str(&format!("&active={}", body.active));
+    let r = chan
+        .request(
+            Method::POST,
+            &qs,
+            &DebugRequest {
+                accept: "application/xml",
+                ..Default::default()
+            },
+        )
+        .await?;
+    if r.status != 200 {
+        let sub = adt_error_subtype(&r.body);
+        return Err(slot_err(
+            r.status,
+            "ADT_DEBUG_FAILED",
+            format!(
+                "创建观察点失败: ADT {}{}",
+                r.status,
+                sub.map(|s| format!(" ({s})")).unwrap_or_default()
+            ),
+        ));
+    }
+    let wp = parse_watchpoint(&String::from_utf8_lossy(&r.body));
+    Ok(axum::Json(json!({
+        "sid": sid,
+        "watchpoint": wp,
+        "note": "观察点暂停后用 GET .../variables 查值；会话关闭（DELETE .../sessions/{sid}）\
+                 会一并清理本会话调试资源"
+    })))
+}
+
+pub(crate) async fn watchpoint_update_handler(
+    sap: Sap,
+    axum::extract::Path((sid, id)): axum::extract::Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<WatchpointUpdate>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    let run = wp_take(&sap, &sid)?;
+    let chan = run_chan(&run).await;
+    let mut qs = format!("debugger/watchpoints/{id}?");
+    if let Some(c) = q.condition.as_deref() {
+        qs.push_str(&format!("condition={}&", urlencode(c)));
+    }
+    if let Some(a) = q.active {
+        qs.push_str(&format!("active={a}&"));
+    }
+    let qs = qs.trim_end_matches('&').to_string();
+    let r = chan
+        .request(
+            Method::PUT,
+            &qs,
+            &DebugRequest {
+                accept: "application/xml",
+                ..Default::default()
+            },
+        )
+        .await?;
+    if r.status != 200 {
+        let sub = adt_error_subtype(&r.body);
+        return Err(slot_err(
+            r.status,
+            "ADT_DEBUG_FAILED",
+            format!(
+                "修改观察点失败: ADT {}{}",
+                r.status,
+                sub.map(|s| format!(" ({s})")).unwrap_or_default()
+            ),
+        ));
+    }
+    // 条件变更 → SAP 返回新 id
+    let wp = parse_watchpoint(&String::from_utf8_lossy(&r.body));
+    let new_id = wp["id"].as_str().unwrap_or("").to_string();
+    Ok(axum::Json(json!({
+        "sid": sid,
+        "old_id": id,
+        "watchpoint": wp,
+        "new_id": (!new_id.is_empty() && new_id != id).then_some(new_id),
+        "note": "SAP 契约：条件变更返回新 id——后续 PUT/DELETE 用 new_id"
+    })))
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct WatchpointUpdate {
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+pub(crate) async fn watchpoint_delete_handler(
+    sap: Sap,
+    axum::extract::Path((sid, id)): axum::extract::Path<(String, String)>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    let run = wp_take(&sap, &sid)?;
+    let chan = run_chan(&run).await;
+    let r = chan
+        .request(
+            Method::DELETE,
+            &format!("debugger/watchpoints/{id}"),
+            &DebugRequest {
+                accept: "application/xml",
+                ..Default::default()
+            },
+        )
+        .await?;
+    // SAP 对未知 id 也答成功——如实透传
+    if r.status != 200 {
+        let sub = adt_error_subtype(&r.body);
+        return Err(slot_err(
+            r.status,
+            "ADT_DEBUG_FAILED",
+            format!(
+                "删除观察点失败: ADT {}{}",
+                r.status,
+                sub.map(|s| format!(" ({s})")).unwrap_or_default()
+            ),
+        ));
+    }
+    Ok(axum::Json(json!({
+        "sid": sid,
+        "deleted_id": id,
+        "note": "SAP 对未知 id 也答 200——重复删除不报错（契约原文）"
+    })))
+}
+
+/// query 值的百分号编码（观察点变量名/条件表达式——保守全编码）。
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }

@@ -376,6 +376,11 @@ impl AdtEndpoint {
     }
 
     /// 基地址（日志/诊断用）。
+    /// 网关侧登录用户名（logpoints 等缺省 activation 用）。
+    pub(crate) fn logon_user(&self) -> Option<String> {
+        Some(self.user.clone()).filter(|s| !s.is_empty())
+    }
+
     pub(crate) fn base_url(&self) -> &str {
         &self.base_url
     }
