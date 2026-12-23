@@ -96,12 +96,23 @@ impl Role {
 
 static TOKENS: LazyLock<RwLock<Vec<TokenEntry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// 令牌文件路径（None = 未配置 = 令牌面关闭，单 key 语义）。
+/// 令牌文件路径。`SAP_USERS_FILE` 显式优先；未设时缺省 `./sap_users.toml`
+/// ——**存在即加载**（AGENTS.md 约定，真机核对 2026-12-23：原实现只认
+/// 环境变量，部署者建了文件网关却视而不见）。文件不存在 = 令牌面关闭。
 fn users_path() -> Option<std::path::PathBuf> {
-    std::env::var("SAP_USERS_FILE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
+    if let Ok(s) = std::env::var("SAP_USERS_FILE") {
+        if !s.trim().is_empty() {
+            return Some(std::path::PathBuf::from(s));
+        }
+    }
+    let default = std::path::PathBuf::from("sap_users.toml");
+    default.exists().then_some(default)
+}
+
+/// 写入路径（POST/DELETE /api/users 持久化）：显式 env 或缺省
+/// `./sap_users.toml`——文件尚不存在时也能创建（否则令牌面永远无法启用）。
+fn users_path_for_write() -> std::path::PathBuf {
+    users_path().unwrap_or_else(|| std::path::PathBuf::from("sap_users.toml"))
 }
 
 /// 启动期加载（bootstrap 调用；解析失败不致命——告警后按空表）。
@@ -401,12 +412,7 @@ pub(crate) async fn create_token_handler(
         }
     }
     // 文件追加（单一事实来源）→ 热载
-    let path = users_path().ok_or_else(|| RfcError {
-        code: -1,
-        status: 400,
-        message: "令牌文件未配置（SAP_USERS_FILE）——无法持久化新令牌".into(),
-        key: "USERS_FILE_NOT_CONFIGURED".into(),
-    })?;
+    let path = users_path_for_write();
     let mut entry = format!(
         "\n[[tokens]]\nname = \"{}\"\ntoken = \"{}\"\nrole = \"{}\"\n",
         name,
@@ -453,12 +459,7 @@ pub(crate) async fn delete_token_handler(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     require_admin(&caller)?;
-    let path = users_path().ok_or_else(|| RfcError {
-        code: -1,
-        status: 400,
-        message: "令牌文件未配置（SAP_USERS_FILE）".into(),
-        key: "USERS_FILE_NOT_CONFIGURED".into(),
-    })?;
+    let path = users_path_for_write();
     let body = std::fs::read_to_string(&path).map_err(|e| RfcError {
         code: -1,
         status: 500,

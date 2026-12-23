@@ -70,7 +70,7 @@ pub(crate) fn adt_rel_from_uri(uri: &str) -> Result<String, RfcError> {
 }
 
 /// 将对象元数据里的相对/绝对 `atom:link/@href` 归一化为 `/sap/bc/adt/...` 全路径并校验。
-fn resolve_adt_href(base_rel: &str, href: &str) -> Result<String, RfcError> {
+pub(crate) fn resolve_adt_href(base_rel: &str, href: &str) -> Result<String, RfcError> {
     let h = href.trim();
     let full = if h.starts_with('/') {
         h.to_string()

@@ -40,7 +40,7 @@ pub(crate) fn split_object_path_opts(
         };
         (name, "")
     } else {
-        let (n, a) = rest.rsplit_once('/').ok_or_else(|| bad("缺少动作段"))?;
+        let (mut n, a) = rest.rsplit_once('/').ok_or_else(|| bad("缺少动作段"))?;
         let act = match a {
             "source" => "source",
             "meta" => "meta",
@@ -49,10 +49,39 @@ pub(crate) fn split_object_path_opts(
             "create" => "create",
             "messages" => "messages",
             "publish" => "publish",
-            _ => {
-                return Err(bad(
-                    "动作须为 source/meta/replace/syntax/create/messages/publish",
-                ))
+            // v1.0.0 折叠进通配的参数形态端点（matchit 与 {*path} 冲突）
+            "test-include" => "test-include",
+            "symbols" | "selections" | "headings" => {
+                // PUT textelements/{category}：剥到倒数第二段 textelements
+                match n.rsplit_once('/') {
+                    Some((n2, "textelements")) => {
+                        n = n2;
+                        "textelements_cat"
+                    }
+                    _ => {
+                        return Err(bad(
+                            "textelements 动作须为 {type}/{name}/textelements/{symbols|selections|headings}",
+                        ))
+                    }
+                }
+            }
+            method_name => {
+                // PUT methods/{method}：剥到倒数第二段 methods
+                match n.rsplit_once('/') {
+                    Some((n2, "methods")) => {
+                        if method_name.is_empty() {
+                            return Err(bad("方法名缺失"));
+                        }
+                        n = n2;
+                        "method_put"
+                    }
+                    _ => {
+                        return Err(bad(
+                            "动作须为 source/meta/replace/syntax/create/messages/publish/\
+                             test-include/textelements/{cat}/methods/{m}",
+                        ))
+                    }
+                }
             }
         };
         (n, act)
@@ -213,6 +242,47 @@ pub(crate) async fn object_write_handler(
         .await?;
         return Ok(Json(out));
     }
+    // ---- v1.0.0 折叠进通配的参数形态端点（matchit 与 {*path} 冲突）----
+    // PUT class/{name}/methods/{method} —— 方法块替换（body-only 自动包尾）
+    if action == "method_put" {
+        let method = path
+            .rsplit_once('/')
+            .map(|(_, m)| m.to_string())
+            .unwrap_or_default();
+        let body: crate::method_source::MethodPutBody =
+            serde_json::from_value(raw).map_err(|e| RfcError {
+                code: -1,
+                status: 400,
+                message: format!("请求体字段非法（source|body 二选一必填）: {e}"),
+                key: "JSON_INVALID".into(),
+            })?;
+        return crate::method_source::put_method_handler(
+            sap,
+            axum::extract::Path((name, method)),
+            Json(body),
+        )
+        .await;
+    }
+    // PUT {type}/{name}/textelements/{category} —— GUI text 覆盖写
+    if action == "textelements_cat" {
+        let category = path
+            .rsplit_once('/')
+            .map(|(_, c)| c.to_string())
+            .unwrap_or_default();
+        let body: crate::compact_endpoints::TextelementsPutBody = serde_json::from_value(raw)
+            .map_err(|e| RfcError {
+                code: -1,
+                status: 400,
+                message: format!("请求体字段非法: {e}"),
+                key: "JSON_INVALID".into(),
+            })?;
+        return crate::compact_endpoints::textelements_put_handler(
+            sap,
+            axum::extract::Path((obj_type.api_name().to_string(), name, category)),
+            Json(body),
+        )
+        .await;
+    }
     if action != "source" {
         return Err(RfcError {
             code: -1,
@@ -361,6 +431,10 @@ pub(crate) fn split_object_get_path(
             "messages" => (prefix, "messages", None),
             "versions" => (prefix, "versions", None),
             "diff" => (prefix, "diff", None),
+            // v1.0.0 折叠进通配的参数形态端点（matchit 与 {*path} 冲突）
+            "main-programs" => (prefix, "main-programs", None),
+            "includes" => (prefix, "includes", None),
+            "details" => (prefix, "srvb-details", None),
             ver_id => {
                 // 两段式 versions/{id}：剥离倒数第二段 "versions"
                 if let Some((obj_name, "versions")) = prefix.rsplit_once('/') {
@@ -371,9 +445,16 @@ pub(crate) fn split_object_get_path(
                         return Err(bad("版本号非法"));
                     }
                     (obj_name, "version_source", Some(ver_id.to_string()))
+                } else if let Some((obj_name, "textelements")) = prefix.rsplit_once('/') {
+                    // textelements/{category}：symbols | selections | headings
+                    (obj_name, "textelements", Some(ver_id.to_string()))
+                } else if let Some((obj_name, "methods")) = prefix.rsplit_once('/') {
+                    // methods/{method}：METHOD…ENDMETHOD 切片
+                    (obj_name, "method_get", Some(ver_id.to_string()))
                 } else {
                     return Err(bad(
-                        "GET 动作须为 source/meta/where-used/outline/hierarchy/versions[/id]",
+                        "GET 动作须为 source/meta/where-used/outline/hierarchy/versions[/id]/\
+                         main-programs/includes/textelements/{cat}/methods/{m}/details",
                     ));
                 }
             }
@@ -419,6 +500,47 @@ pub(crate) async fn object_get_handler(
         "meta" => {
             let v = crate::export::read_object_meta(sap.arc(), obj_type, &name, q.group).await?;
             Ok(Json(v))
+        }
+        // ---- v1.0.0 折叠进通配的参数形态端点（matchit 与 {*path} 冲突）----
+        // GET {type}/{name}/main-programs —— 程序的 main programs
+        "main-programs" => {
+            crate::compact_endpoints::main_programs_handler(
+                sap,
+                axum::extract::Path((obj_type.api_name().to_string(), name)),
+            )
+            .await
+        }
+        // GET class/{name}/includes —— 类 include 变体清单
+        "includes" => crate::method_source::includes_handler(sap, axum::extract::Path(name)).await,
+        // GET class/{name}/methods/{method} —— METHOD…ENDMETHOD 切片
+        "method_get" => {
+            let mq = crate::method_source::MethodQuery {
+                include: q.include.clone(),
+                version: q.version.clone(),
+                in_class: q.group.clone(),
+            };
+            crate::method_source::get_method_handler(
+                sap,
+                axum::extract::Path((name, sub.unwrap_or_default())),
+                axum::extract::Query(mq),
+            )
+            .await
+        }
+        // GET {type}/{name}/textelements/{category} —— GUI text 清单
+        "textelements" => {
+            crate::compact_endpoints::textelements_handler(
+                sap,
+                axum::extract::Path((
+                    obj_type.api_name().to_string(),
+                    name,
+                    sub.unwrap_or_default(),
+                )),
+            )
+            .await
+        }
+        // GET srvb/{name}/details —— 绑定详情 + V4 serviceGroup
+        "srvb-details" => {
+            crate::rapgen::binding_details_handler(sap, axum::extract::Path(name)).await
         }
         "source" => {
             if !obj_type.has_source() {
@@ -640,6 +762,32 @@ pub(crate) async fn object_post_handler(
         let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
         let out = crate::objects::publish_service_binding(adt, &name, true).await?;
         return Ok(Json(out));
+    }
+    // v1.0.0 折叠进通配：POST class/{name}/test-include —— 测试类 include 创建
+    if action == "test-include" {
+        let body: Option<axum::Json<crate::compact_endpoints::TestIncludeBody>> = if body_bytes
+            .is_empty()
+        {
+            None
+        } else {
+            match serde_json::from_slice::<crate::compact_endpoints::TestIncludeBody>(&body_bytes) {
+                Ok(b) => Some(axum::Json(b)),
+                Err(e) => {
+                    return Err(RfcError {
+                        code: -1,
+                        status: 400,
+                        message: format!("请求体不是合法 JSON: {e}"),
+                        key: "JSON_INVALID".into(),
+                    });
+                }
+            }
+        };
+        return crate::compact_endpoints::test_include_handler(
+            sap,
+            axum::extract::Path(name),
+            body,
+        )
+        .await;
     }
     let raw: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| RfcError {
         code: -1,

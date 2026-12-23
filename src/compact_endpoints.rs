@@ -23,6 +23,9 @@ use axum::extract::State as AxumState;
 use serde::Deserialize;
 
 pub fn router() -> axum::Router<crate::runtime::SharedState> {
+    // 注意：main-programs / test-include / textelements 是参数形态路径，与
+    // server.rs 的 /api/objects/{*path} 通配结构性冲突（matchit）——已折叠进
+    // server_objects 的对象 dispatcher；这里只留静态/异前缀端点。
     axum::Router::new()
         .route(
             "/api/objects/validate",
@@ -31,18 +34,6 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
         .route(
             "/api/objects/inactive",
             axum::routing::get(inactive_handler),
-        )
-        .route(
-            "/api/objects/{type}/{name}/main-programs",
-            axum::routing::get(main_programs_handler),
-        )
-        .route(
-            "/api/objects/class/{name}/test-include",
-            axum::routing::post(test_include_handler),
-        )
-        .route(
-            "/api/objects/{type}/{name}/textelements/{category}",
-            axum::routing::get(textelements_handler).put(textelements_put_handler),
         )
         .route(
             "/api/cts/requests/{number}/objects",
@@ -83,7 +74,6 @@ fn validation_path(t: &ObjectType) -> Option<&'static str> {
 }
 
 async fn validate_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<ValidateBody>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -199,7 +189,7 @@ async fn inactive_handler(sap: Sap) -> Result<axum::Json<serde_json::Value>, Rfc
 // GET /api/objects/{type}/{name}/main-programs —— include→主程序
 // ========================================================================
 
-async fn main_programs_handler(
+pub(crate) async fn main_programs_handler(
     sap: Sap,
     axum::extract::Path((type_seg, name)): axum::extract::Path<(String, String)>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -252,8 +242,7 @@ async fn main_programs_handler(
 // POST /api/objects/class/{name}/test-include —— 测试包含创建
 // ========================================================================
 
-async fn test_include_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
+pub(crate) async fn test_include_handler(
     sap: Sap,
     axum::extract::Path(name): axum::extract::Path<String>,
     body: Option<axum::Json<TestIncludeBody>>,
@@ -359,7 +348,7 @@ pub struct TextelementsQuery {
     pub group: Option<String>,
 }
 
-async fn textelements_handler(
+pub(crate) async fn textelements_handler(
     sap: Sap,
     axum::extract::Path((type_seg, name, category)): axum::extract::Path<(String, String, String)>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -428,8 +417,7 @@ async fn textelements_handler(
     })))
 }
 
-async fn textelements_put_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
+pub(crate) async fn textelements_put_handler(
     sap: Sap,
     axum::extract::Path((type_seg, name, category)): axum::extract::Path<(String, String, String)>,
     body: axum::Json<TextelementsPutBody>,

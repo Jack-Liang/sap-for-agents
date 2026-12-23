@@ -187,8 +187,10 @@ pub fn local_info() -> Value {
             // 运行档位：full = 开发工作台（默认）；runtime = 消费方运行桥
             // （只留注册表读 + /api/invokes，其余 /api/* 返回 403 RUNTIME_MODE）
             "mode": if crate::runtime::runtime_mode_active() { "runtime" } else { "full" },
-            // true = 已设 SAP_API_KEY，/api/* 需 Bearer token（本端点除外）
-            "auth": crate::auth::is_enabled(),
+            // true = 已设 SAP_API_KEY **或** 命名令牌表非空（sap_users.toml），
+            // /api/* 需 Bearer token（本端点除外）。真机核对 2026-12-23：
+            // 原先只看 SAP_API_KEY，令牌部署下报 auth:false 误导 agent 免鉴权
+            "auth": crate::auth::is_enabled() || crate::users::token_count() > 0,
             // true = 默认系统只读（写端点返回 403；每系统可独立配置）
             "read_only": crate::settings::read_only_active(),
             // true = 默认系统 ADT 代理可用（ADT 代理与 dumps 端点按系统启用）

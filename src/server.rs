@@ -282,6 +282,27 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::quickfix::router())
         // 传输统一 diff（v1.0.0 P1.3）：GET /api/cts/requests/{n}/diff
         .merge(crate::transport_diff::router())
+        // 方法级源码（v1.0.0 P2.6）：METHOD…ENDMETHOD 切片读写
+        // （参数形态路径与 {*path} 通配冲突——折叠进 server_objects dispatcher）
+        // 重构（v1.0.0 P2.7）：rename/extract_method/change_package
+        .merge(crate::refactor::router())
+        // 代码补全（v1.0.0 P2.8）：proposal/insertion/elementinfo
+        .merge(crate::complete::router())
+        // 动态日志点（v1.0.0 P3.10）：dlp 面（watchpoints 在 debug::router）
+        .merge(crate::logpoints::router())
+        // Clean Core 检查（v1.0.0 P4.11）：云化清单双源合并
+        .merge(crate::cloud_readiness::router())
+        // RAP 生成器 + 服务发布（v1.0.0 P9）：generators→…→generate + V2 发布
+        .merge(crate::rapgen::router())
+        // SAT 运行时追踪（v1.0.0 P6）：parameters→requests→hitlist/statements
+        .merge(crate::traces::router())
+        // 命名令牌管理（v1.0.0 P7a）：GET/POST/DELETE /api/users
+        .merge(crate::users::router())
+        // UI 外壳 + 日志查看页 + 审计查询（v1.0.0 P7b）：GET /logs、GET /api/audit
+        .merge(crate::ui::router())
+        // 小端点补齐包（v1.0.0 P8）：validate/inactive/main-programs/
+        // test-include/textelements/CTS 对象增删/跨系统 diff
+        .merge(crate::compact_endpoints::router())
         // 删除前检查（v1.0.0 P1.5）：POST /api/objects/delete-check（静态路由
         // 优先于下方的 /api/objects/{*path} 通配——matchit 语义）
         // ABAP 对象写入编排（锁→写→解锁→激活一体；replace/syntax 见 dispatcher）
@@ -2483,5 +2504,114 @@ mod tests {
             .unwrap();
         let body = body_string(resp.into_body()).await;
         assert!(body.contains("配置台"), "Accept-Language: zh 应出中文页");
+    }
+
+    // ====================================================================
+    // v1.0.0 路由集成锁。真机核对教训（2026-12-23）：handler 单测全绿但
+    // server.rs 漏 merge——9 个 v1 模块（compact_endpoints/complete/
+    // cloud_readiness/refactor/logpoints/rapgen/users/traces/ui）全部
+    // 404。本测试把 v1 全量路径过一遍真 app：任何请求命中 fallback
+    // （body 含 ROUTE_NOT_FOUND）即失败。断言的是"路由已挂"而非业务
+    // 结果——无 SAP/无网络下各 handler 的 4xx/5xx 都算通过。
+    // ====================================================================
+    #[tokio::test]
+    async fn v1_routes_are_all_wired() {
+        // cloud/check 走离线兜底（避免测试内出网；cloud 单测均为 fixture，不受影响）
+        std::env::set_var("SAP_CLOUDIFICATION_OFFLINE", "1");
+        let app = app(test_state());
+        let cases: Vec<(axum::http::Method, &str)> = vec![
+            // P0 能力探测
+            (axum::http::Method::GET, "/api/caps"),
+            // P1 quickfix / 豁免 / diff / 删除检查
+            (axum::http::Method::POST, "/api/quickfixes/proposals"),
+            (axum::http::Method::POST, "/api/quickfixes/apply"),
+            (
+                axum::http::Method::GET,
+                "/api/atc/findings/atc:X,1,/exemption",
+            ),
+            (axum::http::Method::GET, "/api/cts/requests/A4HK900000/diff"),
+            (
+                axum::http::Method::GET,
+                "/api/objects/prog/ZX/diff?from=0&to=1",
+            ),
+            (axum::http::Method::POST, "/api/objects/delete-check"),
+            // P2 方法级 / 重构 / 补全
+            (
+                axum::http::Method::GET,
+                "/api/objects/class/ZCL_X/methods/MAIN",
+            ),
+            (axum::http::Method::GET, "/api/objects/class/ZCL_X/includes"),
+            (axum::http::Method::POST, "/api/refactoring"),
+            (axum::http::Method::POST, "/api/abap/complete"),
+            // P3 观察点 / 日志点
+            (
+                axum::http::Method::POST,
+                "/api/debug/sessions/dbg-x/watchpoints",
+            ),
+            (axum::http::Method::GET, "/api/debug/logpoints"),
+            // P4 Clean Core
+            (axum::http::Method::POST, "/api/cloud/check"),
+            // P6 SAT 追踪
+            (axum::http::Method::GET, "/api/traces"),
+            (axum::http::Method::GET, "/api/traces/requests"),
+            (axum::http::Method::POST, "/api/traces/parameters"),
+            // P7 权限 / UI / 审计
+            (axum::http::Method::GET, "/api/users"),
+            (axum::http::Method::GET, "/api/audit"),
+            (axum::http::Method::GET, "/logs"),
+            // P9 RAP 生成器 + 服务发布
+            (axum::http::Method::GET, "/api/rap/generators"),
+            (axum::http::Method::POST, "/api/rap/run"),
+            (
+                axum::http::Method::GET,
+                "/api/objects/srvb/ZB_DETAILS/details",
+            ),
+            (axum::http::Method::POST, "/api/services/odatav2/publish"),
+            (axum::http::Method::POST, "/api/services/odatav2/unpublish"),
+            // P8 小端点补齐包
+            (axum::http::Method::POST, "/api/objects/validate"),
+            (axum::http::Method::GET, "/api/objects/inactive"),
+            (
+                axum::http::Method::GET,
+                "/api/objects/prog/ZX/main-programs",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/objects/class/ZX/test-include",
+            ),
+            (
+                axum::http::Method::GET,
+                "/api/objects/prog/ZX/textelements/symbols",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/cts/requests/A4HK900000/objects",
+            ),
+            (
+                axum::http::Method::GET,
+                "/api/compare/source?object=prog:ZX&systems=a4h,a4h",
+            ),
+            // P5+P10 abapGit ADT 面
+            (axum::http::Method::POST, "/api/repos/external-info"),
+        ];
+        for (method, path) in cases {
+            let req = axum::http::Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{}"))
+                .unwrap();
+            let resp =
+                tokio::time::timeout(std::time::Duration::from_secs(10), app.clone().oneshot(req))
+                    .await
+                    .unwrap_or_else(|_| panic!("响应超时: {method} {path}"))
+                    .unwrap();
+            let status = resp.status();
+            let body = body_string(resp.into_body()).await;
+            assert!(
+                !body.contains("ROUTE_NOT_FOUND"),
+                "v1 路由漏挂: {method} {path} → {status} {body}"
+            );
+        }
     }
 }

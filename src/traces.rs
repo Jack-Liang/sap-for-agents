@@ -46,20 +46,22 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             "/api/traces/requests/{id}",
             axum::routing::delete(delete_request_handler),
         )
+        // 注意：axum 通配段 {*id} 只能做路径末段——分析面用单段 {id}
+        // （SAP trace id 含空格由 %20 承载，不含斜杠；AGENTS.md 已注明编码形态）
         .route(
-            "/api/traces/{*id}/hitlist",
+            "/api/traces/{id}/hitlist",
             axum::routing::get(hitlist_handler),
         )
         .route(
-            "/api/traces/{*id}/dbaccesses",
+            "/api/traces/{id}/dbaccesses",
             axum::routing::get(dbaccesses_handler),
         )
         .route(
-            "/api/traces/{*id}/statements",
+            "/api/traces/{id}/statements",
             axum::routing::get(statements_handler),
         )
         .route(
-            "/api/traces/{*id}",
+            "/api/traces/{id}",
             axum::routing::delete(delete_trace_handler),
         )
 }

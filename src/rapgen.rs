@@ -64,10 +64,8 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             "/api/services/odatav2/unpublish",
             axum::routing::post(v2_unpublish_handler),
         )
-        .route(
-            "/api/objects/srvb/{name}/details",
-            axum::routing::get(binding_details_handler),
-        )
+    // /api/objects/srvb/{name}/details 是参数形态路径，与 /api/objects/{*path}
+    // 通配冲突（matchit）——已折叠进 server_objects 的对象 dispatcher
 }
 
 const GENERATORS_FEED: &str = "repository/generators";

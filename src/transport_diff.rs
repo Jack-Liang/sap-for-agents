@@ -342,7 +342,10 @@ pub(crate) async fn fetch_version_feed(
             ),
             key: "VERSIONS_NOT_AVAILABLE".into(),
         })?;
-    let rel_with_qs = crate::navigate::adt_rel_from_uri(&versions_href)?;
+    // meta 里的 versions 链接是相对形态（真 A4H：includes/main/versions）——
+    // 先对 base_rel 归一化为 /sap/bc/adt/ 全路径再过安全校验（/versions 端点同款）
+    let versions_full = crate::navigate::resolve_adt_href(&base_rel, &versions_href)?;
+    let rel_with_qs = crate::navigate::adt_rel_from_uri(&versions_full)?;
     let (rel_path, qs) = split_query(&rel_with_qs);
     let qs_refs: Vec<(&str, &str)> = qs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let feed_resp = adt

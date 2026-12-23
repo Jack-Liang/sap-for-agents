@@ -18,20 +18,12 @@
 use crate::error::RfcError;
 use crate::objects::{self, ObjectType};
 use crate::systems::Sap;
-use axum::extract::State as AxumState;
 use serde::Deserialize;
 
-pub fn router() -> axum::Router<crate::runtime::SharedState> {
-    axum::Router::new()
-        .route(
-            "/api/objects/class/{name}/includes",
-            axum::routing::get(includes_handler),
-        )
-        .route(
-            "/api/objects/class/{name}/methods/{method}",
-            axum::routing::get(get_method_handler).put(put_method_handler),
-        )
-}
+// 路由说明：/api/objects/class/{name}/methods|includes 是参数形态路径，与
+// server.rs 的 /api/objects/{*path} 通配在 matchit 里结构性冲突——本模块的
+// 端点已折叠进 server_objects 的对象 dispatcher（srvb publish/messages 同款
+// 处理），handler 由 dispatcher 与 MCP 直接调用。
 
 // ========================================================================
 // include 变体与 URL
@@ -122,7 +114,6 @@ fn split_q(rel: &str) -> (&str, Vec<(String, String)>) {
 // ========================================================================
 
 pub(crate) async fn includes_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -340,16 +331,15 @@ fn unterminated(method: &str) -> RfcError {
 #[derive(Deserialize, Default)]
 pub struct MethodQuery {
     #[serde(default)]
-    include: Option<String>,
+    pub(crate) include: Option<String>,
     #[serde(default)]
-    version: Option<String>,
+    pub(crate) version: Option<String>,
     /// testclasses 里限定外层类
     #[serde(default)]
-    in_class: Option<String>,
+    pub(crate) in_class: Option<String>,
 }
 
 pub(crate) async fn get_method_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path((name, method)): axum::extract::Path<(String, String)>,
     axum::extract::Query(q): axum::extract::Query<MethodQuery>,
@@ -408,7 +398,6 @@ fn default_true() -> bool {
 }
 
 pub(crate) async fn put_method_handler(
-    AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path((name, method)): axum::extract::Path<(String, String)>,
     body: axum::Json<MethodPutBody>,

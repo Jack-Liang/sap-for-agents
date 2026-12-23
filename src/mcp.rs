@@ -2027,7 +2027,6 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             let name_c = req_str(args, "name")?;
             let q: crate::method_source::MethodQuery = parse_args(name, args.clone())?;
             crate::method_source::get_method_handler(
-                st,
                 sap,
                 axum::extract::Path((name_c, method)),
                 axum::extract::Query(q),
@@ -2041,7 +2040,6 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             let name_c = req_str(args, "name")?;
             let body: crate::method_source::MethodPutBody = parse_args(name, args.clone())?;
             crate::method_source::put_method_handler(
-                st,
                 sap,
                 axum::extract::Path((name_c, method)),
                 axum::Json(body),
