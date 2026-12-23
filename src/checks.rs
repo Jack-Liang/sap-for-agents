@@ -26,6 +26,11 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
     axum::Router::new()
         .route("/api/tests/aunit", axum::routing::post(aunit_run_handler))
         .route("/api/atc/run", axum::routing::post(atc_run_handler))
+        // ATC 豁免（v1.0.0 P1.2）：提案表单（读）/ 提交申请（写——read_only 拦）
+        .route(
+            "/api/atc/findings/{marker}/exemption",
+            axum::routing::get(exemption_proposal_handler).post(exemption_request_handler),
+        )
 }
 
 // ========================================================================
@@ -1338,6 +1343,10 @@ fn parse_atc_worklist(xml: &str) -> (Vec<serde_json::Value>, usize, serde_json::
                 }
                 let mut f = serde_json::Map::new();
                 for k in [
+                    "uri",
+                    // quickfixInfo = 豁免申请的 markerId（abap-adt-api 契约：
+                    // exemptions/apply 的 markerId 即 findings 的 quickfixInfo）
+                    "quickfixInfo",
                     "location",
                     "priority",
                     "checkId",
@@ -1367,6 +1376,469 @@ fn parse_atc_worklist(xml: &str) -> (Vec<serde_json::Value>, usize, serde_json::
         .collect();
     (objects, total, serde_json::Value::Object(by_priority))
 }
+
+// ========================================================================
+// ATC 豁免（v1.0.0 P1.2）——对标 abap-adt-mcp 的 atcExemptProposal /
+// atcRequestExemption。契约（abap-adt-api atc.ts 逐字核对）：
+// - 提案：GET /sap/bc/adt/atc/exemptions/apply?markerId={finding.quickfixInfo}
+//   （Accept atc.xmpt.v1+xml + atc.xmptapp.v1+xml）→ exemptionApply/
+//   exemptionProposal（finding 属性 + 文本子元素 + restriction）；
+//   若返回 status{message,type} 则是消息文档（type=E → 业务错误）。
+// - 提交：POST 同路径（Content-Type atc.xmptprop.v1+xml），body
+//   <atcexmpt:exemptionProposal> 子元素按序：finding(string=marker)/package/
+//   subObject/subObjectType/subObjectTypeDescr/objectTypeDescr/restriction/
+//   approver/reason(FPOS|OTHR)/justification/notify/apprIsArea/checkClass/
+//   validUntil；响应 status{message,type}，E → 失败。
+// - **豁免不是所有 finding 都支持**：exemptionKind ""（none）→ supported:false。
+// - 网关侧增强：POST 时服务端自己先拉提案并合并缺省字段（approver 等），
+//   agent 只需给 approver/reason/justification 三件；approver 缺省且提案
+//   也没有 → 503 ATC_EXEMPTION_NOT_CONFIGURED（ATC customizing 未配审批人）。
+// ========================================================================
+
+const EXEMPTION_PATH: &str = "atc/exemptions/apply";
+const EXEMPTION_ACCEPT: &str = "application/atc.xmpt.v1+xml, application/atc.xmptapp.v1+xml";
+const EXEMPTION_PROP_CT: &str = "application/atc.xmptprop.v1+xml";
+
+/// 提案表单条目（finding 描述 + 可填字段 + 限制范围）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExemptionProposal {
+    /// 该 finding 是否支持豁免（exemptionKind A=ATC 豁免 / I=内联豁免 / ""=不支持）
+    pub supported: bool,
+    pub exemption_kind: String,
+    pub finding: serde_json::Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub package: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sub_object: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sub_object_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub object_type_descr: String,
+    /// 默认审批人（空 = ATC customizing 未配置）
+    pub approver: String,
+    /// FPOS（误报）| OTHR（其他）| 空
+    pub reason: String,
+    pub justification: String,
+    /// never | on_rejection | always
+    pub notify: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub valid_until: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub check_class: String,
+    pub restriction: serde_json::Value,
+    /// 提案文档自带的提示消息（type 非 E 时）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_message: Option<String>,
+}
+
+/// GET /api/atc/findings/{marker}/exemption —— 提案表单。
+/// marker = worklist finding 的 `quickfixInfo`（/api/atc/run 结果里带）。
+pub(crate) async fn exemption_proposal_handler(
+    sap: Sap,
+    axum::extract::Path(marker): axum::extract::Path<String>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    crate::adt_caps::require_cap(&sap, "atc").await?;
+    let proposal = fetch_exemption_proposal(&sap, &marker).await?;
+    Ok(axum::Json(serde_json::to_value(&proposal).unwrap_or_default()))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ExemptionRequestBody {
+    /// 审批人（缺省用提案默认；两者都空 → ATC_EXEMPTION_NOT_CONFIGURED）
+    #[serde(default)]
+    pub approver: Option<String>,
+    /// FPOS = 误报 / OTHR = 其他（缺省用提案的 reason，再缺省 FPOS）
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// 豁免理由（提交给审批人的说明——必填语义，空串拒绝）
+    pub justification: String,
+    /// never | on_rejection | always（缺省用提案值，再缺省 never）
+    #[serde(default)]
+    pub notify: Option<String>,
+    /// 豁免有效期（缺省透传提案的 validUntil）
+    #[serde(default)]
+    pub valid_until: Option<String>,
+}
+
+/// POST /api/atc/findings/{marker}/exemption —— 提交豁免申请（写：ATC 服务端
+/// 状态变更；read_only 由中间件拦）。
+pub(crate) async fn exemption_request_handler(
+    sap: Sap,
+    axum::extract::Path(marker): axum::extract::Path<String>,
+    body: Option<axum::Json<ExemptionRequestBody>>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    crate::adt_caps::require_cap(&sap, "atc").await?;
+    let body = body.map(|axum::Json(b)| b).unwrap_or(ExemptionRequestBody {
+        approver: None,
+        reason: None,
+        justification: String::new(),
+        notify: None,
+        valid_until: None,
+    });
+    if body.justification.trim().is_empty() {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "justification 必填——豁免要给审批人一个理由（Clean Core 纪律）".into(),
+            key: "EXEMPTION_JUSTIFICATION_REQUIRED".into(),
+        });
+    }
+    let proposal = fetch_exemption_proposal(&sap, &marker).await?;
+    if !proposal.supported {
+        return Err(RfcError {
+            code: -1,
+            status: 422,
+            message: "该 finding 不支持豁免（exemptionKind 为空——此 check 类型不可豁免）"
+                .into(),
+            key: "EXEMPTION_NOT_SUPPORTED".into(),
+        });
+    }
+
+    let approver = body
+        .approver
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| proposal.approver.clone());
+    if approver.trim().is_empty() {
+        return Err(RfcError {
+            code: -1,
+            status: 503,
+            message: "审批人未配置：请求体没给 approver，提案默认审批人也为空——\
+                      需先在 ATC customizing 里配置豁免审批人（事务 ATC）"
+                .into(),
+            key: "ATC_EXEMPTION_NOT_CONFIGURED".into(),
+        });
+    }
+    let reason = body
+        .reason
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if proposal.reason.is_empty() {
+                "FPOS".to_string()
+            } else {
+                proposal.reason.clone()
+            }
+        });
+    if !matches!(reason.as_str(), "FPOS" | "OTHR") {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("reason 须为 FPOS（误报）或 OTHR（其他），收到 \"{reason}\""),
+            key: "EXEMPTION_REASON_INVALID".into(),
+        });
+    }
+    let notify = body
+        .notify
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if proposal.notify.is_empty() {
+                "never".to_string()
+            } else {
+                proposal.notify.clone()
+            }
+        });
+    let valid_until = body
+        .valid_until
+        .clone()
+        .unwrap_or_else(|| proposal.valid_until.clone());
+
+    let xml = exemption_request_xml(&marker, &proposal, &approver, &reason, &body.justification, &notify, &valid_until);
+    let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let resp = adt
+        .request_raw(
+            axum::http::Method::POST,
+            EXEMPTION_PATH,
+            &[("markerId", marker.as_str())],
+            Some(xml.as_bytes()),
+            Some(EXEMPTION_PROP_CT),
+            EXEMPTION_ACCEPT,
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        return Err(crate::explore::adt_err(resp.status, &text, "提交豁免申请失败"));
+    }
+    match parse_exemption_status(&text) {
+        (Some(message), Some(t)) if t.eq_ignore_ascii_case("E") => Err(RfcError {
+            code: -1,
+            status: 422,
+            message: format!("SAP 拒绝豁免申请: {message}"),
+            key: "EXEMPTION_REJECTED".into(),
+        }),
+        (message, status_type) => Ok(axum::Json(serde_json::json!({
+            "submitted": true,
+            "marker": marker,
+            "approver": approver,
+            "reason": reason,
+            "notify": notify,
+            "valid_until": valid_until,
+            "message": message.unwrap_or_default(),
+            "status": status_type.unwrap_or_default(),
+            "hint": "申请已提交到审批人队列；审批结果在事务 ATC 的豁免收件箱，\
+                     已豁免 finding 从 /api/atc/run 默认结果中消失（includeExemptedFindings 可见）",
+        }))),
+    }
+}
+
+/// 拉取并解析提案文档（GET/POST 两侧共用）。
+async fn fetch_exemption_proposal(
+    sap: &Sap,
+    marker: &str,
+) -> Result<ExemptionProposal, RfcError> {
+    let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let resp = adt
+        .request_raw(
+            axum::http::Method::GET,
+            EXEMPTION_PATH,
+            &[("markerId", marker)],
+            None,
+            None,
+            EXEMPTION_ACCEPT,
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if resp.status != 200 {
+        return Err(crate::explore::adt_err(resp.status, &text, "读取豁免提案失败"));
+    }
+    parse_exemption_proposal(&text)
+}
+
+/// 解析 exemptionApply 文档 → 提案表单（字符串扫描，与 quickfix.rs 同款姿态）。
+pub(crate) fn parse_exemption_proposal(xml: &str) -> Result<ExemptionProposal, RfcError> {
+    let decode = crate::quickfix::decode_entities;
+    // status 消息分支：type=E → 业务错误原样上抛；其余 = 提案自带提示
+    let status_seg = split_first_element(xml, "status");
+    let mut proposal_message: Option<String> = None;
+    if let Some(seg) = &status_seg {
+        let msg = decode(&child_text(seg, "message"));
+        let t = child_text(seg, "type");
+        if t.eq_ignore_ascii_case("E") {
+            return Err(RfcError {
+                code: -1,
+                status: 422,
+                message: format!("SAP 返回豁免状态消息: {msg}"),
+                key: "EXEMPTION_STATUS_ERROR".into(),
+            });
+        }
+        proposal_message = Some(msg);
+    }
+
+    // 纯消息文档（有 status 非 E、无 exemptionProposal）：返回带消息的最小
+    // 提案（supported=false——没有表单就没有可提交的东西），而非 502
+    let seg = match split_first_element(xml, "exemptionProposal") {
+        Some(seg) => seg,
+        None => {
+            return Ok(ExemptionProposal {
+                supported: false,
+                exemption_kind: String::new(),
+                finding: serde_json::Value::Null,
+                package: String::new(),
+                sub_object: String::new(),
+                sub_object_type: String::new(),
+                object_type_descr: String::new(),
+                approver: String::new(),
+                reason: String::new(),
+                justification: String::new(),
+                notify: String::new(),
+                valid_until: String::new(),
+                check_class: String::new(),
+                restriction: serde_json::Value::Null,
+                proposal_message,
+            });
+        }
+    };
+
+    // finding 元素带属性开标签（<finding uri=... exemptionKind=...>），
+    // 属性直接从 proposal 段提取；其子元素 quickfixes 同段提取
+    let mut finding = serde_json::Map::new();
+    for k in [
+        "uri",
+        "type",
+        "name",
+        "location",
+        "processor",
+        "lastChangedBy",
+        "priority",
+        "checkId",
+        "checkTitle",
+        "messageId",
+        "messageTitle",
+        "exemptionApproval",
+        "exemptionKind",
+        "checksum",
+        "quickfixInfo",
+    ] {
+        if let Some(v) = quickfix_attr(&seg, "finding", k) {
+            finding.insert(k.to_string(), serde_json::Value::String(decode(&v)));
+        }
+    }
+    let qf = quickfix_attr(&seg, "quickfixes", "automatic")
+        .map(|_| {
+            serde_json::json!({
+                "automatic": quickfix_attr(&seg, "quickfixes", "automatic").as_deref() == Some("true"),
+                "manual": quickfix_attr(&seg, "quickfixes", "manual").as_deref() == Some("true"),
+                "pseudo": quickfix_attr(&seg, "quickfixes", "pseudo").as_deref() == Some("true"),
+            })
+        })
+        .unwrap_or(serde_json::Value::Null);
+    finding.insert("quickfixes".into(), qf);
+
+    let kind = quickfix_attr(&seg, "finding", "exemptionKind").unwrap_or_default();
+    let seg_ref = &seg;
+    let text = |tag: &str| decode(&child_text(seg_ref, tag));
+    let restriction = serde_json::json!({
+        "this_finding": {
+            "enabled": quickfix_attr(seg_ref, "thisFinding", "enabled").as_deref() == Some("true"),
+            "text": text("thisFinding"),
+        },
+        "range_of_findings": {
+            "enabled": quickfix_attr(seg_ref, "rangeOfFindings", "enabled").as_deref() == Some("true"),
+            "by_object": {
+                "object": quickfix_attr(seg_ref, "restrictByObject", "object").unwrap_or_default(),
+                "package": quickfix_attr(seg_ref, "restrictByObject", "package").unwrap_or_default(),
+                "subobject": quickfix_attr(seg_ref, "restrictByObject", "subobject").unwrap_or_default(),
+            },
+            "by_check": {
+                "check": quickfix_attr(seg_ref, "restrictByCheck", "check").unwrap_or_default(),
+                "message": quickfix_attr(seg_ref, "restrictByCheck", "message").unwrap_or_default(),
+            },
+        },
+    });
+
+    Ok(ExemptionProposal {
+        supported: !kind.is_empty(),
+        exemption_kind: kind,
+        finding: serde_json::Value::Object(finding),
+        package: text("package"),
+        sub_object: text("subObject"),
+        sub_object_type: text("subObjectType"),
+        object_type_descr: text("objectTypeDescr"),
+        approver: text("approver"),
+        reason: text("reason"),
+        justification: text("justification"),
+        notify: text("notify"),
+        valid_until: text("validUntil"),
+        check_class: text("checkClass"),
+        restriction,
+        proposal_message,
+    })
+}
+
+/// 解析提交响应的 status{message,type}。
+pub(crate) fn parse_exemption_status(xml: &str) -> (Option<String>, Option<String>) {
+    match split_first_element(xml, "status") {
+        None => (None, None),
+        Some(seg) => (
+            Some(crate::quickfix::decode_entities(&child_text(&seg, "message"))),
+            Some(child_text(&seg, "type")),
+        ),
+    }
+}
+
+/// `<atcexmpt:exemptionProposal>` 请求体（子元素顺序照抄上游 atc.ts）。
+/// restriction 回填提案值（缺省单 finding 限制）；非 ASCII 文本转数字实体
+/// （上游 body 用 ASCII 编码——中文 justification 不转义会被 ICF 拒收）。
+pub(crate) fn exemption_request_xml(
+    marker: &str,
+    proposal: &ExemptionProposal,
+    approver: &str,
+    reason: &str,
+    justification: &str,
+    notify: &str,
+    valid_until: &str,
+) -> String {
+    let esc = xml_ascii_escape;
+    let r = &proposal.restriction;
+    let tf = &r["this_finding"];
+    let rof = &r["range_of_findings"];
+    let by_obj = &rof["by_object"];
+    let by_chk = &rof["by_check"];
+    let enabled = |v: &serde_json::Value| {
+        if v.as_bool().unwrap_or(false) { "true" } else { "false" }
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<atcexmpt:exemptionProposal xmlns:atcexmpt=\"http://www.sap.com/adt/atc/exemption\" \
+xmlns:atcfinding=\"http://www.sap.com/adt/atc/finding\" \
+xmlns:adtcore=\"http://www.sap.com/adt/core\">\
+<atcexmpt:finding>{}</atcexmpt:finding>\
+<atcexmpt:package>{}</atcexmpt:package>\
+<atcexmpt:subObject>{}</atcexmpt:subObject>\
+<atcexmpt:subObjectType>{}</atcexmpt:subObjectType>\
+<atcexmpt:subObjectTypeDescr>{}</atcexmpt:subObjectTypeDescr>\
+<atcexmpt:objectTypeDescr>{}</atcexmpt:objectTypeDescr>\
+<atcexmpt:restriction><atcexmpt:thisFinding enabled=\"{}\">{}</atcexmpt:thisFinding>\
+<atcexmpt:rangeOfFindings enabled=\"{}\">\
+<atcexmpt:restrictByObject object=\"{}\" package=\"{}\" subobject=\"{}\"></atcexmpt:restrictByObject>\
+<atcexmpt:restrictByCheck check=\"{}\" message=\"{}\"></atcexmpt:restrictByCheck>\
+</atcexmpt:rangeOfFindings></atcexmpt:restriction>\
+<atcexmpt:approver>{}</atcexmpt:approver>\
+<atcexmpt:reason>{}</atcexmpt:reason>\
+<atcexmpt:justification>{}</atcexmpt:justification>\
+<atcexmpt:notify>{}</atcexmpt:notify>\
+<atcexmpt:apprIsArea></atcexmpt:apprIsArea>\
+<atcexmpt:checkClass>{}</atcexmpt:checkClass>\
+<atcexmpt:validUntil>{}</atcexmpt:validUntil>\
+</atcexmpt:exemptionProposal>",
+        esc(marker),
+        esc(&proposal.package),
+        esc(&proposal.sub_object),
+        esc(&proposal.sub_object_type),
+        esc(&proposal.sub_object_type),
+        esc(&proposal.object_type_descr),
+        enabled(tf.get("enabled").unwrap_or(&serde_json::Value::Bool(false))),
+        esc(&tf.get("text").and_then(|v| v.as_str()).unwrap_or("singlefinding")),
+        enabled(rof.get("enabled").unwrap_or(&serde_json::Value::Bool(false))),
+        esc(by_obj["object"].as_str().unwrap_or("")),
+        esc(by_obj["package"].as_str().unwrap_or("")),
+        esc(by_obj["subobject"].as_str().unwrap_or("")),
+        esc(by_chk["check"].as_str().unwrap_or("")),
+        esc(by_chk["message"].as_str().unwrap_or("")),
+        esc(approver),
+        esc(reason),
+        esc(justification),
+        esc(notify),
+        esc(&proposal.check_class),
+        esc(valid_until),
+    )
+}
+
+/// 内容级转义 + 非 ASCII → 数字实体（豁免 body 的 ASCII 安全形态）。
+pub(crate) fn xml_ascii_escape(s: &str) -> String {
+    let base = s
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut out = String::with_capacity(base.len());
+    for ch in base.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("&#{};", ch as u32));
+        }
+    }
+    out
+}
+
+// —— XML 小工具：复用 quickfix.rs 的字符串扫描（本文件薄封装）——
+
+fn split_first_element(xml: &str, element: &str) -> Option<String> {
+    crate::quickfix::split_elements(xml, element).into_iter().next()
+}
+
+fn child_text(seg: &str, tag: &str) -> String {
+    crate::quickfix::child_text(seg, tag)
+}
+
+fn quickfix_attr(seg: &str, tag: &str, attr: &str) -> Option<String> {
+    crate::quickfix::attr_of(seg, tag, attr)
+}
+
 
 // ========================================================================
 // 单测：解析器 + XML 构造（fixture 对齐 sapcli test/unit/fixtures_adt_*.py）
@@ -1620,5 +2092,137 @@ mod tests {
         assert_eq!(stmts[0].name, "ZCL_DEMO.DO_WORK");
         assert_eq!(stmts[0].executed_lines, vec![33]);
         assert_eq!(stmts[0].missed_lines, vec![39]);
+    }
+}
+
+// ========================================================================
+// 豁免单测（P1.2）：提案解析（含 status 消息分支）+ 请求体构造（子元素
+// 顺序照抄上游 atc.ts；中文 justification 转数字实体）
+// ========================================================================
+
+#[cfg(test)]
+mod exemption_tests {
+    use super::*;
+
+    /// 完整提案 fixture（属性 + 文本子元素 + restriction）。
+    const PROPOSAL_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<exemptionApply>
+  <exemptionProposal>
+    <finding xmlns:atcfinding="http://www.sap.com/adt/atc/finding" xmlns:adtcore="http://www.sap.com/adt/core"
+      adtcore:uri="/sap/bc/adt/atc/findings/itemid/A32/index/9" adtcore:type="CLAS/OC" adtcore:name="ZCL_DEMO"
+      atcfinding:location="ZCL_DEMO.CL_DO_WORK"
+      atcfinding:processor="DEVUSER" atcfinding:lastChangedBy="DEVUSER" atcfinding:priority="1"
+      atcfinding:checkId="005056AB" atcfinding:checkTitle="Test Env" atcfinding:messageId="0898"
+      atcfinding:messageTitle="Exception occurred" atcfinding:exemptionApproval=""
+      atcfinding:exemptionKind="A" atcfinding:checksum="AB12" atcfinding:quickfixInfo="QFIX-77">
+      <quickfixes automatic="true" manual="false" pseudo="false"/>
+    </finding>
+    <package>ZDEMO_PKG</package>
+    <subObject>CL_DO_WORK</subObject>
+    <subObjectType>METH</subObjectType>
+    <objectTypeDescr>Class</objectTypeDescr>
+    <approver>APPROVER1</approver>
+    <reason>FPOS</reason>
+    <justification></justification>
+    <notify>on_rejection</notify>
+    <validUntil>2026-12-31</validUntil>
+    <restriction>
+      <thisFinding enabled="true">singlefinding</thisFinding>
+      <rangeOfFindings enabled="false">
+        <restrictByObject object="" package="" subobject=""></restrictByObject>
+        <restrictByCheck check="" message=""></restrictByCheck>
+      </rangeOfFindings>
+    </restriction>
+  </exemptionProposal>
+</exemptionApply>"#;
+
+    #[test]
+    fn parses_proposal_with_finding_attrs_and_texts() {
+        let p = parse_exemption_proposal(PROPOSAL_XML).unwrap();
+        assert!(p.supported);
+        assert_eq!(p.exemption_kind, "A");
+        assert_eq!(p.finding["quickfixInfo"], "QFIX-77");
+        assert_eq!(p.finding["checkTitle"], "Test Env");
+        assert_eq!(p.finding["quickfixes"]["automatic"], true);
+        assert_eq!(p.package, "ZDEMO_PKG");
+        assert_eq!(p.sub_object, "CL_DO_WORK");
+        assert_eq!(p.approver, "APPROVER1");
+        assert_eq!(p.reason, "FPOS");
+        assert_eq!(p.notify, "on_rejection");
+        assert_eq!(p.valid_until, "2026-12-31");
+        assert_eq!(p.restriction["this_finding"]["enabled"], true);
+        assert_eq!(p.restriction["range_of_findings"]["enabled"], false);
+        assert!(p.proposal_message.is_none());
+    }
+
+    #[test]
+    fn empty_exemption_kind_means_unsupported() {
+        let xml = PROPOSAL_XML.replace("atcfinding:exemptionKind=\"A\"", "atcfinding:exemptionKind=\"\"");
+        let p = parse_exemption_proposal(&xml).unwrap();
+        assert!(!p.supported);
+    }
+
+    #[test]
+    fn status_error_branch_raises_and_info_branch_passes() {
+        let err_xml = r#"<exemptionApply><status><message>Exemption processing not active</message><type>E</type></status></exemptionApply>"#;
+        let err = parse_exemption_proposal(err_xml).unwrap_err();
+        assert_eq!(err.key, "EXEMPTION_STATUS_ERROR");
+        assert!(err.message.contains("Exemption processing not active"));
+
+        let info_xml = r#"<exemptionApply><status><message>already exempted</message><type>S</type></status></exemptionApply>"#;
+        let p = parse_exemption_proposal(info_xml).unwrap();
+        assert_eq!(p.proposal_message.as_deref(), Some("already exempted"));
+    }
+
+    #[test]
+    fn request_xml_keeps_child_order_and_escapes_non_ascii() {
+        let p = parse_exemption_proposal(PROPOSAL_XML).unwrap();
+        let xml = exemption_request_xml(
+            "QFIX-77", &p, "APPROVER1", "OTHR", "误报：遗留兼容代码", "always", "2027-06-30",
+        );
+        // 子元素顺序（finding → package → subObject → … → validUntil）
+        let order = [
+            "<atcexmpt:finding>QFIX-77</atcexmpt:finding>",
+            "<atcexmpt:package>ZDEMO_PKG</atcexmpt:package>",
+            "<atcexmpt:subObject>CL_DO_WORK</atcexmpt:subObject>",
+            "<atcexmpt:approver>APPROVER1</atcexmpt:approver>",
+            "<atcexmpt:reason>OTHR</atcexmpt:reason>",
+            "<atcexmpt:notify>always</atcexmpt:notify>",
+            "<atcexmpt:validUntil>2027-06-30</atcexmpt:validUntil>",
+        ];
+        let mut last = 0;
+        for token in order {
+            let pos = xml.find(token).unwrap_or_else(|| panic!("缺少 {token}"));
+            assert!(pos > last, "子元素顺序错乱: {token}");
+            last = pos;
+        }
+        // restriction 回填提案值
+        assert!(xml.contains("<atcexmpt:thisFinding enabled=\"true\">singlefinding</atcexmpt:thisFinding>"));
+        // 中文 → 数字实体（ASCII 安全），& 不再裸出现于 justification 段
+        assert!(xml.contains("&#35823;&#25253;"), "中文 justification 应转数字实体");
+    }
+
+    #[test]
+    fn parses_submit_status() {
+        assert_eq!(
+            parse_exemption_status(r#"<status><message>ok</message><type>S</type></status>"#),
+            (Some("ok".into()), Some("S".into()))
+        );
+        assert_eq!(parse_exemption_status("<other/>"), (None, None));
+    }
+
+    #[test]
+    fn worklist_finding_now_carries_uri_and_quickfix_info() {
+        // parse_atc_worklist 的 fixture finding 带 adtcore:uri + quickfixInfo
+        let xml = r#"<atcobject:findings xmlns:atcfinding="http://www.sap.com/adt/atc/finding" xmlns:adtcore="http://www.sap.com/adt/core">
+<atcfinding:finding adtcore:uri="/sap/bc/adt/atc/findings/itemid/A32/index/9" atcfinding:priority="1" atcfinding:checkId="005" atcfinding:checkTitle="T" atcfinding:messageId="0898" atcfinding:messageTitle="E" atcfinding:exemptionApproval="" atcfinding:exemptionKind="A" atcfinding:quickfixInfo="QFIX-77"/>
+</atcobject:findings>"#;
+        let (objects, total, _) = parse_atc_worklist(&format!(
+            r#"<worklist><object uri="/sap/bc/adt/oo/classes/zcl_demo" type="CLAS/OC" name="ZCL_DEMO" packageName="ZPKG">{xml}</object></worklist>"#
+        ));
+        assert_eq!(total, 1);
+        let f = &objects[0]["findings"][0];
+        assert_eq!(f["quickfixInfo"], "QFIX-77", "豁免 markerId 的来源");
+        assert_eq!(f["uri"], "/sap/bc/adt/atc/findings/itemid/A32/index/9");
     }
 }

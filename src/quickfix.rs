@@ -539,17 +539,19 @@ fn bad_range(msg: impl std::fmt::Display) -> RfcError {
 // ========================================================================
 
 /// 按元素名切出各实例的内段（开标签之后、闭标签之前）。
-fn split_elements(xml: &str, element: &str) -> Vec<String> {
-    let open = format!("<{element}>");
+/// 容忍带属性的开标签（`<finding uri=...>` 形态）——checks.rs 的豁免解析复用。
+pub(crate) fn split_elements(xml: &str, element: &str) -> Vec<String> {
     let close = format!("</{element}>");
     let mut out = Vec::new();
     let mut rest = xml;
-    while let Some(a) = rest.find(&open) {
-        let after_open = &rest[a + open.len()..];
-        match after_open.find(&close) {
+    while let Some(a) = find_open_tag(rest, element) {
+        let after_open = &rest[a..];
+        let Some(gt_rel) = after_open.find('>') else { break };
+        let after_gt = &after_open[gt_rel + 1..];
+        match after_gt.find(&close) {
             Some(b) => {
-                out.push(after_open[..b].to_string());
-                rest = &after_open[b + close.len()..];
+                out.push(after_gt[..b].to_string());
+                rest = &after_gt[b + close.len()..];
             }
             None => break,
         }
@@ -557,8 +559,27 @@ fn split_elements(xml: &str, element: &str) -> Vec<String> {
     out
 }
 
+/// 找 `<element>` 或 `<element `（带属性）的开标签位置；跳过更长的同名前缀
+/// （如找 `unit` 时不能命中 `unitPrice`）。
+fn find_open_tag(xml: &str, element: &str) -> Option<usize> {
+    let mut from = 0usize;
+    loop {
+        let a = xml[from..].find(&format!("<{element}"))? + from;
+        let after = &xml[a + 1 + element.len()..];
+        let boundary_ok = after
+            .chars()
+            .next()
+            .map(|c| c == '>' || c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            .unwrap_or(false);
+        if boundary_ok {
+            return Some(a);
+        }
+        from = a + 1;
+    }
+}
+
 /// `seg` 内首个 `<tag ... attr="value">` 的属性值（tag 可带任意命名空间前缀）。
-fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
+pub(crate) fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
     let open_pos = seg.find(&format!("<{tag}"))?;
     let end = seg[open_pos..].find('>').map(|p| open_pos + p)?;
     let tag_xml = &seg[open_pos..end];
@@ -570,7 +591,7 @@ fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
 }
 
 /// `seg` 内首个 `<tag ...>text</tag>` 的文本（未解码——decode_entities 负责还原）。
-fn child_text(seg: &str, tag: &str) -> String {
+pub(crate) fn child_text(seg: &str, tag: &str) -> String {
     let open = format!("<{tag}");
     let Some(a) = seg.find(&open) else {
         return String::new();

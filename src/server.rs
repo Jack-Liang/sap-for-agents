@@ -134,6 +134,11 @@ fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> b
     if path == "/api/repos" || path.starts_with("/api/repos/") {
         return true;
     }
+    // ⑧ ATC 豁免提交（v1.0.0 P1.2）：POST 在 ATC 服务端创建豁免申请
+    //    （状态变更）；提案表单 GET 放行
+    if path.contains("/atc/findings/") && *method == M::POST {
+        return true;
+    }
     false // 对象面之外（配置面/执行面）不属本守卫
 }
 
