@@ -221,9 +221,9 @@ pub(crate) async fn create_handler(
         "<?xml version=\"1.0\" encoding=\"ASCII\"?>\
 <logpoints:logpoint xmlns:logpoints=\"http://www.sap.com/adt/categories/dynamiclogpoints\" \
 xmlns:adtcore=\"http://www.sap.com/adt/core\">{location}\
-<logpoints:definition activityType=\"{}\"{fields}{condition} {def_attrs} \
+<definition activityType=\"{}\"{fields}{condition} {def_attrs} \
 rollareaCounter=\"100\" usageType=\"D\" retentionTimeInDays=\"7\"/>\
-<logpoints:activation activeUntil=\"{expires_at}\"><logpoints:users>{user_list}</logpoints:users></logpoints:activation>\
+<activation activeUntil=\"{expires_at}\"><users>{user_list}</users></activation>\
 </logpoints:logpoint>",
         b.activity.kind,
     );

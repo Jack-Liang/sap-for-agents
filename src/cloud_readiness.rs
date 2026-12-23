@@ -511,8 +511,9 @@ async fn query_backend_releases(
         .trim()
         .trim_start_matches("/sap/bc/adt/")
         .trim_start_matches('/');
+    // adt_rel_from_uri 要求绝对形态——重建绝对路径再转相对
     let rel = crate::navigate::adt_rel_from_uri(&format!(
-        "apireleases/{}",
+        "/sap/bc/adt/apireleases/{}",
         crate::objects::xml_attr_escape(rel_part)
     ))?;
     let resp = adt
