@@ -615,6 +615,8 @@ adtcore:uri=\"{}\"><generic:textReplaceDeltas/></generic:affectedObject>",
 /// changePackageRefactoring；affectedObjects + textReplaceDeltas + old/new 名）。
 pub(crate) fn parse_refactoring_response(xml: &str, include_names: bool) -> serde_json::Value {
     let decode = crate::quickfix::decode_entities;
+    // 真 A4H 816 响应全元素带 rename:/generic: 等前缀——按本地名匹配先归一化
+    let xml = &crate::quickfix::strip_ns(xml);
     let seg_generic = [
         "genericRefactoring",
         "renameRefactoring",

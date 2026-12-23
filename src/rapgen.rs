@@ -302,7 +302,9 @@ pub(crate) async fn validation_handler(
         &id,
         "validation",
         &qs,
-        "application/xml",
+        // 真 A4H 核对（2026-12-23）：application/xml 被 406 拒——
+        // 后端明确要求 validationMessages 形
+        "application/vnd.sap.adt.validationMessages.v1+xml",
         "初始校验失败",
     )
     .await?;

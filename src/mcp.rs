@@ -684,9 +684,9 @@ pub async fn mcp_handler(
         // MCP prompts（v1.0.0 P11）：六个内置工作流（引用我们自己的 REST 序列）
         "prompts/list" => rpc_result(id, crate::mcp_prompts::prompts_list()),
         "prompts/get" => {
+            // params.name 是字符串本身（真机核对：双重 get 得到空名 → Unknown prompt）
             let name = params
                 .get("name")
-                .and_then(|p| p.get("name"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
