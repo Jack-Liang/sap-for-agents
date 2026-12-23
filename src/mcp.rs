@@ -598,6 +598,21 @@ pub async fn mcp_handler(
         ),
         "ping" => rpc_result(id, json!({})),
         "tools/list" => rpc_result(id, json!({ "tools": tools_manifest() })),
+        // MCP prompts（v1.0.0 P11）：六个内置工作流（引用我们自己的 REST 序列）
+        "prompts/list" => rpc_result(id, crate::mcp_prompts::prompts_list()),
+        "prompts/get" => {
+            let name = params
+                .get("name")
+                .and_then(|p| p.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match crate::mcp_prompts::prompts_get(&name, &args) {
+                Ok(v) => rpc_result(id, v),
+                Err(m) => rpc_error(id, -32602, &m),
+            }
+        }
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));

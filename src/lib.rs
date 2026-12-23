@@ -43,6 +43,7 @@ pub mod invoke;
 pub mod invoke_engine;
 pub mod logpoints;
 pub mod mcp;
+pub mod mcp_prompts;
 pub mod metadata;
 pub mod method_source;
 pub mod navigate;
