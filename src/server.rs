@@ -261,6 +261,9 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::plugins::router())
         // abapGit repos 插件面（M3）：注册/列表/状态/pull/push/注销六端点
         .merge(crate::repos::router())
+        // abapGit ADT 面（v1.0.0 P5/P10）：免桥通道——external-info/check/
+        // stage/branch + adt-info（核心六端点仍走桥，双引擎统一后续批次）
+        .merge(crate::repos_adt::router())
         // 瘦插件生态层（M6）：分发器 / zip·URL 安装 / doc / 桥兜底
         .merge(crate::thin_plugins::router())
         // sapcli 借鉴批次（v0.21）：agent 运行面

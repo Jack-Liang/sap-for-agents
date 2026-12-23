@@ -56,6 +56,7 @@ pub mod quickfix;
 pub mod refactor;
 pub mod registry;
 pub mod repos;
+pub mod repos_adt;
 pub mod rfc_server;
 pub mod run;
 pub mod runtime;
