@@ -158,6 +158,9 @@ pub async fn table_osql_handler(
     sap: Sap,
     axum::Json(body): axum::Json<OsqlBody>,
 ) -> Result<axum::response::Response, RfcError> {
+    // 策略护栏（v1.0.0 P4.12）：自由 SQL 门（默认关）+ FROM/JOIN 表名单
+    crate::policy::ensure_free_sql_allowed(&sap)?;
+    crate::policy::ensure_sql_tables_allowed(&sap, &body.sql)?;
     let sql = body.sql.trim();
     if sql.is_empty() {
         return Err(RfcError {

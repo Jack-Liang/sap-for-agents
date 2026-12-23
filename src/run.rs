@@ -105,6 +105,11 @@ pub async fn abap_run_handler(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_PACKAGE)
         .to_uppercase();
+    // 策略护栏（v1.0.0 P4.12）：临时类落包白名单 + 源码 best-effort 表名扫描
+    crate::policy::ensure_repo_package_allowed(&sap, &package)?;
+    for table in crate::policy::scan_abap_tables(&source) {
+        crate::policy::ensure_table_allowed(&sap, &table)?;
+    }
     let prefix = body
         .prefix
         .as_deref()

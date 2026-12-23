@@ -177,6 +177,8 @@ pub(crate) async fn add_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let sys = sap.arc();
     gate_write(&sys).await?;
+    // 策略护栏（v1.0.0 P4.12）：注册包白名单
+    crate::policy::ensure_repo_package_allowed(&sap, body.package.as_str())?;
     let mut payload = json!({
         "url": body.url,
         "branch": body.branch.unwrap_or_default(),

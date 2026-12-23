@@ -332,6 +332,9 @@ pub fn app(state: SharedState) -> Router {
         // 进程级重启（与系统无关，但同样映射作用域形态，方便调用方统一前缀）。
         .route("/api/admin/restart", post(admin_restart_handler))
         .layer(axum::middleware::from_fn(runtime_mode_guard))
+        // 审计日志文件（v1.0.0 P4.13）：最内层（包住路由执行——拿得到状态码
+        // 与耗时；SAP_AUDIT_FILE 未设时零开销直通）
+        .layer(axum::middleware::from_fn(audit_middleware))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             read_only_guard,
@@ -682,6 +685,41 @@ async fn metrics_handler() -> impl axum::response::IntoResponse {
 }
 
 /// 限流中间件：按 IP 限制每秒请求数；超限返回 429（统一 JSON）。未配置则放行。
+/// 审计中间件（v1.0.0 P4.13）：SAP_AUDIT_FILE 开启时每 /api 调用一行 JSON。
+async fn audit_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !crate::audit::enabled() {
+        return next.run(req).await;
+    }
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
+    let system = req
+        .extensions()
+        .get::<crate::systems::Scope>()
+        .map(|s| s.0.name.clone());
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    // IP：X-Forwarded-For 优先（反代场景），否则直连地址
+    crate::audit::append(serde_json::json!({
+        "ts": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        "method": method.as_str(),
+        "path": path,
+        "query": query,
+        "system": system,
+        "status": resp.status().as_u16(),
+        "duration_ms": duration_ms,
+        // caller 字段为 P7 令牌身份预留（权限模型落地后填 token name）
+    }));
+    resp
+}
+
 async fn rate_limit_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1805,6 +1843,7 @@ mod tests {
                 idle_validate: None,
                 request_timeout: None,
                 read_only: None,
+                policy: None,
                 passwd_ref: None,
             },
             SystemSpec {
@@ -1828,6 +1867,7 @@ mod tests {
                 idle_validate: None,
                 request_timeout: None,
                 read_only: Some(true),
+                policy: None,
                 passwd_ref: None,
             },
         ];

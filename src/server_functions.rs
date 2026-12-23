@@ -751,6 +751,8 @@ pub(crate) async fn table_read_handler(
             key: "TABLE_EMPTY".into(),
         });
     }
+    // 策略护栏（v1.0.0 P4.12）：表黑/白名单
+    crate::policy::ensure_table_allowed(&sap, &req.table)?;
     if req.fields.is_empty() {
         return Err(RfcError {
             code: -1,

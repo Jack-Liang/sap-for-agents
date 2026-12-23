@@ -1598,6 +1598,10 @@ pub async fn create_object(
     group: &str,
     spec: &CreateSpec,
 ) -> Result<(), RfcError> {
+    // 策略护栏（v1.0.0 P4.12）：创建的包白名单（spec.devclass 直接可知——
+    // 无需 TADIR 解析）+ 传输白名单
+    crate::policy::ensure_repo_package_allowed(sys, &spec.devclass)?;
+    crate::policy::ensure_transport_allowed(sys, spec.transport.as_deref())?;
     if spec.description.trim().is_empty() {
         return Err(RfcError {
             code: -1,
@@ -2090,6 +2094,15 @@ pub async fn write_object_source_in(
     doc: Option<&str>,
     include: Option<&str>,
 ) -> Result<WriteOutcome, RfcError> {
+    // 策略护栏（v1.0.0 P4.12）：传输白名单 + 写目标包白名单（共享层强制——
+    // REST 与 MCP 同走此函数）
+    crate::policy::ensure_transport_allowed(sys, transport)?;
+    crate::policy::ensure_object_write_allowed(sys, &obj_type, name, group).await?;
+    // 源码写入的 best-effort 表名扫描（denied_tables 对写源码的兜底——上游
+    // 对 setObjectSource 同款文本扫描）
+    for table in crate::policy::scan_abap_tables(source) {
+        crate::policy::ensure_table_allowed(sys, &table)?;
+    }
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     // include 变体前置校验：仅 class 的 "testclasses" 合法。不认识就 400——
     // 静默降级会把测试类源码写进 source/main（覆盖主源码）
@@ -2678,6 +2691,9 @@ pub async fn delete_object(
     group: &str,
     transport: Option<&str>,
 ) -> Result<DeleteOutcome, RfcError> {
+    // 策略护栏（v1.0.0 P4.12）：删除也要过包/传输白名单
+    crate::policy::ensure_transport_allowed(sys, transport)?;
+    crate::policy::ensure_object_write_allowed(sys, &obj_type, name, group).await?;
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let base = obj_type.base_rel(name, group);
     let mut warnings = Vec::new();

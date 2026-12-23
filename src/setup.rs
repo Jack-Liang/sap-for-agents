@@ -332,6 +332,7 @@ impl SetupSystemRequest {
             auth: self.auth.clone(),
             adt: self.adt.clone(),
             default: self.default.unwrap_or(false),
+            policy: None,
             pool_size: self.pool_size,
             idle_validate_secs: self.idle_validate_secs,
             request_timeout_secs: self.request_timeout_secs,
@@ -1804,6 +1805,7 @@ fn spec_to_raw(spec: &SystemSpec) -> RawSystem {
         idle_validate_secs: spec.idle_validate.map(|d| d.as_secs()),
         request_timeout_secs: spec.request_timeout.map(|d| d.as_secs()),
         read_only: spec.read_only,
+        policy: spec.policy.clone(),
         conn,
     }
 }
@@ -2188,6 +2190,7 @@ mod tests {
             sysnr: Some("00".into()),
             client: Some("001".into()),
             lang: None,
+            policy: None,
             auth: Some(crate::systems::AuthRaw {
                 basic: Some(crate::systems::BasicRaw {
                     user: "dev".into(),

@@ -607,6 +607,20 @@ pub async fn mcp_handler(
                 .get("mcp-protocol-version")
                 .and_then(|v| v.to_str().ok());
             let structured = supports_structured(negotiate_version(header_ver));
+            // 审计（v1.0.0 P4.13）：MCP 工具调用记 tool + 脱敏 args
+            if crate::audit::enabled() {
+                crate::audit::append(serde_json::json!({
+                    "ts": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0),
+                    "method": "MCP",
+                    "path": "/mcp",
+                    "mcp_tool": name,
+                    "args": crate::audit::redact_args(&args),
+                    // caller 字段为 P7 令牌身份预留
+                }));
+            }
             match call_tool(state, name, args).await {
                 Ok(payload) => rpc_result(id, tool_ok(payload, structured)),
                 Err(e) => rpc_result(id, tool_err(&e)),

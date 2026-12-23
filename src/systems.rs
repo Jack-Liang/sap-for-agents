@@ -206,6 +206,8 @@ pub struct SystemSpec {
     pub request_timeout: Option<Duration>,
     /// 只读覆盖（None = 用全局 `SAP_READ_ONLY`）。
     pub read_only: Option<bool>,
+    /// 策略护栏（None = 无限制；v1.0.0 P4.12）
+    pub policy: Option<crate::policy::Policy>,
     /// 落盘时的密码引用形态（如 `${SAP_PASSWD}`）：env 合成系统的 auth
     /// 持有**解密后**的密码，直接落 toml 会把 `${VAR}` 约定打穿成明文
     /// （2026-11-05 审计 P1）。带引用时 `spec_to_table` 用引用代替解析值。
@@ -240,6 +242,9 @@ pub(crate) struct RawSystem {
     /// ADT 通道块（`[systems.x.adt]`）：base_url / tls / auth 覆盖。
     pub(crate) adt: Option<AdtRaw>,
     pub(crate) read_only: Option<bool>,
+    /// 策略护栏块（`[systems.x.policy]`，v1.0.0 P4.12）。
+    #[serde(default)]
+    pub(crate) policy: Option<crate::policy::Policy>,
     /// 自由键值透传（键大写化后直接进 `RfcOpenConnection`，
     /// 为 MSHOST/GROUP 负载均衡等形态留后门）。
     #[serde(default)]
@@ -705,6 +710,7 @@ pub(crate) fn build_spec(name: &str, raw: &RawSystem) -> Result<SystemSpec, Stri
             .filter(|&n| n >= 1)
             .map(Duration::from_secs),
         read_only: raw.read_only,
+        policy: raw.policy.clone(),
         passwd_ref: None,
         adt_only,
     })
@@ -762,6 +768,7 @@ fn synth_from_env(cfg: &AppConfig) -> SystemSpec {
         idle_validate: None,
         request_timeout: None,
         read_only: None,
+        policy: None,
         // 落盘引用形态：env 密码来自 SAP_PASSWD，落 toml 时保留 ${VAR} 引用
         passwd_ref: Some("${SAP_PASSWD}".into()),
         adt_only: false,
@@ -899,6 +906,8 @@ pub struct SystemHandle {
     pub meta: crate::metadata::MetadataCache,
     /// 该系统只读（写端点 403）
     pub read_only: bool,
+    /// 策略护栏（None = 无限制；v1.0.0 P4.12——共享层强制，MCP 同样过门）
+    pub policy: Option<crate::policy::Policy>,
     /// 连接鉴权形态（sapcli 借鉴 B1）：basic | sso2 | snc | sso2+snc | adt-only。
     /// /api/systems 自描述用——agent 据此知道该系统是密码、票据还是 SNC 登录。
     pub auth: &'static str,
@@ -991,6 +1000,7 @@ impl SystemHandle {
             adt_connected: AtomicBool::new(false),
             meta: crate::metadata::MetadataCache::new(),
             read_only: false,
+            policy: None,
             auth: "basic",
             request_timeout: Some(Duration::from_secs(5)),
             backend: backend_key(&params),
@@ -1501,7 +1511,10 @@ fn build_adt(spec: &SystemSpec, timeout: Duration) -> Option<Arc<crate::adt::Adt
 pub(crate) fn make_handle(spec: &SystemSpec, cfg: &AppConfig) -> Arc<SystemHandle> {
     let pool_size = spec.pool_size.unwrap_or(cfg.pool_size);
     let idle_validate = spec.idle_validate.unwrap_or(cfg.pool_idle_validate);
-    let read_only = spec.read_only.unwrap_or(cfg.read_only);
+    let read_only = spec
+        .read_only
+        .or(spec.policy.as_ref().and_then(|p| p.read_only))
+        .unwrap_or(cfg.read_only);
 
     let pool = Arc::new(RfcConnectionPool::lazy(
         spec.conn_params.clone(),
@@ -1517,6 +1530,7 @@ pub(crate) fn make_handle(spec: &SystemSpec, cfg: &AppConfig) -> Arc<SystemHandl
         adt,
         meta: crate::metadata::MetadataCache::new(),
         read_only,
+        policy: spec.policy.clone(),
         // ADT-only 系统：合成占位 auth（basic）不外显——如实用 "adt-only"
         auth: if spec.adt_only {
             "adt-only"
@@ -2327,6 +2341,7 @@ ashost = "h"
             name: name.into(),
             is_default: false,
             adt_only: false,
+            policy: None,
             conn_params,
             auth: AuthConfig {
                 primary: AuthPrimary::Basic {
@@ -2442,6 +2457,7 @@ mod auth_tests {
             idle_validate_secs: None,
             request_timeout_secs: None,
             read_only: None,
+            policy: None,
             conn: Default::default(),
         }
     }
@@ -2750,6 +2766,7 @@ mod auth_tests {
             idle_validate_secs: None,
             request_timeout_secs: None,
             read_only: None,
+            policy: None,
             conn: Default::default(),
         }
     }
