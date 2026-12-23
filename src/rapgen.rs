@@ -201,6 +201,30 @@ fn gen_id_from_path(id: &str) -> String {
     id.trim().rsplit('/').next().unwrap_or(id).to_string()
 }
 
+/// 从 generators feed 解析该生成器的真实 ADT 基路径（link_generator）。
+/// 真 A4H 核对（2026-12-23）：webapi-service 等生成器不在
+/// businessservices/generators 下（其 feed link 指向 /sap/bc/adt/csn/...
+/// 等）——硬编码 GEN_BASE 对它们一律 404。feed 拉不到/未命中时回退 GEN_BASE。
+async fn resolve_generator_base(sap: &Sap, gen_id: &str) -> String {
+    let gen = gen_id_from_path(gen_id);
+    let q = GeneratorsQuery {
+        referenced_object: None,
+        all: Some(true),
+    };
+    if let Ok(v) = generators_list_for(sap, q).await {
+        for g in v["generators"].as_array().unwrap_or(&Vec::new()) {
+            if g["id"].as_str() == Some(gen.as_str()) {
+                if let Some(href) = g["link_generator"].as_str() {
+                    if let Ok(rel) = crate::navigate::adt_rel_from_uri(href) {
+                        return rel;
+                    }
+                }
+            }
+        }
+    }
+    format!("{GEN_BASE}/{gen}")
+}
+
 async fn gen_get(
     sap: &Sap,
     gen_id: &str,
@@ -209,12 +233,12 @@ async fn gen_get(
     accept: &str,
     action: &str,
 ) -> Result<(u16, String), RfcError> {
-    let gen = gen_id_from_path(gen_id);
+    let base = resolve_generator_base(sap, gen_id).await;
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let resp = adt
         .request_raw(
             axum::http::Method::GET,
-            &format!("{GEN_BASE}/{gen}/{sub}"),
+            &format!("{base}/{sub}"),
             qs,
             None,
             None,
@@ -240,12 +264,12 @@ async fn gen_post(
     accept: &str,
     action: &str,
 ) -> Result<String, RfcError> {
-    let gen = gen_id_from_path(gen_id);
+    let base = resolve_generator_base(sap, gen_id).await;
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let resp = adt
         .request_raw(
             axum::http::Method::POST,
-            &format!("{GEN_BASE}/{gen}/{sub}"),
+            &format!("{base}/{sub}"),
             qs,
             Some(body.as_bytes()),
             Some("application/json"),
@@ -465,10 +489,11 @@ async fn generate_for(
         ("corrNr", b.transport.as_deref().unwrap_or("")),
     ];
     qs.retain(|(_, v)| !v.is_empty());
+    let base = resolve_generator_base(sap, gen).await;
     let resp = adt
         .request_raw(
             axum::http::Method::POST,
-            &format!("{GEN_BASE}/{gen}"),
+            &base,
             &qs,
             Some(
                 b.content

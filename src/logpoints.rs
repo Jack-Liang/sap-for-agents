@@ -121,13 +121,13 @@ pub(crate) async fn create_handler(
             });
         }
         format!(
-            "<logpoints:location><logpoints:includePosition adtcore:uri=\"{}#start={}\"/></logpoints:location>",
+            "<location><includePosition adtcore:uri=\"{}#start={}\"/><mainProgram/></location>",
             esc(&p.uri),
             p.line
         )
     } else if let Some(mp) = &b.location.main_program {
         format!(
-            "<logpoints:location><logpoints:mainProgram adtcore:name=\"{}\"/></logpoints:location>",
+            "<location><includePosition/><mainProgram adtcore:name=\"{}\"/></location>",
             esc(mp.trim().to_uppercase().as_str())
         )
     } else {
@@ -139,7 +139,9 @@ pub(crate) async fn create_handler(
         });
     };
     // definition：activityType + 各形态专属属性
-    let def_attrs = match b.activity.kind {
+    // 各形态的 subKey/fields 上游默认（abap-adt-api logpoints.ts——SAP 500 修复：
+    // T 形还须带 fields="STACK( )"，S/B 形须带 SYSTEM_INFO 子键）
+    let (sub_key, fields_default): (String, &'static str) = match b.activity.kind {
         'F' => {
             let var = b
                 .activity
@@ -152,24 +154,37 @@ pub(crate) async fn create_handler(
                     message: "kind=F（简单变量）需要 activity.variable".into(),
                     key: "LOGPOINT_VARIABLE_REQUIRED".into(),
                 })?;
-            format!("subKey=\"{}\"", esc(var))
+            (var.to_string(), "")
         }
-        'T' => format!(
-            "subKey=\"{}\"",
-            esc(b.activity.sub_key.as_deref().unwrap_or("STACK_HASH( )"))
+        'T' => (
+            b.activity
+                .sub_key
+                .clone()
+                .unwrap_or_else(|| "STACK_HASH( )".into()),
+            "STACK( )",
         ),
-        'S' | 'B' => String::new(),
-        _ => format!(
-            "subKey=\"{}\"",
-            esc(b.activity.sub_key.as_deref().unwrap_or(""))
+        'S' => (
+            b.activity
+                .sub_key
+                .clone()
+                .unwrap_or_else(|| "SYSTEM_INFO( AppServName ) SQL_TRACE( StackOff )".into()),
+            "",
         ),
+        'B' => (
+            b.activity
+                .sub_key
+                .clone()
+                .unwrap_or_else(|| "SYSTEM_INFO( AppServName ) TABLEBUF_TRACE( StackOff )".into()),
+            "",
+        ),
+        _ => (b.activity.sub_key.clone().unwrap_or_default(), ""),
     };
-    let fields = b
-        .activity
-        .fields
-        .as_deref()
-        .map(|f| format!(" fields=\"{}\"", esc(f)))
-        .unwrap_or_default();
+    let def_attrs = format!("subKey=\"{}\"", esc(&sub_key));
+    let fields = match b.activity.fields.as_deref() {
+        Some(f) if !f.is_empty() => format!(" fields=\"{}\"", esc(f)),
+        _ if !fields_default.is_empty() => format!(" fields=\"{}\"", esc(fields_default)),
+        _ => String::new(),
+    };
     let condition = b
         .activity
         .condition
@@ -195,17 +210,21 @@ pub(crate) async fn create_handler(
     };
     let user_list: String = users
         .iter()
-        .map(|u| format!("<logpoints:user>{}</logpoints:user>", esc(u)))
+        .map(|u| format!("<user name=\"{}\"/>", esc(u)))
         .collect();
 
+    // 上游契约（abap-adt-api logpoints.ts，真 A4H 500 修复）：根是单个
+    // logpoint 元素；definition 带 rollareaCounter/usageType/retentionTimeInDays
+    // 三个默认属性；过期时间在 activation 的 activeUntil
+    // （放在 definition.expiresAt 时 SAP 回 500 ICM 错误页）
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-<logpoints:logpoints xmlns:logpoints=\"http://www.sap.com/adt/categories/dynamiclogpoints\" \
-xmlns:adtcore=\"http://www.sap.com/adt/core\">\
-<logpoints:logpoint>{location}\
-<logpoints:definition activityType=\"{}\"{fields}{condition} expiresAt=\"{expires_at}\" {def_attrs}/>\
-<logpoints:activation><logpoints:users>{user_list}</logpoints:users></logpoints:activation>\
-</logpoints:logpoint></logpoints:logpoints>",
+        "<?xml version=\"1.0\" encoding=\"ASCII\"?>\
+<logpoints:logpoint xmlns:logpoints=\"http://www.sap.com/adt/categories/dynamiclogpoints\" \
+xmlns:adtcore=\"http://www.sap.com/adt/core\">{location}\
+<logpoints:definition activityType=\"{}\"{fields}{condition} {def_attrs} \
+rollareaCounter=\"100\" usageType=\"D\" retentionTimeInDays=\"7\"/>\
+<logpoints:activation activeUntil=\"{expires_at}\"><logpoints:users>{user_list}</logpoints:users></logpoints:activation>\
+</logpoints:logpoint>",
         b.activity.kind,
     );
 
@@ -285,7 +304,9 @@ pub(crate) async fn list_handler(
             &qs,
             None,
             None,
-            "application/xml",
+            // 真 A4H 核对（2026-12-23）：application/xml → 406；上游用
+            // vnd.sap.adt.dlp.logpointlistfull+xml
+            "application/vnd.sap.adt.dlp.logpointlistfull+xml",
             &[],
             None,
             None,

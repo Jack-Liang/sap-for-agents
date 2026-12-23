@@ -258,6 +258,11 @@ pub(crate) fn authorize(role: Role, method: &str, path: &str) -> Result<(), RfcE
     if is_config_plane(path) {
         return Err(forbidden(role, "admin"));
     }
+    // 只读探测的 POST 端点（真 A4H 核对 2026-12-23：deletion-check 是 Eclipse
+    // 删除对话框的只读调用，validate 是建前校验——语义是读，read 角色放行）
+    if path == "/api/objects/delete-check" || path == "/api/objects/validate" {
+        return Ok(());
+    }
     if method == "GET" || method == "HEAD" {
         return Ok(());
     }

@@ -108,7 +108,9 @@ async fn validate_handler(
             ],
             None,
             None,
-            "application/xml",
+            // 真 A4H 核对（2026-12-23）：Accept 须 vnd.sap.as+xml——
+            // application/xml 被 406 ExceptionResourceNotAcceptable 拒收
+            "application/vnd.sap.as+xml",
             &[],
             None,
             None,

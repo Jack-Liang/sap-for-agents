@@ -604,6 +604,8 @@ pub(crate) async fn hitlist_handler(
         qs.push(("withSystemEvents", "true"));
     }
     let xml = fetch_text(&sap, &rel, &qs, "*/*", "读取 hitlist 失败").await?;
+    // 真 A4H 文档全元素带 trc: 前缀——解析按本地名，先归一化
+    let xml = crate::quickfix::strip_ns(&xml);
     let entries = parse_tagged_entries(
         &xml,
         "entry",
@@ -635,6 +637,7 @@ pub(crate) async fn dbaccesses_handler(
         qs.push(("withSystemEvents", "true"));
     }
     let xml = fetch_text(&sap, &rel, &qs, "*/*", "读取 DB 访问失败").await?;
+    let xml = crate::quickfix::strip_ns(&xml);
     let accesses = parse_tagged_entries(&xml, "dbAccess", &["accessTime", "callingProgram"]);
     // tables 可能为空元素 → []（上游契约注释）
     let tables = parse_tagged_entries(&xml, "table", &[]);
@@ -668,6 +671,7 @@ pub(crate) async fn statements_handler(
         qs.push(("autoDrillDownThreshold", t.to_string().leak()));
     }
     let xml = fetch_text(&sap, &rel, &qs, AGG_CALLTREE_ACCEPT, "读取语句聚合树失败").await?;
+    let xml = crate::quickfix::strip_ns(&xml);
     let mut statements = parse_tagged_entries(&xml, "statement", &["callingProgram"]);
     // @_count 科学计数串展开（hitCount/count 等）
     for v in statements.iter_mut() {

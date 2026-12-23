@@ -625,6 +625,49 @@ pub(crate) fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
     None
 }
 
+/// 命名空间前缀剥离（豁免文档全元素带 `atcexmpt:`/`atcfinding:` 前缀——
+/// 解析器按本地名匹配；上游 fast-xml-parser 同款 removeNSPrefix 语义）。
+/// 只重写标签名（`<p:tag>`/`</p:tag>` → `<tag>`/`</tag>`），属性原样保留
+/// （attr 查找 needle 是后缀子串，`adtcore:uri=` 含 `uri=` 照常命中）。
+/// XML 文本中裸 `<` 非法（必为 &lt;），按字符扫描安全。
+pub(crate) fn strip_ns(xml: &str) -> String {
+    let b = xml.as_bytes();
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':');
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'<' && b.get(i + 1) == Some(&b'/') {
+            // 闭标签 </prefix:name
+            let mut j = i + 2;
+            while j < b.len() && is_name(b[j]) {
+                j += 1;
+            }
+            let name = &xml[i + 2..j];
+            let local = name.rsplit(':').next().unwrap_or(name);
+            out.push_str("</");
+            out.push_str(local);
+            i = j;
+        } else if b[i] == b'<' && b.get(i + 1).is_some_and(|c| is_name(*c)) {
+            // 开标签 <prefix:name
+            let mut j = i + 1;
+            while j < b.len() && is_name(b[j]) {
+                j += 1;
+            }
+            let name = &xml[i + 1..j];
+            let local = name.rsplit(':').next().unwrap_or(name);
+            out.push('<');
+            out.push_str(local);
+            i = j;
+        } else {
+            // 普通字符（含 <?xml 声明、属性区、文本）——逐字符拷贝
+            let ch = xml[i..].chars().next().unwrap_or('<');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// `seg` 内首个 `<tag ...>text</tag>` 的文本（未解码——decode_entities 负责还原）。
 pub(crate) fn child_text(seg: &str, tag: &str) -> String {
     let open = format!("<{tag}");

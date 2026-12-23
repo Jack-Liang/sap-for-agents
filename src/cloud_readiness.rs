@@ -505,10 +505,15 @@ async fn query_backend_releases(
         crate::adt_caps::require_cap(sap, "apireleases").await?;
     }
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-    let full = object_uri.trim().to_string();
+    // object_uri 可能是绝对形态（/sap/bc/adt/...，tadir_base_rel/user 给的）——
+    // 剥前缀后拼 apireleases 集合（真 A4H：直接拼接产生 apireleases//sap/... 越界）
+    let rel_part = object_uri
+        .trim()
+        .trim_start_matches("/sap/bc/adt/")
+        .trim_start_matches('/');
     let rel = crate::navigate::adt_rel_from_uri(&format!(
         "apireleases/{}",
-        crate::objects::xml_attr_escape(&full)
+        crate::objects::xml_attr_escape(rel_part)
     ))?;
     let resp = adt
         .request_raw(
