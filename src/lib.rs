@@ -53,6 +53,7 @@ pub mod plugins;
 pub mod policy;
 pub mod pool;
 pub mod quickfix;
+pub mod rapgen;
 pub mod refactor;
 pub mod registry;
 pub mod repos;
