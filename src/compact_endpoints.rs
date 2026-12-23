@@ -61,14 +61,17 @@ pub struct ValidateBody {
 
 /// TADIR 类型 → validation 路径（上游 creatableTypeDetails 的 creationPath/
 /// validationPath 映射的子集——建面覆盖的类型）。
-fn validation_path(t: &ObjectType) -> Option<&'static str> {
+/// （ADT 校验资源, objtype）。objtype 是类型/子类型形——真 A4H 核对
+/// （2026-12-23）：裸 "PROG" 被 ExceptionParameterNotFound 拒、
+/// "PROG/P" 返回 CHECK_RESULT=X。
+fn validation_spec(t: &ObjectType) -> Option<(&'static str, &'static str)> {
     match t {
-        ObjectType::Program => Some("programs/validation"),
-        ObjectType::Class => Some("oo/validation/objectname"),
-        ObjectType::Interface => Some("oo/validation/objectname"),
-        ObjectType::Package => Some("packages/validation"),
-        ObjectType::CdsView => Some("ddict/ddls/validation"),
-        ObjectType::FunctionGroup => Some("functions/groups/validation"),
+        ObjectType::Program => Some(("programs/validation", "PROG/P")),
+        ObjectType::Class => Some(("oo/validation/objectname", "CLAS/OC")),
+        ObjectType::Interface => Some(("oo/validation/objectname", "INTF/OC")),
+        ObjectType::Package => Some(("packages/validation", "DEVC/C")),
+        ObjectType::CdsView => Some(("ddict/ddls/validation", "DDLS/ST")),
+        ObjectType::FunctionGroup => Some(("functions/groups/validation", "FUGR/F")),
         _ => None,
     }
 }
@@ -84,7 +87,7 @@ async fn validate_handler(
         message: format!("未知对象类型 \"{}\"", b.obj_type),
         key: "OBJECT_TYPE_INVALID".into(),
     })?;
-    let Some(path) = validation_path(&t) else {
+    let Some((path, objtype)) = validation_spec(&t) else {
         return Err(RfcError {
             code: -1,
             status: 400,
@@ -103,6 +106,7 @@ async fn validate_handler(
             path,
             &[
                 ("objname", name.as_str()),
+                ("objtype", objtype),
                 ("description", b.description.as_deref().unwrap_or("")),
                 ("packagename", b.package.trim().to_uppercase().leak()),
             ],
@@ -739,10 +743,14 @@ mod tests {
 
     #[test]
     fn validation_path_covers_known_types_only() {
-        assert!(validation_path(&ObjectType::Class).is_some());
-        assert!(validation_path(&ObjectType::Program).is_some());
+        // objtype 走类型/子类型形（真 A4H：裸 PROG 被后端拒）
+        assert_eq!(
+            validation_spec(&ObjectType::Program),
+            Some(("programs/validation", "PROG/P"))
+        );
+        assert!(validation_spec(&ObjectType::Class).is_some());
         assert!(
-            validation_path(&ObjectType::Table).is_none(),
+            validation_spec(&ObjectType::Table).is_none(),
             "DDIC 无 validationPath"
         );
     }
