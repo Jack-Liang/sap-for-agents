@@ -22,6 +22,7 @@ pub mod bootstrap;
 pub mod bridge;
 pub mod checks;
 pub mod cloud_readiness;
+pub mod compact_endpoints;
 pub mod complete;
 pub mod config;
 pub mod connection;
