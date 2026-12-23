@@ -320,7 +320,9 @@ async fn gen_post(
             &format!("{base}/{sub}"),
             qs,
             Some(body.as_bytes()),
-            Some("application/json"),
+            // 上游 CT_CONTENT（真 A4H：application/json 被
+            // ExceptionUnsupportedMediaType 拒，后端点名 serverdriven.content 形）
+            Some("application/vnd.sap.adt.serverdriven.content.v1+json"),
             accept,
             &[],
             None,
