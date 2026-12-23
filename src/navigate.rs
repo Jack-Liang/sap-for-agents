@@ -796,7 +796,7 @@ pub struct SourceVersionEntry {
 /// 从对象元数据 XML 提取 `relations/versions` 链接。
 /// Class 同时带多个 include 的版本链（`includes/main/versions`、`includes/definitions/versions`…），
 /// Program 为 `source/main/versions`；遵循 SAP 下发的链接，绝不硬编码猜测。
-fn pick_versions_href(meta_xml: &str, include: Option<&str>) -> Option<String> {
+pub(crate) fn pick_versions_href(meta_xml: &str, include: Option<&str>) -> Option<String> {
     let links: Vec<String> = walk_xml(meta_xml)
         .into_iter()
         .filter(|e| e.name == "link" && e.attr("rel") == Some(REL_VERSIONS))

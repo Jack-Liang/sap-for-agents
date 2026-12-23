@@ -60,6 +60,7 @@ pub mod setup;
 pub mod string_utils;
 pub mod systems;
 pub mod thin_plugins;
+pub mod transport_diff;
 pub mod version;
 
 /// 进程内测试夹具（仅测试编译；不是公开 API）

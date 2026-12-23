@@ -2,21 +2,23 @@
 //! atcQuickfixProposals / atcApplyQuickfix）。
 //!
 //! 契约（abap-adt-api `refactor.ts`，逐字核对）：
-//! - **提案**：`POST /sap/bc/adt/quickfixes/evaluation?uri={对象源码URL}#start={line},{column}`，
-//!   Content-Type/Accept `application/*`，**请求体即源码原文**；响应
-//!   `qf:evaluationResults > evaluationResult`（adtcore:objectReference 属性 +
-//!   `adtcore:name`/`adtcore:description` + `userContent` 文本）。
-//! - **编辑**：`POST {proposal 自身的 uri}`（必须是 /quickfixes/ 资源），
-//!   body `<quickfixes:proposalRequest>`：`<input>` 内 `<content>`（转义源码）
-//!   + `<adtcore:objectReference adtcore:uri="{proposal.uri}#start={line},{col}"/>`，
-//!   外层 `<userContent>`；响应 `qf:proposalResult > deltas > unit`——每个
-//!   unit 带 `adtcore:objectReference@uri`（`#start=L,C;end=L,C` fragment）与
-//!   `<content>`（替换文本）。
-//! - **应用是纯客户端编排**（上游同样如此，没有后端 apply 端点）：按 range
-//!   换算绝对偏移 → 自底向上 splice → 走本网关的写管线（锁→写→解锁→激活）
-//!   回写。**行 1-based、列 0-based**（ADT fragment 约定，与上游一致）。
-//! - 定位到其他对象的 delta 跳过并计数（`edits_skipped`）——上游同款语义：
-//!   我们只持有目标对象的锁与源码，跨对象编辑静默吞掉会丢一致性。
+//!
+//! **提案**：`POST /sap/bc/adt/quickfixes/evaluation?uri={对象源码URL}#start={line},{column}`，
+//! Content-Type/Accept `application/*`，请求体即源码原文；响应
+//! `qf:evaluationResults > evaluationResult`（adtcore:objectReference 属性 +
+//! `adtcore:name`/`adtcore:description` + `userContent` 文本）。
+//!
+//! **编辑**：`POST {proposal 自身的 uri}`（必须是 /quickfixes/ 资源），body
+//! `<quickfixes:proposalRequest>`：`<input>` 内 `<content>`（转义源码）+
+//! `<adtcore:objectReference adtcore:uri="{proposal.uri}#start={line},{col}"/>`，
+//! 外层 `<userContent>`。响应 `qf:proposalResult > deltas > unit`，每个 unit 带
+//! `adtcore:objectReference@uri`（`#start=L,C;end=L,C` fragment）与 `<content>`。
+//!
+//! **应用是纯客户端编排**（上游同样如此，没有后端 apply 端点）：按 range 换算
+//! 绝对偏移 → 自底向上 splice → 走本网关的写管线（锁→写→解锁→激活）回写。
+//! 行 1-based、列 0-based（ADT fragment 约定，与上游一致）。定位到其他对象的
+//! delta 跳过并计数（`edits_skipped`）——上游同款语义：我们只持有目标对象的
+//! 锁与源码，跨对象编辑静默吞掉会丢一致性。
 //!
 //! 能力门：入口过 `require_cap("quickfixes")`（7.52 等老版本缺集合时干净拒绝）。
 
@@ -111,10 +113,7 @@ async fn proposals_handler(
     };
 
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-    let uri_param = format!(
-        "{source_url}#start={},{}",
-        body.line, body.column
-    );
+    let uri_param = format!("{source_url}#start={},{}", body.line, body.column);
     let resp = adt
         .request_raw(
             axum::http::Method::POST,
@@ -130,7 +129,11 @@ async fn proposals_handler(
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
     if resp.status != 200 {
-        return Err(crate::explore::adt_err(resp.status, &text, "评估 quickfix 提案失败"));
+        return Err(crate::explore::adt_err(
+            resp.status,
+            &text,
+            "评估 quickfix 提案失败",
+        ));
     }
     let proposals = parse_proposals(&text);
     Ok(axum::Json(serde_json::json!({
@@ -155,10 +158,7 @@ async fn apply_handler(
     body: axum::Json<ApplyBody>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     require_cap(&sap, "quickfixes").await?;
-    if !body
-        .proposal_uri
-        .contains("/sap/bc/adt/quickfixes/")
-    {
+    if !body.proposal_uri.contains("/sap/bc/adt/quickfixes/") {
         return Err(RfcError {
             code: -1,
             status: 400,
@@ -197,15 +197,18 @@ async fn apply_handler(
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
     if resp.status != 200 {
-        return Err(crate::explore::adt_err(resp.status, &text, "获取 quickfix 编辑集失败"));
+        return Err(crate::explore::adt_err(
+            resp.status,
+            &text,
+            "获取 quickfix 编辑集失败",
+        ));
     }
     let deltas = parse_deltas(&text);
     if deltas.is_empty() {
         return Err(RfcError {
             code: -1,
             status: 422,
-            message: "提案未返回任何编辑（deltas 为空）——该位置可能没有可应用的 quickfix"
-                .into(),
+            message: "提案未返回任何编辑（deltas 为空）——该位置可能没有可应用的 quickfix".into(),
             key: "QUICKFIX_NO_DELTAS".into(),
         });
     }
@@ -266,8 +269,9 @@ async fn resolve_target(
 ) -> Result<(ObjectType, String, String, String), RfcError> {
     let obj_type = resolve_obj_type(&t.obj_type)?;
     let name = t.name.trim().to_uppercase();
-    let group = crate::server_objects::resolve_group_if_needed(sys, obj_type, &name, t.group.clone())
-        .await?;
+    let group =
+        crate::server_objects::resolve_group_if_needed(sys, obj_type, &name, t.group.clone())
+            .await?;
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let rel = match t.include.as_deref() {
         Some(inc) => format!("{}/includes/{inc}", obj_type.base_rel(&name, &group)),
@@ -308,7 +312,9 @@ fn edited_source_url(source_url: &str, include: Option<&str>) -> String {
     match include {
         Some(inc) => format!(
             "{}/includes/{inc}",
-            source_url.strip_suffix("/source/main").unwrap_or(source_url)
+            source_url
+                .strip_suffix("/source/main")
+                .unwrap_or(source_url)
         ),
         None => source_url.to_string(),
     }
@@ -357,10 +363,7 @@ pub(crate) fn parse_proposals(xml: &str) -> Vec<serde_json::Value> {
         let name = child_text(&seg, "adtcore:name");
         let desc = child_text(&seg, "adtcore:description");
         let user_content = decode_entities(&child_text(&seg, "userContent"));
-        let (line, column) = obj_uri
-            .as_deref()
-            .and_then(fragment_pos)
-            .unwrap_or((0, 0));
+        let (line, column) = obj_uri.as_deref().and_then(fragment_pos).unwrap_or((0, 0));
         let uri = obj_uri.unwrap_or_default();
         if uri.is_empty() {
             continue;
@@ -387,7 +390,6 @@ pub(crate) struct QuickfixDelta {
     pub uri: String,
     /// (start_line, start_col, end_line, end_col)：行 1-based、列 0-based
     pub range: (u32, u32, u32, u32),
-    pub name: String,
     pub content: String,
 }
 
@@ -404,8 +406,6 @@ pub(crate) fn parse_deltas(xml: &str) -> Vec<QuickfixDelta> {
         out.push(QuickfixDelta {
             uri,
             range,
-            name: attr_of(&seg, "adtcore:objectReference", "adtcore:name")
-                .unwrap_or_default(),
             content: decode_entities(&child_text(&seg, "content")),
         });
     }
@@ -419,11 +419,7 @@ pub(crate) fn split_uri_fragment(full: &str) -> (String, Option<(u32, u32, u32, 
         Some((uri, frag)) => {
             let mut nums: Vec<u32> = Vec::new();
             for part in frag.split([';', ',']) {
-                let token = part
-                    .split('=')
-                    .next_back()
-                    .unwrap_or("")
-                    .trim();
+                let token = part.split('=').next_back().unwrap_or("").trim();
                 if let Ok(n) = token.parse::<u32>() {
                     nums.push(n);
                 }
@@ -522,7 +518,10 @@ fn offset_of(text: &str, line: u32, col: u32) -> Result<usize, RfcError> {
         offset += l.len() + 1; // +1 = 换行符
         cur_line += 1;
     }
-    Err(bad_range(format!("行 {line} 超出源码总行数 {}", cur_line - 1)))
+    Err(bad_range(format!(
+        "行 {line} 超出源码总行数 {}",
+        cur_line - 1
+    )))
 }
 
 fn bad_range(msg: impl std::fmt::Display) -> RfcError {
@@ -546,7 +545,9 @@ pub(crate) fn split_elements(xml: &str, element: &str) -> Vec<String> {
     let mut rest = xml;
     while let Some(a) = find_open_tag(rest, element) {
         let after_open = &rest[a..];
-        let Some(gt_rel) = after_open.find('>') else { break };
+        let Some(gt_rel) = after_open.find('>') else {
+            break;
+        };
         let after_gt = &after_open[gt_rel + 1..];
         match after_gt.find(&close) {
             Some(b) => {
@@ -667,9 +668,15 @@ mod tests {
         let proposals = parse_proposals(EVAL_XML);
         assert_eq!(proposals.len(), 2);
         assert_eq!(proposals[0]["index"], 0);
-        assert_eq!(proposals[0]["uri"], "/sap/bc/adt/quickfixes/evaluation/results/1");
+        assert_eq!(
+            proposals[0]["uri"],
+            "/sap/bc/adt/quickfixes/evaluation/results/1"
+        );
         assert_eq!(proposals[0]["user_content"], "LV_X = 1.");
-        assert_eq!(proposals[1]["user_content"], "<lv_y> = 2 && true.", "实体应还原");
+        assert_eq!(
+            proposals[1]["user_content"], "<lv_y> = 2 && true.",
+            "实体应还原"
+        );
         assert_eq!(proposals[1]["index"], 1);
     }
 
@@ -686,12 +693,8 @@ mod tests {
     fn apply_deltas_splices_bottom_up_and_skips_foreign_uris() {
         let src = "line one\nline two xx\n  line three yy\nline four\n";
         let deltas = parse_deltas(DELTA_XML);
-        let (out, applied, skipped) = apply_deltas(
-            src,
-            &deltas,
-            "/sap/bc/adt/oo/classes/ZCL_DEMO/source/main",
-        )
-        .unwrap();
+        let (out, applied, skipped) =
+            apply_deltas(src, &deltas, "/sap/bc/adt/oo/classes/ZCL_DEMO/source/main").unwrap();
         // 行 2 先替换（原内容 "line two xx" → REPLACED-LINE2），
         // 行 3 列 4..13（"line thre" 中 "e three yy" 的 9 个字符段）→ lv_new
         let lines: Vec<&str> = out.lines().collect();
@@ -709,13 +712,11 @@ mod tests {
             QuickfixDelta {
                 uri: "/sap/bc/adt/oo/classes/zx/source/main".into(),
                 range: (2, 0, 2, 4),
-                name: String::new(),
                 content: "XX".into(),
             },
             QuickfixDelta {
                 uri: "/sap/bc/adt/oo/classes/zx/source/main".into(),
                 range: (2, 4, 2, 8),
-                name: String::new(),
                 content: "YY".into(),
             },
         ];
@@ -751,7 +752,7 @@ mod tests {
         assert_eq!(r, Some((5, 2, 5, 2)), "只有 start 时 end 折叠为同行同列");
         let (uri2, r2) = split_uri_fragment("/sap/bc/adt/oo/classes/zx/source/main");
         assert_eq!(r2, None);
-        assert_eq!(uri2.ends_with("/source/main"), true);
+        assert!(uri2.ends_with("/source/main"));
     }
 
     #[test]

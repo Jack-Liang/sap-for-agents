@@ -277,6 +277,8 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::adt_caps::router())
         // ATC quickfix（v1.0.0 P1.1）：提案评估 + 本地 splice 应用
         .merge(crate::quickfix::router())
+        // 传输统一 diff（v1.0.0 P1.3）：GET /api/cts/requests/{n}/diff
+        .merge(crate::transport_diff::router())
         // ABAP 对象写入编排（锁→写→解锁→激活一体；replace/syntax 见 dispatcher）
         .route(
             "/api/objects/{*path}",

@@ -79,8 +79,11 @@ impl AdtCaps {
 /// 或下次 TTL 过期自然吸收。
 const CAPS_TTL: Duration = Duration::from_secs(600);
 
-/// per-system 缓存：系统名 → (抓取时刻, 快照)。
-static CAPS_CACHE: LazyLock<Mutex<HashMap<String, (Instant, Arc<AdtCaps>)>>> =
+/// 缓存条目：(抓取时刻, 快照)。
+type CapsEntry = (Instant, Arc<AdtCaps>);
+
+/// per-system 缓存：系统名 → 条目。
+static CAPS_CACHE: LazyLock<Mutex<HashMap<String, CapsEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 正在后台补探的系统名集合（卡片触发用，防同刻重复 spawn）。
@@ -96,7 +99,10 @@ static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Instant>>> =
 /// namespace 声明而异）。
 fn parse_collections(body: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for segment in body.split("<app:collection").chain(body.split("<collection ")) {
+    for segment in body
+        .split("<app:collection")
+        .chain(body.split("<collection "))
+    {
         // 段内取开标签（到第一个 '>'），再从里面捞 href="..."
         let tag = match segment.find('>') {
             Some(pos) => &segment[..pos],
@@ -143,7 +149,10 @@ pub(crate) fn platform_of(base_url: &str) -> &'static str {
         ".hana.ondemand.com",
         ".abap-web.",
     ];
-    if cloud_suffixes.iter().any(|s| host.ends_with(s) || host.contains(s)) {
+    if cloud_suffixes
+        .iter()
+        .any(|s| host.ends_with(s) || host.contains(s))
+    {
         "cloud"
     } else {
         "onprem"
@@ -153,16 +162,18 @@ pub(crate) fn platform_of(base_url: &str) -> &'static str {
 /// 抓取 + 解析 + 缓存（TTL 内直接命中）。缓存键是系统名。
 pub(crate) async fn caps(sap: &Sap) -> Result<Arc<AdtCaps>, RfcError> {
     let name = sap.name.clone();
-    if let Some((at, caps)) = CAPS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&name) {
+    if let Some((at, caps)) = CAPS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&name)
+    {
         if at.elapsed() < CAPS_TTL {
             return Ok(caps.clone());
         }
     }
 
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-    let (status, _ct, body) = adt
-        .get_raw("discovery", "application/atomsvc+xml")
-        .await?;
+    let (status, _ct, body) = adt.get_raw("discovery", "application/atomsvc+xml").await?;
     if status != 200 {
         return Err(RfcError {
             code: -1,
@@ -341,7 +352,10 @@ mod tests {
 
     #[test]
     fn platform_of_classifies_hosts() {
-        assert_eq!(platform_of("https://my123.abap-web.ap21.hana.ondemand.com"), "cloud");
+        assert_eq!(
+            platform_of("https://my123.abap-web.ap21.hana.ondemand.com"),
+            "cloud"
+        );
         assert_eq!(platform_of("https://my123.s4hana.cloud.sap:443"), "cloud");
         assert_eq!(platform_of("http://vhcala4hci:50000"), "onprem");
         assert_eq!(platform_of("https://sap.corp.local:44300"), "onprem");
@@ -351,12 +365,10 @@ mod tests {
     #[tokio::test]
     async fn require_cap_gates_on_discovery_collections() {
         clear_cache_for_test();
-        let mock = MockAdt::start(
-            axum::Router::new().route(
-                "/sap/bc/adt/discovery",
-                axum::routing::get(|| async { crate::test_support::xml(200, FIXTURE) }),
-            ),
-        )
+        let mock = MockAdt::start(axum::Router::new().route(
+            "/sap/bc/adt/discovery",
+            axum::routing::get(|| async { crate::test_support::xml(200, FIXTURE) }),
+        ))
         .await;
         let handle = crate::systems::SystemHandle::for_test(
             "caps_a",
@@ -384,8 +396,7 @@ mod tests {
     #[tokio::test]
     async fn caps_without_adt_answers_adt_disabled() {
         clear_cache_for_test();
-        let handle =
-            crate::systems::SystemHandle::for_test("caps_b", "nowhere", None);
+        let handle = crate::systems::SystemHandle::for_test("caps_b", "nowhere", None);
         let sap = Sap(Arc::new(handle));
         let err = caps(&sap).await.unwrap_err();
         assert_eq!(err.status, 503);

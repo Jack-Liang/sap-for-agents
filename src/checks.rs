@@ -1439,7 +1439,9 @@ pub(crate) async fn exemption_proposal_handler(
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     crate::adt_caps::require_cap(&sap, "atc").await?;
     let proposal = fetch_exemption_proposal(&sap, &marker).await?;
-    Ok(axum::Json(serde_json::to_value(&proposal).unwrap_or_default()))
+    Ok(axum::Json(
+        serde_json::to_value(&proposal).unwrap_or_default(),
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -1488,8 +1490,7 @@ pub(crate) async fn exemption_request_handler(
         return Err(RfcError {
             code: -1,
             status: 422,
-            message: "该 finding 不支持豁免（exemptionKind 为空——此 check 类型不可豁免）"
-                .into(),
+            message: "该 finding 不支持豁免（exemptionKind 为空——此 check 类型不可豁免）".into(),
             key: "EXEMPTION_NOT_SUPPORTED".into(),
         });
     }
@@ -1541,7 +1542,15 @@ pub(crate) async fn exemption_request_handler(
         .clone()
         .unwrap_or_else(|| proposal.valid_until.clone());
 
-    let xml = exemption_request_xml(&marker, &proposal, &approver, &reason, &body.justification, &notify, &valid_until);
+    let xml = exemption_request_xml(
+        &marker,
+        &proposal,
+        &approver,
+        &reason,
+        &body.justification,
+        &notify,
+        &valid_until,
+    );
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let resp = adt
         .request_raw(
@@ -1558,7 +1567,11 @@ pub(crate) async fn exemption_request_handler(
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
     if !(200..300).contains(&resp.status) {
-        return Err(crate::explore::adt_err(resp.status, &text, "提交豁免申请失败"));
+        return Err(crate::explore::adt_err(
+            resp.status,
+            &text,
+            "提交豁免申请失败",
+        ));
     }
     match parse_exemption_status(&text) {
         (Some(message), Some(t)) if t.eq_ignore_ascii_case("E") => Err(RfcError {
@@ -1583,10 +1596,7 @@ pub(crate) async fn exemption_request_handler(
 }
 
 /// 拉取并解析提案文档（GET/POST 两侧共用）。
-async fn fetch_exemption_proposal(
-    sap: &Sap,
-    marker: &str,
-) -> Result<ExemptionProposal, RfcError> {
+async fn fetch_exemption_proposal(sap: &Sap, marker: &str) -> Result<ExemptionProposal, RfcError> {
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let resp = adt
         .request_raw(
@@ -1603,7 +1613,11 @@ async fn fetch_exemption_proposal(
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
     if resp.status != 200 {
-        return Err(crate::explore::adt_err(resp.status, &text, "读取豁免提案失败"));
+        return Err(crate::explore::adt_err(
+            resp.status,
+            &text,
+            "读取豁免提案失败",
+        ));
     }
     parse_exemption_proposal(&text)
 }
@@ -1734,7 +1748,9 @@ pub(crate) fn parse_exemption_status(xml: &str) -> (Option<String>, Option<Strin
     match split_first_element(xml, "status") {
         None => (None, None),
         Some(seg) => (
-            Some(crate::quickfix::decode_entities(&child_text(&seg, "message"))),
+            Some(crate::quickfix::decode_entities(&child_text(
+                &seg, "message",
+            ))),
             Some(child_text(&seg, "type")),
         ),
     }
@@ -1759,7 +1775,11 @@ pub(crate) fn exemption_request_xml(
     let by_obj = &rof["by_object"];
     let by_chk = &rof["by_check"];
     let enabled = |v: &serde_json::Value| {
-        if v.as_bool().unwrap_or(false) { "true" } else { "false" }
+        if v.as_bool().unwrap_or(false) {
+            "true"
+        } else {
+            "false"
+        }
     };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
@@ -1792,7 +1812,7 @@ xmlns:adtcore=\"http://www.sap.com/adt/core\">\
         esc(&proposal.sub_object_type),
         esc(&proposal.object_type_descr),
         enabled(tf.get("enabled").unwrap_or(&serde_json::Value::Bool(false))),
-        esc(&tf.get("text").and_then(|v| v.as_str()).unwrap_or("singlefinding")),
+        esc(tf.get("text").and_then(|v| v.as_str()).unwrap_or("singlefinding")),
         enabled(rof.get("enabled").unwrap_or(&serde_json::Value::Bool(false))),
         esc(by_obj["object"].as_str().unwrap_or("")),
         esc(by_obj["package"].as_str().unwrap_or("")),
@@ -1828,7 +1848,9 @@ pub(crate) fn xml_ascii_escape(s: &str) -> String {
 // —— XML 小工具：复用 quickfix.rs 的字符串扫描（本文件薄封装）——
 
 fn split_first_element(xml: &str, element: &str) -> Option<String> {
-    crate::quickfix::split_elements(xml, element).into_iter().next()
+    crate::quickfix::split_elements(xml, element)
+        .into_iter()
+        .next()
 }
 
 fn child_text(seg: &str, tag: &str) -> String {
@@ -1838,7 +1860,6 @@ fn child_text(seg: &str, tag: &str) -> String {
 fn quickfix_attr(seg: &str, tag: &str, attr: &str) -> Option<String> {
     crate::quickfix::attr_of(seg, tag, attr)
 }
-
 
 // ========================================================================
 // 单测：解析器 + XML 构造（fixture 对齐 sapcli test/unit/fixtures_adt_*.py）
@@ -2157,7 +2178,10 @@ mod exemption_tests {
 
     #[test]
     fn empty_exemption_kind_means_unsupported() {
-        let xml = PROPOSAL_XML.replace("atcfinding:exemptionKind=\"A\"", "atcfinding:exemptionKind=\"\"");
+        let xml = PROPOSAL_XML.replace(
+            "atcfinding:exemptionKind=\"A\"",
+            "atcfinding:exemptionKind=\"\"",
+        );
         let p = parse_exemption_proposal(&xml).unwrap();
         assert!(!p.supported);
     }
@@ -2178,7 +2202,13 @@ mod exemption_tests {
     fn request_xml_keeps_child_order_and_escapes_non_ascii() {
         let p = parse_exemption_proposal(PROPOSAL_XML).unwrap();
         let xml = exemption_request_xml(
-            "QFIX-77", &p, "APPROVER1", "OTHR", "误报：遗留兼容代码", "always", "2027-06-30",
+            "QFIX-77",
+            &p,
+            "APPROVER1",
+            "OTHR",
+            "误报：遗留兼容代码",
+            "always",
+            "2027-06-30",
         );
         // 子元素顺序（finding → package → subObject → … → validUntil）
         let order = [
@@ -2197,9 +2227,14 @@ mod exemption_tests {
             last = pos;
         }
         // restriction 回填提案值
-        assert!(xml.contains("<atcexmpt:thisFinding enabled=\"true\">singlefinding</atcexmpt:thisFinding>"));
+        assert!(xml.contains(
+            "<atcexmpt:thisFinding enabled=\"true\">singlefinding</atcexmpt:thisFinding>"
+        ));
         // 中文 → 数字实体（ASCII 安全），& 不再裸出现于 justification 段
-        assert!(xml.contains("&#35823;&#25253;"), "中文 justification 应转数字实体");
+        assert!(
+            xml.contains("&#35823;&#25253;"),
+            "中文 justification 应转数字实体"
+        );
     }
 
     #[test]

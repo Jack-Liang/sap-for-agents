@@ -475,29 +475,21 @@ pub async fn get_request_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let number = validate_number(&number)?;
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
-    let resp = adt
-        .request_raw(
-            axum::http::Method::GET,
-            &format!("cts/transportrequests/{number}"),
-            &[],
-            None,
-            None,
-            ACCEPT_ORGANIZER,
-            &[],
-            None,
-            None,
-        )
-        .await?;
-    let text = String::from_utf8_lossy(&resp.body).to_string();
-    if !(200..300).contains(&resp.status) {
-        return Err(cts_err(resp.status, &text, "读取传输请求失败"));
-    }
-    let req = parse_transport(&text, &number)?;
+    let req = fetch_transport(adt, &number).await?;
     Ok(axum::Json(req).into_response())
 }
 
+/// 拉取并解析一个传输请求（transport_diff / MCP cts_manage 复用）。
+pub(crate) async fn fetch_transport_for(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    number: &str,
+) -> Result<TransportRequest, RfcError> {
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    fetch_transport(adt, number).await
+}
+
 /// 解析 tm:request/tm:task/tm:abap_object 层级（fixture 契约见 fixtures_adt.py）。
-fn parse_transport(text: &str, want: &str) -> Result<TransportRequest, RfcError> {
+pub(crate) fn parse_transport(text: &str, want: &str) -> Result<TransportRequest, RfcError> {
     let elems = walk_xml(text);
     let req_idx = elems
         .iter()
@@ -728,7 +720,7 @@ pub async fn delete_request_handler(
 // 共用
 // ========================================================================
 
-async fn fetch_transport(
+pub(crate) async fn fetch_transport(
     adt: &crate::adt::AdtEndpoint,
     number: &str,
 ) -> Result<TransportRequest, RfcError> {
