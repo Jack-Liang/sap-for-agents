@@ -1849,6 +1849,11 @@ where
         state: &S,
     ) -> Result<Self, Self::Rejection> {
         if let Some(scope) = parts.extensions.get::<Scope>() {
+            // 令牌系统白名单（v1.0.0 P7）：token 的 systems 清单不含本系统
+            // 则 403 TOKEN_SYSTEM_FORBIDDEN
+            if let Some(caller) = parts.extensions.get::<crate::users::Caller>() {
+                crate::users::ensure_system_allowed(Some(caller), &scope.0.name)?;
+            }
             return Ok(Sap(scope.0.clone()));
         }
         let registry = <Arc<SystemRegistry> as axum::extract::FromRef<S>>::from_ref(state);

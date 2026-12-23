@@ -65,31 +65,56 @@ fn token_matches(provided: Option<&str>, expected: &str) -> bool {
     }
 }
 
-/// axum 中间件：未配置 key → 放行；配置了 → 校验 `Authorization`，失败回 401。
+/// axum 中间件：身份解析 + 角色矩阵（v1.0.0 P7）。
+/// 优先级：SAP_API_KEY（匿名 admin，向后兼容）→ 令牌表（users.rs）→
+/// 未配置任何鉴权（匿名 admin——本地默认语义）→ 其余 401。
+/// 身份以 [`crate::users::Caller`] 扩展塞进请求（audit/Sap extractor/
+/// 管理端点共用），随后过角色矩阵。
 pub async fn require_api_key(
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    // 未配置 key → 免鉴权（本机默认，向后兼容）
-    let Some(expected) = CONFIGURED_KEY
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-    else {
-        return next.run(req).await;
-    };
-
     let provided = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(extract_bearer);
 
-    if token_matches(provided, &expected) {
-        next.run(req).await
+    // ① 旧单 key 通道（向后兼容）：匹配 = 匿名 admin
+    let legacy_matched = CONFIGURED_KEY
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|expected| token_matches(provided, expected))
+        .unwrap_or(false);
+
+    let caller = if legacy_matched {
+        crate::users::Caller {
+            name: "api-key".into(),
+            role: crate::users::Role::Admin,
+            systems: None,
+        }
+    } else if let Some(c) = crate::users::resolve_token(provided) {
+        // ② 命名令牌
+        c
+    } else if !is_enabled() && crate::users::token_count() == 0 {
+        // ③ 未配置任何鉴权 → 匿名 admin（本地默认）
+        crate::users::Caller {
+            name: "anonymous".into(),
+            role: crate::users::Role::Admin,
+            systems: None,
+        }
     } else {
-        unauthorized()
+        return unauthorized();
+    };
+
+    // ④ 角色矩阵（admin 直通；write/read 按路径+方法判）
+    if let Err(e) = crate::users::authorize(caller.role, req.method().as_str(), req.uri().path()) {
+        return e.into_response();
     }
+
+    req.extensions_mut().insert(caller);
+    next.run(req).await
 }
 
 /// 构造 401 响应：带 `WWW-Authenticate: Bearer`，body 格式与 `RfcError` 对齐。

@@ -116,6 +116,7 @@ async fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     // 并同步各消费点快照（auth key / 限流器 / 排空窗口）。此后网关设置
     // 由 PUT /api/settings 运行期维护，无需重启。
     crate::settings::init(&cfg);
+    crate::users::init();
 
     let registry = crate::systems::build_registry(specs, &cfg);
     let state: crate::runtime::SharedState = Arc::new(registry);
