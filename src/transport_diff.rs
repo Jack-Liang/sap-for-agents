@@ -535,7 +535,7 @@ fn split_query(rel: &str) -> (&str, Vec<(String, String)>) {
 // GET /api/cts/requests/{number}/diff
 // ========================================================================
 
-async fn transport_diff_handler(
+pub(crate) async fn transport_diff_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(number): axum::extract::Path<String>,

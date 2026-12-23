@@ -39,7 +39,7 @@ pub struct CompleteBody {
     pub pattern_key: Option<String>,
 }
 
-async fn complete_handler(
+pub(crate) async fn complete_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<CompleteBody>,

@@ -465,8 +465,91 @@ pub fn tools_manifest() -> Vec<Value> {
         }),
     ]
     .into_iter()
+    .chain(crate::mcp::v1_tools_manifest())
     .chain(crate::thin_plugins::mcp_tool_defs())
     .collect()
+}
+
+/// v1.0.0 新功能面的 MCP 工具（P1-P9 镜像——复用 REST 内部函数，
+/// 零逻辑分叉；写工具在臂内过 ensure_not_read_only）。
+fn v1_tools_manifest() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "quickfix_proposals",
+            "description": "ATC quickfix 提案：对对象源码指定位置请求 quickfix 评估。返回带索引提案（uri/line/column/user_content 回传 quickfix_apply）。",
+            "inputSchema": {"type":"object","properties":{"type":{"type":"string"},"name":{"type":"string"},"group":{"type":"string"},"include":{"type":"string"},"line":{"type":"integer","description":"1-based"},"column":{"type":"integer","description":"0-based"},"source":{"type":"string"}},"required":["type","name","line","column"]}
+        }),
+        json!({
+            "name": "quickfix_apply",
+            "description": "应用 quickfix 提案：本地 splice deltas 后走写管线（锁→写→激活）。响应含 activated.success——false 读 write.activated.messages。",
+            "inputSchema": {"type":"object","properties":{"proposal_uri":{"type":"string"},"type":{"type":"string"},"name":{"type":"string"},"line":{"type":"integer"},"column":{"type":"integer"},"user_content":{"type":"string"},"transport":{"type":"string"},"activate":{"type":"boolean"},"include":{"type":"string"}},"required":["proposal_uri","type","name","line","column"]}
+        }),
+        json!({
+            "name": "atc_exempt_manage",
+            "description": "ATC 豁免管理：action=proposal 读提案表单（supported 判定）；action=request 提交申请（approver/reason FPOS|OTHR/justification 必填）。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["proposal","request"]},"marker":{"type":"string","description":"finding 的 quickfixInfo"},"approver":{"type":"string"},"reason":{"type":"string","enum":["FPOS","OTHR"]},"justification":{"type":"string"},"notify":{"type":"string"},"valid_until":{"type":"string"}},"required":["action","marker"]}
+        }),
+        json!({
+            "name": "transport_diff",
+            "description": "传输统一 diff：每个可 diff 对象对『传输前版本』的 unified diff（评审材料；LIMU 部件映射主对象，skipped 带原因）。",
+            "inputSchema": {"type":"object","properties":{"number":{"type":"string"},"max_objects":{"type":"integer"},"context":{"type":"integer"}},"required":["number"]}
+        }),
+        json!({
+            "name": "object_diff",
+            "description": "两版本源码 unified diff（from/to：版本 id/传输号子串/索引 0=最新；缺省 to=最新 from=次新）。",
+            "inputSchema": {"type":"object","properties":{"type":{"type":"string"},"name":{"type":"string"},"group":{"type":"string"},"include":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"context":{"type":"integer"}},"required":["type","name"]}
+        }),
+        json!({
+            "name": "delete_check",
+            "description": "删除前检查（只读）：per-object deletable/locking_transport/messages。DELETE 之前先跑。",
+            "inputSchema": {"type":"object","properties":{"objects":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"name":{"type":"string"},"group":{"type":"string"}},"required":["type","name"]}}},"required":["objects"]}
+        }),
+        json!({
+            "name": "get_method_source",
+            "description": "读方法源码块（METHOD…ENDMETHOD 切片；include 变体 + in_class 限定）。响应带 start_line/end_line。",
+            "inputSchema": {"type":"object","properties":{"name":{"type":"string"},"method":{"type":"string"},"include":{"type":"string"},"in_class":{"type":"string"},"version":{"type":"string"}},"required":["name","method"]}
+        }),
+        json!({
+            "name": "set_method_source",
+            "description": "写方法源码块：source=完整块或 body=仅方法体（自动包头尾）。走写管线。",
+            "inputSchema": {"type":"object","properties":{"name":{"type":"string"},"method":{"type":"string"},"source":{"type":"string"},"body":{"type":"string"},"in_class":{"type":"string"},"include":{"type":"string"},"activate":{"type":"boolean"},"transport":{"type":"string"}},"required":["name","method"]}
+        }),
+        json!({
+            "name": "refactor_manage",
+            "description": "ADT 重构：action=rename|extract_method|change_package × step=evaluate|preview|execute。execute 后端应用（之后批激活）。能力门 refactorings。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["rename","extract_method","change_package"]},"step":{"type":"string","enum":["evaluate","preview","execute"]},"obj_type":{"type":"string"},"name":{"type":"string"},"start":{"type":"object","properties":{"line":{"type":"integer"},"column":{"type":"integer"}}},"end":{"type":"object"},"new_name":{"type":"string"},"old_package":{"type":"string"},"new_package":{"type":"string"},"transport":{"type":"string"}},"required":["action","step"]}
+        }),
+        json!({
+            "name": "complete_code",
+            "description": "ADT 代码补全：mode=proposal|insertion|elementinfo（raw source body；响应原文透传）。",
+            "inputSchema": {"type":"object","properties":{"uri":{"type":"string"},"line":{"type":"integer"},"offset":{"type":"integer"},"source":{"type":"string"},"mode":{"type":"string"},"pattern_key":{"type":"string"}},"required":["uri","line","offset","source"]}
+        }),
+        json!({
+            "name": "watchpoint_manage",
+            "description": "调试会话观察点：action=set/change/delete（条件变更 SAP 返回新 id——响应 new_id）。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["set","change","delete"]},"sid":{"type":"string"},"variable":{"type":"string"},"condition":{"type":"string"},"active":{"type":"boolean"},"id":{"type":"string"}},"required":["action","sid"]}
+        }),
+        json!({
+            "name": "logpoint_manage",
+            "description": "动态日志点（dlp 能力门）：action=create/list/logs/delete。activity.kind F|T|S|B|C。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["create","list","logs","delete"]},"location":{"type":"object"},"activity":{"type":"object"},"users":{"type":"array","items":{"type":"string"}},"expires_hours":{"type":"integer"},"id":{"type":"string"},"user":{"type":"string"},"max_count":{"type":"integer"}},"required":["action"]}
+        }),
+        json!({
+            "name": "cloud_check",
+            "description": "Clean Core：cloudification 仓库（24h 缓存+离线兜底）+ 后端 apireleases 双源。prohibited 最高优先。",
+            "inputSchema": {"type":"object","properties":{"names":{"type":"string"},"source":{"type":"string"},"object_url":{"type":"string"},"edition":{"type":"string"}}}
+        }),
+        json!({
+            "name": "trace_manage",
+            "description": "SAT 跟踪：action=list|requests|params|config|hitlist|dbaccesses|statements|delete。config 即启动（矩阵守卫）。能力门 traces。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["list","requests","params","config","hitlist","dbaccesses","statements","delete"]},"user":{"type":"string"},"parameters":{"type":"object"},"trace_user":{"type":"string"},"trace_client":{"type":"string"},"process_type":{"type":"string"},"object_type":{"type":"string"},"expires":{"type":"string"},"maximal_executions":{"type":"integer"},"parameters_id":{"type":"string"},"id":{"type":"string"},"with_system_events":{"type":"boolean"},"with_details":{"type":"boolean"},"auto_drill_down_threshold":{"type":"integer"}},"required":["action"]}
+        }),
+        json!({
+            "name": "rap_manage",
+            "description": "RAP 生成器：action=generators|validation|schema|content|preview|generate|run（链式；dry_run 停 preview）。能力门 rap_generator。",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["generators","validation","schema","content","preview","generate","run"]},"generator":{"type":"string"},"referenced_object":{"type":"string"},"package":{"type":"string"},"transport":{"type":"string"},"content":{"type":"object"},"dry_run":{"type":"boolean"},"activate":{"type":"boolean"}},"required":["action"]}
+        }),
+    ]
 }
 
 // ========================================================================
@@ -677,6 +760,10 @@ fn tool_system(
 /// 工具执行：复用 server/discovery/executor 既有入口；SAP 类工具可选
 /// `system` 参数选择目标系统（缺省 = 默认系统）。
 async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value, RfcError> {
+    // v1.0.0 新功能面（P1-P9 镜像）——命中即走，不进旧 match
+    if v1_tool_names().contains(&name) {
+        return call_v1_tool(state, name, args).await;
+    }
     match name {
         "search_functions" => {
             let sys = tool_system(&state, &args)?;
@@ -1715,8 +1802,31 @@ mod tests {
             "objects_search",
             "grep_source",
             "read_table_osql",
+            // v1.0.0 功能面（P1-P9 镜像）
+            "quickfix_proposals",
+            "quickfix_apply",
+            "atc_exempt_manage",
+            "transport_diff",
+            "object_diff",
+            "delete_check",
+            "get_method_source",
+            "set_method_source",
+            "refactor_manage",
+            "complete_code",
+            "watchpoint_manage",
+            "logpoint_manage",
+            "cloud_check",
+            "trace_manage",
+            "rap_manage",
         ] {
             assert!(names.contains(&expected), "缺少工具 {expected}");
+        }
+        // v1 工具数锁面（33 基线 + 15 v1 = 48；thin_plugins 追加的不在锁内）
+        assert_eq!(tools.len(), 48, "v1 工具清单数量漂移——增删工具请同步本测试");
+        for v1 in v1_tool_names() {
+            let t = tools.iter().find(|t| t["name"].as_str() == Some(v1));
+            assert!(t.is_some(), "v1 工具 {v1} 缺 manifest 条目");
+            assert!(t.unwrap()["inputSchema"].is_object(), "{v1} 缺 inputSchema");
         }
         // 每个工具都有 inputSchema 且 invoke_rfc 必填 func_name
         for t in &tools {
@@ -1765,4 +1875,473 @@ mod tests {
         let plain = tool_ok(payload, false);
         assert!(plain.get("structuredContent").is_none());
     }
+}
+
+// ========================================================================
+// v1.0.0 新功能面 MCP 分发（P1-P9 镜像——复用 REST handler，零逻辑分叉）
+// ========================================================================
+
+fn v1_tool_names() -> &'static [&'static str] {
+    &[
+        "quickfix_proposals",
+        "quickfix_apply",
+        "atc_exempt_manage",
+        "transport_diff",
+        "object_diff",
+        "delete_check",
+        "get_method_source",
+        "set_method_source",
+        "refactor_manage",
+        "complete_code",
+        "watchpoint_manage",
+        "logpoint_manage",
+        "cloud_check",
+        "trace_manage",
+        "rap_manage",
+    ]
+}
+
+/// None = 工具名不在 v1 面（调用方回退旧 match）。
+async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Value, RfcError> {
+    if !v1_tool_names().contains(&name) {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("工具 {name} 不在 v1 面"),
+            key: "TOOL_UNKNOWN".into(),
+        });
+    }
+    let sys = match tool_system(&state, &args) {
+        Ok(s) => s,
+        Err(e) => return Err(e),
+    };
+    let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
+    let args_owned = strip_protocol_keys(&args);
+    let args = &args_owned;
+    let st = axum::extract::State(state);
+    let result = match name {
+        "quickfix_proposals" => {
+            let body: crate::quickfix::ProposalsBody = parse_args(name, args.clone())?;
+            crate::quickfix::proposals_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "quickfix_apply" => {
+            if let Err(e) = ensure_not_read_only(&sys, "quickfix apply") {
+                return Err(e);
+            }
+            let body: crate::quickfix::ApplyBody = parse_args(name, args.clone())?;
+            crate::quickfix::apply_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "atc_exempt_manage" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let marker = req_str(args, "marker")?;
+            match action {
+                "proposal" => {
+                    crate::checks::exemption_proposal_handler(sap, axum::extract::Path(marker))
+                        .await
+                        .map(|j| j.0)
+                }
+                "request" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "exemption request") {
+                        return Err(e);
+                    }
+                    let body: crate::checks::ExemptionRequestBody = parse_args(name, args.clone())?;
+                    crate::checks::exemption_request_handler(
+                        sap,
+                        axum::extract::Path(marker),
+                        Some(axum::Json(body)),
+                    )
+                    .await
+                    .map(|j| j.0)
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!("action 须为 proposal | request（收到 {other:?}）"),
+                    key: "TOOL_ARGS_INVALID".into(),
+                }),
+            }
+        }
+        "transport_diff" => {
+            let number = req_str(args, "number")?;
+            let q: crate::transport_diff::DiffQuery = parse_args(name, args.clone())?;
+            crate::transport_diff::transport_diff_handler(
+                st,
+                sap,
+                axum::extract::Path(number),
+                axum::extract::Query(q),
+            )
+            .await
+            .map(|j| j.0)
+        }
+        "object_diff" => {
+            let obj_type = match crate::objects::ObjectType::parse(&req_str(args, "type")?) {
+                Some(t) => t,
+                None => {
+                    return Err(RfcError {
+                        code: -1,
+                        status: 400,
+                        message: "未知对象类型".into(),
+                        key: "OBJECT_TYPE_INVALID".into(),
+                    });
+                }
+            };
+            let name_o = req_str(args, "name")?;
+            let group = match crate::server_objects::resolve_group_if_needed(
+                &sys,
+                obj_type,
+                &name_o,
+                args.get("group").and_then(|v| v.as_str()).map(String::from),
+            )
+            .await
+            {
+                Ok(g) => g,
+                Err(e) => return Err(e),
+            };
+            let adt_ep = match sys.adt.as_ref() {
+                Some(a) => a,
+                None => return Err(crate::adt::adt_disabled()),
+            };
+            let spec = crate::navigate::VersionDiffSpec {
+                adt: adt_ep,
+                obj_type,
+                name: &name_o,
+                group: &group,
+                include: args.get("include").and_then(|v| v.as_str()),
+                from_sel: args.get("from").and_then(|v| v.as_str()),
+                to_sel: args.get("to").and_then(|v| v.as_str()),
+                context: args.get("context").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
+            };
+            crate::navigate::object_version_diff(spec).await
+        }
+        "delete_check" => {
+            let body: crate::delete_check::DeleteCheckBody = parse_args(name, args.clone())?;
+            crate::delete_check::delete_check_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "get_method_source" => {
+            let method = req_str(args, "method")?;
+            let name_c = req_str(args, "name")?;
+            let q: crate::method_source::MethodQuery = parse_args(name, args.clone())?;
+            crate::method_source::get_method_handler(
+                st,
+                sap,
+                axum::extract::Path((name_c, method)),
+                axum::extract::Query(q),
+            )
+            .await
+            .map(|j| j.0)
+        }
+        "set_method_source" => {
+            if let Err(e) = ensure_not_read_only(&sys, "set_method_source") {
+                return Err(e);
+            }
+            let method = req_str(args, "method")?;
+            let name_c = req_str(args, "name")?;
+            let body: crate::method_source::MethodPutBody = parse_args(name, args.clone())?;
+            crate::method_source::put_method_handler(
+                st,
+                sap,
+                axum::extract::Path((name_c, method)),
+                axum::Json(body),
+            )
+            .await
+            .map(|j| j.0)
+        }
+        "refactor_manage" => {
+            let step = args.get("step").and_then(|v| v.as_str()).unwrap_or("");
+            if step != "evaluate" {
+                if let Err(e) = ensure_not_read_only(&sys, "refactor preview/execute") {
+                    return Err(e);
+                }
+            }
+            let body: crate::refactor::RefactorBody = parse_args(name, args.clone())?;
+            crate::refactor::refactor_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "complete_code" => {
+            let body: crate::complete::CompleteBody = parse_args(name, args.clone())?;
+            crate::complete::complete_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "watchpoint_manage" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let sid = req_str(args, "sid")?;
+            match action {
+                "set" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint set") {
+                        return Err(e);
+                    }
+                    let body: crate::debug::WatchpointCreate = parse_args(name, args.clone())?;
+                    crate::debug::watchpoint_create_handler(
+                        sap,
+                        axum::extract::Path(sid),
+                        axum::Json(body),
+                    )
+                    .await
+                    .map(|j| j.0)
+                }
+                "change" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint change") {
+                        return Err(e);
+                    }
+                    let id = req_str(args, "id")?;
+                    let q: crate::debug::WatchpointUpdate = parse_args(name, args.clone())?;
+                    crate::debug::watchpoint_update_handler(
+                        sap,
+                        axum::extract::Path((sid, id)),
+                        axum::extract::Query(q),
+                    )
+                    .await
+                    .map(|j| j.0)
+                }
+                "delete" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint delete") {
+                        return Err(e);
+                    }
+                    let id = req_str(args, "id")?;
+                    crate::debug::watchpoint_delete_handler(sap, axum::extract::Path((sid, id)))
+                        .await
+                        .map(|j| j.0)
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!("action 须为 set | change | delete（收到 {other:?}）"),
+                    key: "TOOL_ARGS_INVALID".into(),
+                }),
+            }
+        }
+        "logpoint_manage" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            match action {
+                "create" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "logpoint create") {
+                        return Err(e);
+                    }
+                    let body: crate::logpoints::LogpointBody = parse_args(name, args.clone())?;
+                    crate::logpoints::create_handler(st, sap, axum::Json(body))
+                        .await
+                        .map(|j| j.0)
+                }
+                "list" => {
+                    let q: crate::logpoints::LogpointListQuery = parse_args(name, args.clone())?;
+                    crate::logpoints::list_handler(st, sap, axum::extract::Query(q))
+                        .await
+                        .map(|j| j.0)
+                }
+                "logs" => {
+                    let id = req_str(args, "id")?;
+                    let q: crate::logpoints::LogsQuery = parse_args(name, args.clone())?;
+                    crate::logpoints::logs_handler(
+                        st,
+                        sap,
+                        axum::extract::Path(id),
+                        axum::extract::Query(q),
+                    )
+                    .await
+                    .map(|j| j.0)
+                }
+                "delete" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "logpoint delete") {
+                        return Err(e);
+                    }
+                    let id = req_str(args, "id")?;
+                    crate::logpoints::delete_handler(st, sap, axum::extract::Path(id))
+                        .await
+                        .map(|j| j.0)
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!("action 须为 create | list | logs | delete（收到 {other:?}）"),
+                    key: "TOOL_ARGS_INVALID".into(),
+                }),
+            }
+        }
+        "cloud_check" => {
+            let body: crate::cloud_readiness::CloudCheckBody = parse_args(name, args.clone())?;
+            crate::cloud_readiness::check_handler(st, sap, axum::Json(body))
+                .await
+                .map(|j| j.0)
+        }
+        "trace_manage" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            match action {
+                "list" | "requests" => {
+                    let q: crate::traces::TraceListQuery = parse_args(name, args.clone())?;
+                    if action == "list" {
+                        crate::traces::list_handler(sap, axum::extract::Query(q))
+                            .await
+                            .map(|j| j.0)
+                    } else {
+                        crate::traces::requests_handler(sap, axum::extract::Query(q))
+                            .await
+                            .map(|j| j.0)
+                    }
+                }
+                "params" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "trace parameters") {
+                        return Err(e);
+                    }
+                    let body: crate::traces::TraceParameters = parse_args(name, args.clone())?;
+                    crate::traces::parameters_handler(st, sap, axum::Json(body))
+                        .await
+                        .map(|j| j.0)
+                }
+                "config" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "trace config") {
+                        return Err(e);
+                    }
+                    let body: crate::traces::TraceRequestBody = parse_args(name, args.clone())?;
+                    crate::traces::create_request_handler(st, sap, axum::Json(body))
+                        .await
+                        .map(|j| j.0)
+                }
+                "hitlist" | "dbaccesses" | "statements" => {
+                    let id = req_str(args, "id")?;
+                    let q: crate::traces::AnalysisQuery = parse_args(name, args.clone())?;
+                    match action {
+                        "hitlist" => crate::traces::hitlist_handler(
+                            sap,
+                            axum::extract::Path(id),
+                            axum::extract::Query(q),
+                        )
+                        .await
+                        .map(|j| j.0),
+                        "dbaccesses" => crate::traces::dbaccesses_handler(
+                            sap,
+                            axum::extract::Path(id),
+                            axum::extract::Query(q),
+                        )
+                        .await
+                        .map(|j| j.0),
+                        _ => crate::traces::statements_handler(
+                            sap,
+                            axum::extract::Path(id),
+                            axum::extract::Query(q),
+                        )
+                        .await
+                        .map(|j| j.0),
+                    }
+                }
+                "delete" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "trace delete") {
+                        return Err(e);
+                    }
+                    let id = req_str(args, "id")?;
+                    // requests/{id} 前缀归 delete_request；其余归 delete_trace
+                    if args.get("kind").and_then(|v| v.as_str()) == Some("request") {
+                        crate::traces::delete_request_handler(sap, axum::extract::Path(id))
+                            .await
+                            .map(|j| j.0)
+                    } else {
+                        crate::traces::delete_trace_handler(sap, axum::extract::Path(id))
+                            .await
+                            .map(|j| j.0)
+                    }
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!("action 不支持: {other:?}"),
+                    key: "TOOL_ARGS_INVALID".into(),
+                }),
+            }
+        }
+        "rap_manage" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            match action {
+                "generators" => {
+                    let q: crate::rapgen::GeneratorsQuery = parse_args(name, args.clone())?;
+                    crate::rapgen::generators_handler(sap, axum::extract::Query(q))
+                        .await
+                        .map(|j| j.0)
+                }
+                "validation" | "schema" | "content" | "preview" => {
+                    let body: crate::rapgen::GenContentBody = parse_args(name, args.clone())?;
+                    match action {
+                        "validation" => crate::rapgen::validation_post_handler(
+                            st,
+                            sap,
+                            axum::extract::Path(req_str(args, "generator")?),
+                            axum::Json(body),
+                        )
+                        .await
+                        .map(|j| j.0),
+                        "schema" | "content" => {
+                            let q = crate::rapgen::GenOpQuery {
+                                referenced_object: Some(body.referenced_object.clone()),
+                                package: body.package.clone(),
+                            };
+                            if action == "schema" {
+                                crate::rapgen::schema_handler(
+                                    sap,
+                                    axum::extract::Path(req_str(args, "generator")?),
+                                    axum::extract::Query(q),
+                                )
+                                .await
+                                .map(|j| j.0)
+                            } else {
+                                crate::rapgen::content_handler(
+                                    sap,
+                                    axum::extract::Path(req_str(args, "generator")?),
+                                    axum::extract::Query(q),
+                                )
+                                .await
+                                .map(|j| j.0)
+                            }
+                        }
+                        _ => crate::rapgen::preview_handler(
+                            st,
+                            sap,
+                            axum::extract::Path(req_str(args, "generator")?),
+                            axum::Json(body),
+                        )
+                        .await
+                        .map(|j| j.0),
+                    }
+                }
+                "generate" | "run" => {
+                    if let Err(e) = ensure_not_read_only(&sys, "RAP generate") {
+                        return Err(e);
+                    }
+                    if action == "run" {
+                        let body: crate::rapgen::RapRunBody = parse_args(name, args.clone())?;
+                        crate::rapgen::run_handler(st, sap, axum::Json(body))
+                            .await
+                            .map(|j| j.0)
+                    } else {
+                        let body: crate::rapgen::GenerateBody = parse_args(name, args.clone())?;
+                        crate::rapgen::generate_handler(
+                            sap,
+                            axum::extract::Path(req_str(args, "generator")?),
+                            axum::Json(body),
+                        )
+                        .await
+                        .map(|j| j.0)
+                    }
+                }
+                other => Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!("action 不支持: {other:?}"),
+                    key: "TOOL_ARGS_INVALID".into(),
+                }),
+            }
+        }
+        _ => Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("工具 {name} 不在 v1 面"),
+            key: "TOOL_UNKNOWN".into(),
+        }),
+    };
+    result
 }

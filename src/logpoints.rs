@@ -85,7 +85,7 @@ pub struct LogpointBody {
     pub expires_hours: Option<u64>,
 }
 
-async fn create_handler(
+pub(crate) async fn create_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<LogpointBody>,
@@ -267,7 +267,7 @@ pub struct LogpointListQuery {
     pub user: Option<String>,
 }
 
-async fn list_handler(
+pub(crate) async fn list_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<LogpointListQuery>,
@@ -332,7 +332,7 @@ pub struct LogsQuery {
     pub max_count: Option<u64>,
 }
 
-async fn logs_handler(
+pub(crate) async fn logs_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -384,7 +384,7 @@ async fn logs_handler(
 // DELETE /api/debug/logpoints/{id}
 // ========================================================================
 
-async fn delete_handler(
+pub(crate) async fn delete_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,

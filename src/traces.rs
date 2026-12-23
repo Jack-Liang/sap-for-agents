@@ -131,7 +131,7 @@ pub struct TraceListQuery {
     pub user: Option<String>,
 }
 
-async fn list_handler(
+pub(crate) async fn list_handler(
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<TraceListQuery>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -188,7 +188,7 @@ async fn list_handler(
 // GET /api/traces/requests?user= —— 测量配置列表
 // ========================================================================
 
-async fn requests_handler(
+pub(crate) async fn requests_handler(
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<TraceListQuery>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -311,7 +311,7 @@ fn parameters_xml(b: &TraceParameters) -> String {
     )
 }
 
-async fn parameters_handler(
+pub(crate) async fn parameters_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<TraceParameters>,
@@ -387,7 +387,7 @@ pub struct TraceRequestBody {
     pub parameters_id: String,
 }
 
-async fn create_request_handler(
+pub(crate) async fn create_request_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<TraceRequestBody>,
@@ -521,7 +521,7 @@ fn normalize_parameters_id(id: &str) -> String {
 // DELETE：配置 / trace 文件
 // ========================================================================
 
-async fn delete_request_handler(
+pub(crate) async fn delete_request_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -530,7 +530,7 @@ async fn delete_request_handler(
     delete_common(&sap, &normalize_id(&id, true)).await
 }
 
-async fn delete_trace_handler(
+pub(crate) async fn delete_trace_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -590,7 +590,7 @@ fn trace_rel(id: &str, suffix: &str) -> Result<String, RfcError> {
     crate::navigate::adt_rel_from_uri(&format!("{full}/{suffix}"))
 }
 
-async fn hitlist_handler(
+pub(crate) async fn hitlist_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<AnalysisQuery>,
@@ -621,7 +621,7 @@ async fn hitlist_handler(
     })))
 }
 
-async fn dbaccesses_handler(
+pub(crate) async fn dbaccesses_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<AnalysisQuery>,
@@ -648,7 +648,7 @@ async fn dbaccesses_handler(
     })))
 }
 
-async fn statements_handler(
+pub(crate) async fn statements_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<AnalysisQuery>,

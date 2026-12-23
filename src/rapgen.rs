@@ -98,7 +98,7 @@ pub struct GeneratorsQuery {
     pub all: Option<bool>,
 }
 
-async fn generators_handler(
+pub(crate) async fn generators_handler(
     sap: Sap,
     axum::extract::Query(q): axum::extract::Query<GeneratorsQuery>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
@@ -264,7 +264,7 @@ async fn gen_post(
     Ok(text)
 }
 
-async fn validation_handler(
+pub(crate) async fn validation_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<GenOpQuery>,
@@ -290,7 +290,7 @@ async fn validation_handler(
     })))
 }
 
-async fn schema_handler(
+pub(crate) async fn schema_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<GenOpQuery>,
@@ -317,7 +317,7 @@ async fn schema_handler(
     })))
 }
 
-async fn content_handler(
+pub(crate) async fn content_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<GenOpQuery>,
@@ -362,7 +362,7 @@ fn content_body_string(b: &GenContentBody) -> String {
         .unwrap_or_else(|| "{}".to_string())
 }
 
-async fn validation_post_handler(
+pub(crate) async fn validation_post_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -391,7 +391,7 @@ async fn validation_post_handler(
     })))
 }
 
-async fn preview_handler(
+pub(crate) async fn preview_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -443,7 +443,7 @@ fn default_true() -> bool {
     true
 }
 
-async fn generate_handler(
+pub(crate) async fn generate_handler(
     sap: Sap,
     axum::extract::Path(id): axum::extract::Path<String>,
     body: axum::Json<GenerateBody>,
@@ -557,7 +557,7 @@ pub struct RapRunBody {
     pub activate: bool,
 }
 
-async fn run_handler(
+pub(crate) async fn run_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<RapRunBody>,
@@ -701,7 +701,7 @@ fn pad_version(v: &str) -> String {
     format!("{:0>4}", v.trim())
 }
 
-async fn v2_publish_handler(
+pub(crate) async fn v2_publish_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<V2PublishBody>,
@@ -748,7 +748,7 @@ async fn v2_publish_handler(
     })))
 }
 
-async fn v2_unpublish_handler(
+pub(crate) async fn v2_unpublish_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<V2PublishBody>,
@@ -786,7 +786,7 @@ async fn v2_unpublish_handler(
     })))
 }
 
-async fn binding_details_handler(
+pub(crate) async fn binding_details_handler(
     sap: Sap,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {

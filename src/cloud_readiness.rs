@@ -391,7 +391,7 @@ fn is_prohibited(labels: &[String]) -> bool {
 // POST /api/cloud/check
 // ========================================================================
 
-async fn check_handler(
+pub(crate) async fn check_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<CloudCheckBody>,

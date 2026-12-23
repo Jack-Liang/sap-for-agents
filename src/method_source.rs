@@ -121,7 +121,7 @@ fn split_q(rel: &str) -> (&str, Vec<(String, String)>) {
 // GET /api/objects/class/{name}/includes
 // ========================================================================
 
-async fn includes_handler(
+pub(crate) async fn includes_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -338,7 +338,7 @@ fn unterminated(method: &str) -> RfcError {
 // ========================================================================
 
 #[derive(Deserialize, Default)]
-struct MethodQuery {
+pub struct MethodQuery {
     #[serde(default)]
     include: Option<String>,
     #[serde(default)]
@@ -348,7 +348,7 @@ struct MethodQuery {
     in_class: Option<String>,
 }
 
-async fn get_method_handler(
+pub(crate) async fn get_method_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path((name, method)): axum::extract::Path<(String, String)>,
@@ -385,7 +385,7 @@ async fn get_method_handler(
 // ========================================================================
 
 #[derive(Deserialize)]
-struct MethodPutBody {
+pub struct MethodPutBody {
     /// 完整 METHOD…ENDMETHOD 块
     #[serde(default)]
     source: Option<String>,
@@ -407,7 +407,7 @@ fn default_true() -> bool {
     true
 }
 
-async fn put_method_handler(
+pub(crate) async fn put_method_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     axum::extract::Path((name, method)): axum::extract::Path<(String, String)>,

@@ -99,7 +99,7 @@ fn default_true() -> bool {
 // POST /api/quickfixes/proposals
 // ========================================================================
 
-async fn proposals_handler(
+pub(crate) async fn proposals_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<ProposalsBody>,
@@ -152,7 +152,7 @@ async fn proposals_handler(
 // POST /api/quickfixes/apply
 // ========================================================================
 
-async fn apply_handler(
+pub(crate) async fn apply_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<ApplyBody>,

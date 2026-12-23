@@ -90,7 +90,7 @@ pub struct Pos {
     pub column: u32,
 }
 
-async fn refactor_handler(
+pub(crate) async fn refactor_handler(
     AxumState(_state): AxumState<crate::runtime::SharedState>,
     sap: Sap,
     body: axum::Json<RefactorBody>,
