@@ -249,10 +249,58 @@ async fn gen_get(
         )
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
+    // 406 协商兜底（真 A4H 2026-12-23）：schema/content 的 Accept 是
+    // 生成器特定的（webapi-service 要 serverd* 形而非通用 generator 形）——
+    // 后端 406 报文点名它接受的类型，取来重试一次
+    if resp.status == 406 {
+        if let Some(alt) = accepted_content_type(&text) {
+            let resp2 = adt
+                .request_raw(
+                    axum::http::Method::GET,
+                    &format!("{base}/{sub}"),
+                    qs,
+                    None,
+                    None,
+                    &alt,
+                    &[],
+                    None,
+                    None,
+                )
+                .await?;
+            let text2 = String::from_utf8_lossy(&resp2.body).to_string();
+            if (200..300).contains(&resp2.status) {
+                return Ok((resp2.status, text2));
+            }
+            return Err(crate::explore::adt_err(resp2.status, &text2, action));
+        }
+    }
     if !(200..300).contains(&resp.status) {
         return Err(crate::explore::adt_err(resp.status, &text, action));
     }
     Ok((resp.status, text))
+}
+
+/// 从 ADT 406 报文提取 "Accepted content types: X" 的首个类型。
+fn accepted_content_type(error_xml: &str) -> Option<String> {
+    let marker = "Accepted content types:";
+    let i = error_xml.find(marker)? + marker.len();
+    let rest = &error_xml[i..];
+    let end = rest.find('<').unwrap_or(rest.len());
+    rest[..end].split(',').next()?.trim().to_string().into()
+}
+
+#[cfg(test)]
+mod negotiate_tests {
+    use super::*;
+    #[test]
+    fn accepted_content_type_parses_backend_hint() {
+        let xml = r#"<message>not acceptable. Accepted content types: application/vnd.sap.adt.serverdschema.v1+xml</message>"#;
+        assert_eq!(
+            accepted_content_type(xml).as_deref(),
+            Some("application/vnd.sap.adt.serverdschema.v1+xml")
+        );
+        assert_eq!(accepted_content_type("no hint"), None);
+    }
 }
 
 async fn gen_post(
