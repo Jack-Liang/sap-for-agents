@@ -947,16 +947,25 @@ mod tests {
             out
         }
 
-        // 扫描 src/*.rs 中所有 `.route("...", ...)` 注册的路径
+        // 扫描 src/**/*.rs（递归——UI 等模块已目录化）中所有
+        // `.route("...", ...)` 注册的路径
         let mut exact_routes = std::collections::HashSet::new();
         let mut wild_prefixes = Vec::new();
         let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in std::fs::read_dir(&src_dir).expect("read src dir") {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
-                continue;
+        fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk_rs(&path, out);
+                } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    out.push(path);
+                }
             }
-            let content = std::fs::read_to_string(&path).unwrap();
+        }
+        let mut files = Vec::new();
+        walk_rs(&src_dir, &mut files);
+        for path in &files {
+            let content = std::fs::read_to_string(path).unwrap();
             let mut rest = content.as_str();
             while let Some(pos) = rest.find(".route(") {
                 rest = &rest[pos + 7..];
