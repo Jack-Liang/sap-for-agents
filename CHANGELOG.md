@@ -2,6 +2,16 @@
 
 **v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。
 
+### A4H 全量真机验证（2026-12-23，ABAP Platform 816/752 双系统）
+
+逐端点核对 + 修复 7 轮真机契约偏差（每处均带回归 fixture 收进单测，共 456 tests）：
+
+- **修复**：quickfix apply 的 proposalRequest 须携带源码 uri（No URI-Mapping）；豁免提案全元素带命名空间前缀（strip_ns 归一）且提交体须含 restrictByValidity 第三子元素；attr_of 按本地名精确比较（restrictByObject 子属性裸子串陷阱）；traces 三视角文档带 trc: 前缀（解析空结果）；logpoints 创建体照抄上游契约（子元素无前缀/三默认属性/activeUntil 迁移/列表 Accept）；RAP 生成器步骤端点从 feed link_generator 解析真实 ADT 基路径 + 406 协商兜底（schema Accept 生成器特定）+ 提交体 CT_CONTENT；validate 的 objtype 走类型/子类型形（PROG/P）；cloud/check apireleases 路径剥绝对前缀；版本 diff 的 meta 相对链接先归一化
+- **修复（集成）**：路由集成锁测试（`v1_routes_are_all_wired`）揪出 server.rs 漏 merge 的 9 个 v1 模块路由全部 404、traces `{*id}` 通配非法路径（axum 启动即 panic）——参数形态端点折叠进对象 dispatcher（matchit 结构性冲突的正解）；令牌文件缺省 `./sap_users.toml` 存在即加载；`capabilities.auth` 把令牌表计入
+- **验证通过**：quickfix 全链（评估→splice→激活→读回→ATC 复查）、豁免四路径（表单/无审批人降级/无权限降级/提交体被后端业务层接受）、方法级读写（切片+body-only 包裹+激活）、rename evaluate、deletion-check、传输/版本 diff（诚实降级）、validate、compare/source、观察点真命中（断点→停止→观察点→放行→值变化命中）、traces 全周期（配置→武装→触发→hitlist 240 条/dbAccesses）、cloud/check 在线（36198 条索引）+ 后端合并、令牌矩阵 11 格 + policy 双通道、/logs+/api/audit、MCP prompts 6 工作流、能力降级（A4H 无 abapgit 集合 → 503 ADT_CAPABILITY_MISSING）
+- **环境限制（非网关问题）**：本 trial 版本库（VRM）无历史——diff 基线选择诚实报 `DIFF_NEEDS_TWO_VERSIONS`；dlp 创建被系统 ICM 500 拒（上游原样 XML 同样崩）；statements 聚合树（aggcalltree）被后端拒（invalidRequestForAggregatedTraces）；RAP generate 需真实 BO（root entity CDS）本 trial 无样例；豁免完整提交需 ATC customizing 配审批人
+
+
 ### P0 能力探测
 - `GET /api/caps`：ADT discovery → 命名能力表（14 项，per-system 缓存 TTL 10min）；`/api/systems` 卡片带 `adt_capabilities` + `platform`
 - 统一能力门 `require_cap`：缺集合系统（如 7.52）→ 503 `ADT_CAPABILITY_MISSING`（预期降级出口，全 v1 新端点接入）
