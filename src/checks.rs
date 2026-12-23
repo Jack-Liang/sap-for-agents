@@ -1490,7 +1490,7 @@ pub(crate) async fn exemption_request_handler(
         return Err(RfcError {
             code: -1,
             status: 422,
-            message: "该 finding 不支持豁免（exemptionKind 为空——此 check 类型不可豁免）".into(),
+            message: "该 finding 不支持豁免（后端只返回状态消息，无可提交的豁免表单）".into(),
             key: "EXEMPTION_NOT_SUPPORTED".into(),
         });
     }
@@ -1565,15 +1565,15 @@ pub(crate) async fn exemption_request_handler(
             None,
         )
         .await?;
-    let text = String::from_utf8_lossy(&resp.body).to_string();
+    let raw = String::from_utf8_lossy(&resp.body).to_string();
     if !(200..300).contains(&resp.status) {
         return Err(crate::explore::adt_err(
             resp.status,
-            &text,
+            &raw,
             "提交豁免申请失败",
         ));
     }
-    match parse_exemption_status(&text) {
+    match parse_exemption_status(&strip_ns(&raw)) {
         (Some(message), Some(t)) if t.eq_ignore_ascii_case("E") => Err(RfcError {
             code: -1,
             status: 422,
@@ -1611,19 +1611,22 @@ async fn fetch_exemption_proposal(sap: &Sap, marker: &str) -> Result<ExemptionPr
             None,
         )
         .await?;
-    let text = String::from_utf8_lossy(&resp.body).to_string();
+    let raw = String::from_utf8_lossy(&resp.body).to_string();
     if resp.status != 200 {
         return Err(crate::explore::adt_err(
             resp.status,
-            &text,
+            &raw,
             "读取豁免提案失败",
         ));
     }
+    let text = strip_ns(&raw);
     parse_exemption_proposal(&text)
 }
 
 /// 解析 exemptionApply 文档 → 提案表单（字符串扫描，与 quickfix.rs 同款姿态）。
+/// 入口先剥命名空间前缀（真 A4H 文档全元素带 atcexmpt:/atcfinding:）。
 pub(crate) fn parse_exemption_proposal(xml: &str) -> Result<ExemptionProposal, RfcError> {
+    let xml = &strip_ns(xml);
     let decode = crate::quickfix::decode_entities;
     // status 消息分支：type=E → 业务错误原样上抛；其余 = 提案自带提示
     let status_seg = split_first_element(xml, "status");
@@ -1721,11 +1724,27 @@ pub(crate) fn parse_exemption_proposal(xml: &str) -> Result<ExemptionProposal, R
                 "check": quickfix_attr(seg_ref, "restrictByCheck", "check").unwrap_or_default(),
                 "message": quickfix_attr(seg_ref, "restrictByCheck", "message").unwrap_or_default(),
             },
+            // 816 核对（2026-12-23）：rangeOfFindings 还有第三个子元素
+            // restrictByValidity——提交体缺它后端报 "System expected the element
+            // restrictByValidity"（上游旧版 body 没有，不能照抄）
+            "by_validity": {
+                "unrestricted": quickfix_attr(seg_ref, "restrictByValidity", "unrestricted")
+                    .unwrap_or_else(|| "true".into()),
+                "date": quickfix_attr(seg_ref, "restrictByValidity", "date")
+                    .unwrap_or_else(|| "true".into()),
+                "component_release": quickfix_attr(seg_ref, "restrictByValidity", "component_release")
+                    .unwrap_or_else(|| "true".into()),
+                "support_package": quickfix_attr(seg_ref, "restrictByValidity", "support_package")
+                    .unwrap_or_else(|| "true".into()),
+                "text": text("restrictByValidity"),
+            },
         },
     });
 
     Ok(ExemptionProposal {
-        supported: !kind.is_empty(),
+        // 真 A4H 核对（2026-12-23）：未豁免 finding 的 exemptionKind 恰为空串，
+        // 不能当 supported 门槛——有 exemptionProposal 表单（finding 在）即可提交
+        supported: !finding.is_empty(),
         exemption_kind: kind,
         finding: serde_json::Value::Object(finding),
         package: text("package"),
@@ -1745,6 +1764,7 @@ pub(crate) fn parse_exemption_proposal(xml: &str) -> Result<ExemptionProposal, R
 
 /// 解析提交响应的 status{message,type}。
 pub(crate) fn parse_exemption_status(xml: &str) -> (Option<String>, Option<String>) {
+    let xml = &strip_ns(xml);
     match split_first_element(xml, "status") {
         None => (None, None),
         Some(seg) => (
@@ -1774,6 +1794,14 @@ pub(crate) fn exemption_request_xml(
     let rof = &r["range_of_findings"];
     let by_obj = &rof["by_object"];
     let by_chk = &rof["by_check"];
+    let by_val = &rof["by_validity"];
+    let attr_or = |v: &serde_json::Value, key: &str, dflt: &str| -> String {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(dflt)
+            .to_string()
+    };
     let enabled = |v: &serde_json::Value| {
         if v.as_bool().unwrap_or(false) {
             "true"
@@ -1796,6 +1824,7 @@ xmlns:adtcore=\"http://www.sap.com/adt/core\">\
 <atcexmpt:rangeOfFindings enabled=\"{}\">\
 <atcexmpt:restrictByObject object=\"{}\" package=\"{}\" subobject=\"{}\"></atcexmpt:restrictByObject>\
 <atcexmpt:restrictByCheck check=\"{}\" message=\"{}\"></atcexmpt:restrictByCheck>\
+<atcexmpt:restrictByValidity unrestricted=\"{}\" date=\"{}\" component_release=\"{}\" support_package=\"{}\">{}</atcexmpt:restrictByValidity>\
 </atcexmpt:rangeOfFindings></atcexmpt:restriction>\
 <atcexmpt:approver>{}</atcexmpt:approver>\
 <atcexmpt:reason>{}</atcexmpt:reason>\
@@ -1819,6 +1848,11 @@ xmlns:adtcore=\"http://www.sap.com/adt/core\">\
         esc(by_obj["subobject"].as_str().unwrap_or("")),
         esc(by_chk["check"].as_str().unwrap_or("")),
         esc(by_chk["message"].as_str().unwrap_or("")),
+        esc(&attr_or(by_val, "unrestricted", "true")),
+        esc(&attr_or(by_val, "date", "true")),
+        esc(&attr_or(by_val, "component_release", "true")),
+        esc(&attr_or(by_val, "support_package", "true")),
+        esc(by_val["text"].as_str().filter(|s| !s.is_empty()).unwrap_or("unrestricted")),
         esc(approver),
         esc(reason),
         esc(justification),
@@ -1853,6 +1887,49 @@ fn split_first_element(xml: &str, element: &str) -> Option<String> {
         .next()
 }
 
+/// 命名空间前缀剥离（豁免文档全元素带 `atcexmpt:`/`atcfinding:` 前缀——
+/// 解析器按本地名匹配；上游 fast-xml-parser 同款 removeNSPrefix 语义）。
+/// 只重写标签名（`<p:tag>`/`</p:tag>` → `<tag>`/`</tag>`），属性原样保留
+/// （attr 查找 needle 是后缀子串，`adtcore:uri=` 含 `uri=` 照常命中）。
+/// XML 文本中裸 `<` 非法（必为 &lt;），按字符扫描安全。
+fn strip_ns(xml: &str) -> String {
+    let b = xml.as_bytes();
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':');
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'<' && b.get(i + 1) == Some(&b'/') {
+            // 闭标签 </prefix:name
+            let mut j = i + 2;
+            while j < b.len() && is_name(b[j]) {
+                j += 1;
+            }
+            let name = &xml[i + 2..j];
+            let local = name.rsplit(':').next().unwrap_or(name);
+            out.push_str("</");
+            out.push_str(local);
+            i = j;
+        } else if b[i] == b'<' && b.get(i + 1).is_some_and(|c| is_name(*c)) {
+            // 开标签 <prefix:name
+            let mut j = i + 1;
+            while j < b.len() && is_name(b[j]) {
+                j += 1;
+            }
+            let name = &xml[i + 1..j];
+            let local = name.rsplit(':').next().unwrap_or(name);
+            out.push('<');
+            out.push_str(local);
+            i = j;
+        } else {
+            // 普通字符（含 <?xml 声明、属性区、文本）——逐字符拷贝
+            let ch = xml[i..].chars().next().unwrap_or('<');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 fn child_text(seg: &str, tag: &str) -> String {
     crate::quickfix::child_text(seg, tag)
 }
@@ -1868,6 +1945,64 @@ fn quickfix_attr(seg: &str, tag: &str, attr: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真 A4H 816 核对 fixture（2026-12-23，原始前缀形态）：全元素带
+    /// atcexmpt:/atcfinding: 前缀；exemptionKind/approver 为空串。
+    /// 回归两点：① strip_ns 后解析器能出完整表单；② supported=true
+    /// （有表单即可提交——exemptionKind 为空只是"尚未豁免"状态）。
+    const EXEMPT_PROPOSAL_LIVE_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?><atcexmpt:exemptionApply xmlns:atcexmpt="http://www.sap.com/adt/atc/exemption"><atcexmpt:exemptionProposal><atcfinding:finding adtcore:uri="/sap/bc/adt/atc/findings/itemid/46B832DFBC531FE1BFD1C69AC7128069/index/20" adtcore:type="CLAS" adtcore:name="ZCL_SFA_QFIX_TEST" atcfinding:location="/sap/bc/adt/oo/classes/zcl_sfa_qfix_test/source/main#type=CLAS%2FOM;name=RUN_IT;start=8" atcfinding:processor="DEVELOPER" atcfinding:lastChangedBy="DEVELOPER" atcfinding:priority="2" atcfinding:checkId="F8607CD40A0F8B30BDF8590205B306E8" atcfinding:checkTitle="Extended Program Check (SLIN)" atcfinding:messageId="0245" atcfinding:messageTitle="Exception handling for CX_.. is empty" atcfinding:exemptionApproval="-" atcfinding:exemptionKind="" atcfinding:checksum="1950166503" atcfinding:remarkText="" atcfinding:remarkLink="" atcfinding:quickfixInfo="atc:46B832DFBC531FE1BFD1C69AC7128069,20," xmlns:atcfinding="http://www.sap.com/adt/atc/finding" xmlns:adtcore="http://www.sap.com/adt/core"><atcfinding:quickfixes atcfinding:manual="false" atcfinding:automatic="false" atcfinding:pseudo="false" atcfinding:aiBasedQF="false" atcfinding:ai_enabled="false"/></atcfinding:finding><atcexmpt:package>$TMP</atcexmpt:package><atcexmpt:subObject>RUN_IT</atcexmpt:subObject><atcexmpt:subObjectType>METH</atcexmpt:subObjectType><atcexmpt:subObjectTypeDescr>Method</atcexmpt:subObjectTypeDescr><atcexmpt:objectTypeDescr>Class (ABAP Objects)</atcexmpt:objectTypeDescr><atcexmpt:restriction><atcexmpt:thisFinding enabled="true">true</atcexmpt:thisFinding><atcexmpt:rangeOfFindings enabled="true"><atcexmpt:restrictByObject subobject="false" object="true" package="true">object</atcexmpt:restrictByObject><atcexmpt:restrictByCheck message="true" check="true">message</atcexmpt:restrictByCheck><atcexmpt:restrictByValidity unrestricted="true" date="true" component_release="true" support_package="true">unrestricted</atcexmpt:restrictByValidity></atcexmpt:rangeOfFindings></atcexmpt:restriction><atcexmpt:approver/><atcexmpt:apprIsArea/><atcexmpt:reason/><atcexmpt:validity>U</atcexmpt:validity><atcexmpt:release>DEV</atcexmpt:release><atcexmpt:softwareComponent>LOCAL</atcexmpt:softwareComponent><atcexmpt:softwareComponentDescription>System Local Development (Standard)</atcexmpt:softwareComponentDescription><atcexmpt:justification/><atcexmpt:notify>on_rejection</atcexmpt:notify><atcexmpt:checkClass>CL_CI_TEST_EXTENDED_CHECK</atcexmpt:checkClass><atcexmpt:validUntil>9999-12-31</atcexmpt:validUntil><atcexmpt:supportPackage>0000</atcexmpt:supportPackage></atcexmpt:exemptionProposal></atcexmpt:exemptionApply>"#;
+
+    #[test]
+    fn exemption_proposal_parses_live_prefixed_doc() {
+        let p = parse_exemption_proposal(EXEMPT_PROPOSAL_LIVE_XML).expect("应解析为完整提案");
+        assert!(
+            p.supported,
+            "有表单即 supported（exemptionKind 空串是未豁免态）"
+        );
+        assert_eq!(p.package, "$TMP");
+        assert_eq!(p.sub_object, "RUN_IT");
+        assert_eq!(p.sub_object_type, "METH");
+        assert_eq!(p.check_class, "CL_CI_TEST_EXTENDED_CHECK");
+        assert_eq!(p.valid_until, "9999-12-31");
+        assert_eq!(p.notify, "on_rejection");
+        assert!(p.approver.is_empty(), "A4H 未配审批人");
+        let f = &p.finding;
+        assert_eq!(f["name"], "ZCL_SFA_QFIX_TEST");
+        assert_eq!(f["type"], "CLAS");
+        assert_eq!(f["priority"], "2");
+        assert_eq!(f["checkTitle"], "Extended Program Check (SLIN)");
+        assert_eq!(
+            f["quickfixInfo"],
+            "atc:46B832DFBC531FE1BFD1C69AC7128069,20,"
+        );
+        assert_eq!(f["quickfixes"]["automatic"], false);
+        let r = &p.restriction;
+        assert_eq!(r["this_finding"]["enabled"], true);
+        assert_eq!(r["range_of_findings"]["by_object"]["object"], "true");
+        assert_eq!(r["range_of_findings"]["by_check"]["message"], "true");
+        assert_eq!(
+            r["range_of_findings"]["by_validity"]["unrestricted"],
+            "true"
+        );
+        assert_eq!(
+            r["range_of_findings"]["by_validity"]["text"],
+            "unrestricted"
+        );
+    }
+
+    #[test]
+    fn strip_ns_removes_element_prefixes_only() {
+        let xml = r#"<a:x xmlns:a="urn:a" a:attr="v"><a:b>t</a:b></a:x>"#;
+        let s = strip_ns(xml);
+        assert!(s.contains(r#"<x xmlns:a="urn:a" a:attr="v">"#));
+        assert!(s.contains("<b>"));
+        assert!(s.contains("</b>"));
+        assert!(s.contains("</x>"));
+        assert_eq!(
+            strip_ns("<?xml version=\"1.0\"?><p:root/>"),
+            "<?xml version=\"1.0\"?><root/>"
+        );
+    }
 
     /// sapcli fixtures_adt_aunit.py 的 AUNIT_RESULTS_XML（截取结构完整的骨架）。
     /// 一个 program、两个 testClass、三个 method（fail/warn/pass）、
@@ -2178,12 +2313,15 @@ mod exemption_tests {
 
     #[test]
     fn empty_exemption_kind_means_unsupported() {
+        // 语义修正（真 A4H 核对 2026-12-23）：exemptionKind 空串 = "尚未豁免"
+        // 的正常态，表单照常可用——supported 只看有没有 exemptionProposal 表单
         let xml = PROPOSAL_XML.replace(
             "atcfinding:exemptionKind=\"A\"",
             "atcfinding:exemptionKind=\"\"",
         );
         let p = parse_exemption_proposal(&xml).unwrap();
-        assert!(!p.supported);
+        assert!(p.supported);
+        assert_eq!(p.exemption_kind, "");
     }
 
     #[test]
@@ -2230,6 +2368,19 @@ mod exemption_tests {
         assert!(xml.contains(
             "<atcexmpt:thisFinding enabled=\"true\">singlefinding</atcexmpt:thisFinding>"
         ));
+        // 816 核对（2026-12-23）：restrictByValidity 是 rangeOfFindings 的
+        // 第三子元素，缺了后端报 "System expected the element restrictByValidity"
+        let rbv = xml
+            .find("<atcexmpt:restrictByValidity")
+            .unwrap_or_else(|| panic!("缺少 restrictByValidity"));
+        let rbc = xml.find("<atcexmpt:restrictByCheck").unwrap();
+        let rbo = xml.find("<atcexmpt:restrictByObject").unwrap();
+        assert!(
+            rbo < rbc && rbc < rbv,
+            "rangeOfFindings 子元素顺序：object→check→validity"
+        );
+        assert!(xml.contains("unrestricted=\"true\""));
+        assert!(xml.contains(">unrestricted</atcexmpt:restrictByValidity>"));
         // 中文 → 数字实体（ASCII 安全），& 不再裸出现于 justification 段
         assert!(
             xml.contains("&#35823;&#25253;"),

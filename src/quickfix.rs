@@ -174,9 +174,11 @@ pub(crate) async fn apply_handler(
 
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     // ① POST 提案资源取编辑集
+    // 注意：objectReference 里放源码资源 uri（上游 proposal.uri 语义），
+    // proposal_uri（provider 资源）只作 POST 目标——放错处后端报 No URI-Mapping
     let req_xml = proposal_request_xml(
         &source,
-        &body.proposal_uri,
+        &source_url,
         body.line,
         body.column,
         body.user_content.as_deref(),
@@ -560,35 +562,67 @@ pub(crate) fn split_elements(xml: &str, element: &str) -> Vec<String> {
     out
 }
 
-/// 找 `<element>` 或 `<element `（带属性）的开标签位置；跳过更长的同名前缀
-/// （如找 `unit` 时不能命中 `unitPrice`）。
+/// 找开标签位置：`<element` 直接形态或 `<prefix:element` 前缀形态
+/// （前缀回扫到 `<` 锚点）；跳过更长的同名前缀（找 `unit` 不命中
+/// `unitPrice`）与闭标签/属性区里的同名字样（靠 `<`/`:` 锚点 + 后边界）。
 fn find_open_tag(xml: &str, element: &str) -> Option<usize> {
+    let b = xml.as_bytes();
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
     let mut from = 0usize;
     loop {
-        let a = xml[from..].find(&format!("<{element}"))? + from;
-        let after = &xml[a + 1 + element.len()..];
-        let boundary_ok = after
-            .chars()
-            .next()
-            .map(|c| c == '>' || c == ' ' || c == '\t' || c == '\r' || c == '\n')
-            .unwrap_or(false);
-        if boundary_ok {
-            return Some(a);
+        let rel = xml[from..].find(element)? + from;
+        let cand = if rel >= 1 && b[rel - 1] == b'<' {
+            Some(rel - 1)
+        } else if rel >= 2 && b[rel - 1] == b':' {
+            // 前缀形态：回扫 NCName 前缀直到 '<'
+            let mut i = rel - 2;
+            while i > 0 && is_name(b[i]) {
+                i -= 1;
+            }
+            (b[i] == b'<').then_some(i)
+        } else {
+            None
+        };
+        if let Some(a) = cand {
+            let after = b.get(rel + element.len()).copied();
+            let boundary_ok = after
+                .map(|c| {
+                    c == b'>' || c == b'/' || c == b' ' || c == b'\t' || c == b'\r' || c == b'\n'
+                })
+                .unwrap_or(false);
+            if boundary_ok {
+                return Some(a);
+            }
         }
-        from = a + 1;
+        from = rel + 1;
     }
 }
 
-/// `seg` 内首个 `<tag ... attr="value">` 的属性值（tag 可带任意命名空间前缀）。
+/// `seg` 内首个 `<tag ... attr="value">` 的属性值（tag 可带命名空间前缀）。
+/// 属性按本地名精确比较（`adtcore:uri` 命中 `uri`）——裸子串查找会把
+/// `subobject="` 误当 `object="`（真 A4H 豁免文档 restrictByObject 踩过）。
 pub(crate) fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
-    let open_pos = seg.find(&format!("<{tag}"))?;
+    let open_pos = find_open_tag(seg, tag)?;
     let end = seg[open_pos..].find('>').map(|p| open_pos + p)?;
-    let tag_xml = &seg[open_pos..end];
-    let needle = format!("{attr}=\"");
-    let start = tag_xml.find(&needle)? + needle.len();
-    let rest = &tag_xml[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    let open_tag = &seg[open_pos..=end];
+    let mut rest = open_tag;
+    while let Some(eq) = rest.find("=\"") {
+        let before = &rest[..eq];
+        // 属性名 = 末段空白之后的完整 token（可能带 ns 前缀）
+        let name = before
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let after = &rest[eq + 2..];
+        let Some(vend) = after.find('"') else { break };
+        let local = name.rsplit(':').next().unwrap_or(name);
+        // 全限定（name == attr，如调用方传 "adtcore:uri"）与本地名（local == attr）都命中
+        if !name.starts_with('<') && !name.starts_with("xmlns") && (local == attr || name == attr) {
+            return Some(after[..vend].to_string());
+        }
+        rest = &after[vend..];
+    }
+    None
 }
 
 /// `seg` 内首个 `<tag ...>text</tag>` 的文本（未解码——decode_entities 负责还原）。
@@ -629,6 +663,24 @@ pub(crate) fn decode_entities(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 回归（真机核对 2026-12-23）：objectReference 必须携带源码资源 uri
+    // （上游 proposal.uri 语义）——填成 proposal provider uri 时后端报
+    // "No URI-Mapping defined for URI"（ExceptionInvalidData）。
+    #[test]
+    fn proposal_request_references_source_uri() {
+        let xml = proposal_request_xml(
+            "METHOD foo.\nENDMETHOD.",
+            "/sap/bc/adt/oo/classes/zcl_x/source/main",
+            12,
+            6,
+            Some("cx_static_check"),
+        );
+        assert!(xml.contains("adtcore:uri=\"/sap/bc/adt/oo/classes/zcl_x/source/main#start=12,6\""));
+        assert!(!xml.contains("proposal_uri"));
+        assert!(xml.contains("<userContent>cx_static_check</userContent>"));
+        assert!(xml.contains("METHOD foo."));
+    }
 
     const EVAL_XML: &str = r#"<?xml version="1.0"?>
 <qf:evaluationResults xmlns:qf="http://www.sap.com/adt/quickfixes" xmlns:adtcore="http://www.sap.com/adt/core">
@@ -753,6 +805,39 @@ mod tests {
         let (uri2, r2) = split_uri_fragment("/sap/bc/adt/oo/classes/zx/source/main");
         assert_eq!(r2, None);
         assert!(uri2.ends_with("/source/main"));
+    }
+
+    // 回归（真 A4H 核对 2026-12-23）：attr_of 按本地名精确比较——
+    // `subobject="` 不得命中 `object`（裸子串查找返回了 subobject 的值）。
+    #[test]
+    fn attr_of_matches_local_name_exactly() {
+        let seg = r#"<restrictByObject subobject="false" object="true" package="true">object</restrictByObject>"#;
+        assert_eq!(
+            attr_of(seg, "restrictByObject", "object").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            attr_of(seg, "restrictByObject", "subobject").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            attr_of(seg, "restrictByObject", "package").as_deref(),
+            Some("true")
+        );
+        // 前缀属性按本地名命中；xmlns 与标签名不误报
+        let seg2 = r#"<atcfinding:finding adtcore:uri="/sap/bc/adt/x" xmlns:atcfinding="urn:f" adtfinding:priority="2" xmlns:adtfinding="urn:g"/>"#;
+        assert_eq!(
+            attr_of(seg2, "finding", "uri").as_deref(),
+            Some("/sap/bc/adt/x")
+        );
+        assert_eq!(attr_of(seg2, "finding", "priority").as_deref(), Some("2"));
+        assert_eq!(attr_of(seg2, "finding", "xmlns"), None);
+        // 带前缀的 tag 参数保持可用（evaluation 响应形态）
+        let seg3 = r#"<qf:r><adtcore:objectReference adtcore:uri="/u/1"/></qf:r>"#;
+        assert_eq!(
+            attr_of(seg3, "adtcore:objectReference", "adtcore:uri").as_deref(),
+            Some("/u/1")
+        );
     }
 
     #[test]
