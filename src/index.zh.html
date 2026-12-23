@@ -159,10 +159,10 @@ tailwind.config = {
                 <span class="text-on-surface-variant/50">/</span>
                 <a href="/?lang=zh" class="text-primary font-bold">中文</a>
             </div>
-            <div class="flex items-center gap-xs px-sm py-xs bg-surface-container-high rounded-full" title="定期探活 /ready">
+            <a href="/setup" class="flex items-center gap-xs px-sm py-xs bg-surface-container-high hover:bg-surface-container-highest transition-colors rounded-full" title="网关探活状态——点击打开配置台查看各系统连接详情">
                 <span id="status-dot" class="w-2 h-2 rounded-full bg-surface-container-highest"></span>
                 <span id="status-text" class="font-code-sm text-code-sm text-on-surface-variant">检测中…</span>
-            </div>
+            </a>
         </div>
     </div>
 </nav>
@@ -182,7 +182,7 @@ tailwind.config = {
 
         <!-- 连接状态栏：网关已启动但 SAP 系统不可达时显示。
              所有系统惰性连接、网关永远起得来——这里是降级状态的说明区。 -->
-        <div id="conn-banner" class="w-full md:w-[340px] md:shrink-0 p-md rounded-xl border" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
+        <a id="conn-banner" href="/setup" title="点击打开配置台，处理异常系统" class="block w-full md:w-[340px] md:shrink-0 p-md rounded-xl border hover:brightness-95 transition-all" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
             <div class="flex items-center gap-md">
                 <span class="material-symbols-outlined" style="color:#b26a00" aria-hidden="true">cloud_off</span>
                 <div class="min-w-0">
@@ -190,7 +190,7 @@ tailwind.config = {
                     <div id="conn-banner-body" class="font-body-sm text-body-sm mt-xs" style="color:#b26a00"></div>
                 </div>
             </div>
-        </div>
+        </a>
     </section>
 
     <!-- 认证提示：仅 SAP_API_KEY 设置时显示（后端注入 display） -->
@@ -545,7 +545,7 @@ async function refreshStatus() {
         if (sys && sys.count === 0) {
             dot.className = 'w-2 h-2 rounded-full bg-amber-500';
             txt.textContent = '尚未配置 SAP 系统';
-            showBanner(true, '尚未配置 SAP 系统', '打开 <a class="underline" href="/setup">/setup</a> 进行引导式配置');
+            showBanner(true, '尚未配置 SAP 系统', '点击本横幅打开 <span class="underline font-semibold">/setup</span> 进行引导式配置');
             return;
         }
         if (bad.length) {

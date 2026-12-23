@@ -82,6 +82,21 @@ pub struct AppConfig {
     pub abapgit_plugin: bool,
 }
 
+impl AppConfig {
+    /// systems_file 的绝对路径展示形式：相对值（默认 `sap_systems.toml`）按
+    /// 进程工作目录展开。"文件在哪"类提示（/api/setup、错误消息）都用它，
+    /// 用户拿到的永远是可直接打开的唯一真身。
+    pub fn systems_file_abs(&self) -> std::path::PathBuf {
+        if self.systems_file.is_absolute() {
+            self.systems_file.clone()
+        } else {
+            env::current_dir()
+                .map(|cwd| cwd.join(&self.systems_file))
+                .unwrap_or_else(|_| self.systems_file.clone())
+        }
+    }
+}
+
 /// 敏感文件落盘（unix 0600；已存在文件重写时一并收紧权限）。
 /// `.env` / `sap_systems.toml` / `registry.json` 都持明文凭据，0644 会让同机
 /// 其他用户可读（2026-11-05 审计 P1）。Windows 无 POSIX 权限模型——保持默认

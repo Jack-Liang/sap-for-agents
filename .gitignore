@@ -51,3 +51,6 @@ sap_systems.toml
 sap_gateway.toml
 # OAuth authorization_code 流的 refresh token（v0.23，运行期获取的密钥，不提交）
 sap_oauth_state.json
+
+# 网关运行时产物（探活输出 / 重启脚本日志与 PID——会话期文件，不入库）
+gw_*

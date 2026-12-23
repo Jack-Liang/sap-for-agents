@@ -32,6 +32,16 @@ tailwind.config = {
                 "surface": "#f7f9fb",
                 "surface-container-highest": "#e0e3e5"
             },
+            spacing: {
+                "margin-mobile": "16px",
+                "xs": "4px",
+                "sm": "8px",
+                "md": "16px",
+                "lg": "24px",
+                "xl": "32px",
+                "gutter": "24px",
+                "margin-desktop": "48px"
+            },
             fontFamily: {
                 "display-lg": ["Space Grotesk", "sans-serif"],
                 "headline-md": ["Space Grotesk", "sans-serif"],
@@ -86,7 +96,7 @@ tailwind.config = {
 <body class="font-body-md min-h-screen flex flex-col blueprint-bg mesh-gradient">
 
 <nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-outline-variant/30">
-    <div class="flex justify-between items-center px-6 h-16 max-w-3xl mx-auto">
+    <div class="flex justify-between items-center px-margin-mobile md:px-margin-desktop h-16 max-w-[1440px] mx-auto">
         <a href="/" class="font-bold text-[20px] text-primary tracking-tighter" style="font-family:'Space Grotesk',sans-serif">sap-for-agents</a>
         <div class="flex items-center gap-3">
             <div class="flex items-center gap-1 text-[12px]" style="font-family:'JetBrains Mono',monospace">
@@ -102,7 +112,7 @@ tailwind.config = {
     </div>
 </nav>
 
-<main class="flex-grow pt-28 pb-12 px-6 max-w-3xl mx-auto w-full">
+<main class="flex-grow pt-24 pb-xl px-margin-mobile md:px-margin-desktop max-w-[1440px] mx-auto w-full">
 
     <section class="mb-8">
         <h1 class="text-[34px] font-bold text-on-background mb-2 tracking-tighter" style="font-family:'Space Grotesk',sans-serif">配置台</h1>
@@ -129,7 +139,7 @@ tailwind.config = {
             </div>
             <button class="btn btn-primary" id="add-toggle">+ 添加系统</button>
         </div>
-        <div id="systems-grid" class="grid gap-3"></div>
+        <div id="systems-grid" class="grid gap-3 md:grid-cols-2"></div>
         <p class="text-[12px] text-on-surface-variant mt-3">无前缀路径（<code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/rfc</code> 等）打到 ★ 默认系统；指定系统用 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/s/{系统名}/…</code>。连接状态由探测循环约 60 秒刷新一次。</p>
     </section>
 
@@ -218,7 +228,7 @@ curl           http://127.0.0.1:3000/api/setup/system/a4h      # 读单个系统
 curl -X PUT    http://127.0.0.1:3000/api/setup/system/a4h      -H "Content-Type: application/json" -d '{"passwd":"新密码"}'   # 半更新
 curl -X DELETE http://127.0.0.1:3000/api/setup/system/a4h      # 删除（最后一个系统需 ?force=true）
 curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type: application/json" -d '{"name":"a4h"}'     # 切默认</pre>
-                <p>也可以手工编辑 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">sap_systems.toml</code> 后重启网关。</p>
+                <p>也可以手工编辑 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace" id="cfg-file-path">sap_systems.toml</code> 后重启网关（未设 SAP_SYSTEMS_FILE 时位于网关启动目录，完整路径由本页自动填入）。</p>
             </div>
         </details>
     </section>
@@ -321,6 +331,7 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
         var st = S.setup, sys = S.systems;
         var configured = st && st.configured;
         var writable = st && st.writable;
+        if (st && st.config_file) { var cfp = $('cfg-file-path'); if (cfp) cfp.textContent = st.config_file; }
         if (!st) { text.textContent = '网关不可达'; return; }
         if (!configured) {
             dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
@@ -338,17 +349,28 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
         $('next-card').classList.toggle('hidden', !!configured);
         if (configured) renderSystems();
     }
-    function refresh() {
+    var lastSnapshot = null;
+    function refresh(force) {
         return Promise.all([
             fetch('/api/setup').then(function (r) { return r.json(); }).catch(function () { return null; }),
             fetch('/api/systems').then(function (r) { return r.json(); }).catch(function () { return null; }),
             fetch('/api/settings').then(function (r) { return r.json(); }).catch(function () { return null; })
-        ]).then(function (rs) { S.setup = rs[0]; S.systems = rs[1]; S.settings = rs[2]; render(); renderSettings(); });
+        ]).then(function (rs) {
+            S.setup = rs[0]; S.systems = rs[1]; S.settings = rs[2];
+            // 数据没变就不重渲染：盲刷重建 DOM 会闪烁、清掉「测试」结果、
+            // 打断网关设置表单的编辑、每轮重发单系统配置 GET
+            var snap = JSON.stringify([rs[0], rs[1], rs[2]]);
+            if (!force && snap === lastSnapshot) return;
+            lastSnapshot = snap;
+            render(); renderSettings();
+        });
     }
 
     // ---------- 系统卡片 ----------
     function statusBadge(s) {
         if (s.quarantined) return '<span class="badge bg-red-100 text-red-700">已隔离 · SYSID 冲突</span>';
+        if (s.auth_failed) return '<span class="badge bg-red-100 text-red-700" title="建连被拒（RFC_LOGON_FAILURE）：密码已改/过期或用户被锁——探测已转金丝雀（约 10 分钟复测）；改好凭据后点「重载」立即恢复">认证被拒</span>';
+        if (s.needs_reauth) return '<span class="badge bg-amber-100 text-amber-700">OAuth 待授权</span>';
         if (s.connected) return '<span class="badge bg-green-100 text-green-700">已连接</span>' + (s.sysid ? ' <span class="badge bg-surface-container-high text-on-surface-variant">' + s.sysid + '</span>' : '');
         if (s.connect_error) return '<span class="badge bg-amber-100 text-amber-700" title="' + String(s.connect_error).replace(/"/g, '&quot;') + '">不可达</span>';
         return '<span class="badge bg-surface-container-high text-on-surface-variant">尚未连接</span>';
@@ -370,20 +392,21 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                     '<button class="btn btn-ghost" data-act="edit">编辑</button>';
             }
             card.innerHTML =
-                '<div class="flex items-center justify-between mb-2">' +
-                    '<div class="flex items-center gap-2">' +
+                '<div class="flex flex-wrap items-center justify-between gap-y-1 mb-2">' +
+                    '<div class="flex flex-wrap items-center gap-2">' +
                         '<span class="font-bold text-[16px] text-on-background" style="font-family:\'Space Grotesk\',sans-serif">' + (s.default ? '★ ' : '') + s.name + '</span>' +
                         statusBadge(s) +
                         (s.read_only ? ' <span class="badge bg-surface-container-high text-on-surface-variant">只读</span>' : '') +
                         (s.adt ? ' <span class="badge bg-surface-container-high text-on-surface-variant">adt</span>' : '') +
                     '</div>' +
                     '<div class="flex items-center gap-2">' +
-                        '<button class="btn btn-ghost" data-act="test">测试</button><button class="btn btn-ghost" data-act="reload">重载</button>' + actions +
+                        '<button class="btn btn-ghost" data-act="test" title="' + (s.auth === 'adt-only' ? 'ADT-only 系统：仅测试 ADT 通道（discovery）' : 'RFC_PING + ADT discovery（已配置时并发测试）') + '">' + (s.auth === 'adt-only' ? '测试 ADT' : '测试') + '</button><button class="btn btn-ghost" data-act="reload">重载</button>' + actions +
                         (writable ? '<button class="btn btn-danger" data-act="delete">删除</button>' : '') +
                     '</div>' +
                 '</div>' +
                 '<div class="text-[12px] text-on-surface-variant" data-role="meta">' + (s.connect_error ? String(s.connect_error) : '') + '</div>' +
-                '<div class="text-[12px] mt-1" data-role="test"></div>';
+                '<div class="text-[12px] mt-1" data-role="test"></div>' +
+                '<div class="text-[12px] mt-1" data-role="oauth"></div>';
             card.querySelectorAll('button[data-act]').forEach(function (b) {
                 b.addEventListener('click', function () { act(b.getAttribute('data-act'), s.name); });
             });
@@ -393,6 +416,7 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                     if (!res.ok || !res.json) return;
                     var j = res.json;
                     var bits = [];
+                    if (s.auth && s.auth !== 'adt-only') bits.push(s.auth);
                     if (j.ashost) bits.push(j.ashost + (j.sysnr ? ':' + j.sysnr : ''));
                     if (j.client) bits.push('client ' + j.client);
                     if (j.user) bits.push('user ' + j.user);
@@ -401,6 +425,22 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                     var meta = card.querySelector('[data-role="meta"]');
                     var extra = bits.join(' · ');
                     meta.textContent = meta.textContent ? extra + ' · ' + meta.textContent : extra;
+                    // OAuth authorization_code 系统：授权状态行 + 浏览器授权按钮
+                    if (j.oauth && j.oauth.grant === 'authorization_code') {
+                        var os = card.querySelector('[data-role="oauth"]');
+                        // authorized=true 但 needs_reauth=true = refresh token 已死——
+                        // 必须仍给按钮（「重新授权」），否则用户没有入口恢复
+                        if (j.oauth.authorized && !j.oauth.needs_reauth) {
+                            os.innerHTML = '<span class="badge bg-green-100 text-green-700">oauth 已授权' +
+                                (j.oauth.user ? '（' + String(j.oauth.user).replace(/</g, '&lt;') + '）' : '') + '</span>';
+                        } else {
+                            var b = document.createElement('button');
+                            b.className = 'btn btn-ghost';
+                            b.textContent = j.oauth.needs_reauth ? '重新授权（浏览器登录）' : '授权（浏览器登录）';
+                            b.addEventListener('click', function () { act('authorize', s.name); });
+                            os.appendChild(b);
+                        }
+                    }
                 });
             }
             grid.appendChild(card);
@@ -420,6 +460,35 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
             });
         }
         if (name === 'edit') return openEdit(system);
+        if (name === 'authorize') {
+            var oslot = findOauthSlot(system);
+            // 重授权场景（token 已死但 authorized=true）：完成判定要看 needs_reauth
+            // 是否被授权回调清除，单看 authorized 会立刻误报成功
+            var sysCard = ((S.systems && S.systems.systems) || []).filter(function (x) { return x.name === system; })[0];
+            var wasReauth = !!(sysCard && sysCard.needs_reauth);
+            return api('POST', '/api/setup/system/' + encodeURIComponent(system) + '/authorize').then(function (res) {
+                if (!res.ok || !res.json || !res.json.authorize_url) {
+                    if (oslot) oslot.innerHTML = '<span class="badge bg-red-100 text-red-700">授权失败：' + String(errMsg(res, 'HTTP ' + res.status)).slice(0, 140) + '</span>';
+                    return;
+                }
+                window.open(res.json.authorize_url, '_blank');
+                if (oslot) oslot.innerHTML = '<span class="text-on-surface-variant">等待浏览器登录…</span>';
+                var deadline = Date.now() + (res.json.expires_in_secs || 600) * 1000;
+                var timer = setInterval(function () {
+                    api('GET', '/api/setup/system/' + encodeURIComponent(system)).then(function (r) {
+                        if (!r.ok || !r.json) { clearInterval(timer); return; }
+                        var o = r.json.oauth || {};
+                        if (o.authorized && (!wasReauth || o.needs_reauth === false)) {
+                            clearInterval(timer);
+                            refresh();
+                        } else if (Date.now() > deadline) {
+                            clearInterval(timer);
+                            if (oslot) oslot.innerHTML = '<span class="badge bg-amber-100 text-amber-700">授权窗口已过期——请重新点击授权</span>';
+                        }
+                    });
+                }, 2000);
+            });
+        }
         if (name === 'default') {
             return api('PUT', '/api/setup/default', { name: system }).then(function (res) {
                 if (!res.ok) alert(errMsg(res, '切换失败'));
@@ -451,9 +520,24 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
         return null;
     }
 
+    // 按卡片 data-system 找 OAuth 授权状态槽（同 findCardSlot 的精确匹配原则）
+    function findOauthSlot(name) {
+        var cards = $('systems-grid').children;
+        for (var i = 0; i < cards.length; i++) {
+            if (cards[i].getAttribute('data-system') === name) {
+                return cards[i].querySelector('[data-role="oauth"]');
+            }
+        }
+        return null;
+    }
+
     function testSystem(name) {
         var slotEl = findCardSlot(name);
         if (!slotEl) return;
+        // 测之前先判断系统类型：ADT-only 系统没有 RFC，失败也只说 ADT——
+        // 不能把"没配 RFC"报成"RFC 不可达"误导使用者
+        var sysCard = ((S.systems && S.systems.systems) || []).filter(function (x) { return x.name === name; })[0];
+        var adtOnly = !!(sysCard && sysCard.auth === 'adt-only');
         slotEl.innerHTML = '<span class="text-on-surface-variant">测试中…</span>';
         fetch('/api/s/' + encodeURIComponent(name) + '/ready').then(function (r) {
             return r.text().then(function (t) {
@@ -461,9 +545,26 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                 return { ok: r.ok, status: r.status, json: j };
             });
         }).then(function (res) {
-            slotEl.innerHTML = res.ok
-                ? '<span class="badge bg-green-100 text-green-700">SAP 可达（RFC_PING 通过）</span>'
-                : '<span class="badge bg-red-100 text-red-700">不可达：' + String(errMsg(res, 'HTTP ' + res.status)).slice(0, 160) + '</span>';
+            var j = res.json || {};
+            var err = String(errMsg(res, 'HTTP ' + res.status));
+            var parts = [];
+            // 主通道：ADT-only 或响应自报 sap:"adt" → ADT；否则 RFC
+            if (adtOnly || j.sap === 'adt') {
+                parts.push(res.ok
+                    ? '<span class="badge bg-green-100 text-green-700">ADT 可达（discovery 通过）</span>'
+                    : '<span class="badge bg-red-100 text-red-700">ADT 不可达：' + err.slice(0, 120) + '</span>');
+            } else {
+                parts.push(res.ok
+                    ? '<span class="badge bg-green-100 text-green-700">RFC 通过</span>'
+                    : '<span class="badge bg-red-100 text-red-700">RFC 不可达：' + err.slice(0, 120) + '</span>');
+            }
+            // ADT 副通道（仅 RFC 系统：/ready 对已配置 ADT 并发探测附带结果）
+            if (!adtOnly) {
+                if (j.adt && j.adt.status === 'ok') parts.push('<span class="badge bg-green-100 text-green-700">ADT 通过</span>');
+                else if (j.adt && j.adt.status === 'timeout') parts.push('<span class="badge bg-amber-100 text-amber-700">ADT 超时（5s）</span>');
+                else if (j.adt && j.adt.status) parts.push('<span class="badge bg-amber-100 text-amber-700" title="' + String(j.adt.message || '').replace(/"/g, '&quot;') + '">ADT 不可达</span>');
+            }
+            slotEl.innerHTML = parts.join(' ');
         });
     }
 
@@ -705,8 +806,12 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
     $('restart-btn').addEventListener('click', restartGateway);
 
     // ---------- 启动 + 轮询 ----------
-    refresh();
-    setInterval(refresh, 10000);
+    // 轮询只在页面可见时跑（后台标签页零请求）；回到标签页/窗口聚焦时
+    // 立即拉一次——状态在「你看它」的那一刻就是新的。
+    refresh(true);
+    setInterval(function () { if (!document.hidden) refresh(false); }, 10000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(false); });
+    window.addEventListener('focus', function () { refresh(false); });
 })();
 </script>
 </body>

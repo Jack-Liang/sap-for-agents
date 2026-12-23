@@ -32,6 +32,16 @@ tailwind.config = {
                 "surface": "#f7f9fb",
                 "surface-container-highest": "#e0e3e5"
             },
+            spacing: {
+                "margin-mobile": "16px",
+                "xs": "4px",
+                "sm": "8px",
+                "md": "16px",
+                "lg": "24px",
+                "xl": "32px",
+                "gutter": "24px",
+                "margin-desktop": "48px"
+            },
             fontFamily: {
                 "display-lg": ["Space Grotesk", "sans-serif"],
                 "headline-md": ["Space Grotesk", "sans-serif"],
@@ -86,7 +96,7 @@ tailwind.config = {
 <body class="font-body-md min-h-screen flex flex-col blueprint-bg mesh-gradient">
 
 <nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-outline-variant/30">
-    <div class="flex justify-between items-center px-6 h-16 max-w-3xl mx-auto">
+    <div class="flex justify-between items-center px-margin-mobile md:px-margin-desktop h-16 max-w-[1440px] mx-auto">
         <a href="/" class="font-bold text-[20px] text-primary tracking-tighter" style="font-family:'Space Grotesk',sans-serif">sap-for-agents</a>
         <div class="flex items-center gap-3">
             <div class="flex items-center gap-1 text-[12px]" style="font-family:'JetBrains Mono',monospace">
@@ -102,7 +112,7 @@ tailwind.config = {
     </div>
 </nav>
 
-<main class="flex-grow pt-28 pb-12 px-6 max-w-3xl mx-auto w-full">
+<main class="flex-grow pt-24 pb-xl px-margin-mobile md:px-margin-desktop max-w-[1440px] mx-auto w-full">
 
     <section class="mb-8">
         <h1 class="text-[34px] font-bold text-on-background mb-2 tracking-tighter" style="font-family:'Space Grotesk',sans-serif">Configuration Console</h1>
@@ -129,7 +139,7 @@ tailwind.config = {
             </div>
             <button class="btn btn-primary" id="add-toggle">+ Add system</button>
         </div>
-        <div id="systems-grid" class="grid gap-3"></div>
+        <div id="systems-grid" class="grid gap-3 md:grid-cols-2"></div>
         <p class="text-[12px] text-on-surface-variant mt-3">Unprefixed API paths (<code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/rfc</code> …) hit the ★ default system; target a specific one with <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/s/{name}/…</code>. Connection status refreshes every ~60&nbsp;s (probe loop).</p>
     </section>
 
@@ -218,7 +228,7 @@ curl           http://127.0.0.1:3000/api/setup/system/a4h      # read one (passw
 curl -X PUT    http://127.0.0.1:3000/api/setup/system/a4h      -H "Content-Type: application/json" -d '{"passwd":"new"}'   # partial update
 curl -X DELETE http://127.0.0.1:3000/api/setup/system/a4h      # remove (last one needs ?force=true)
 curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type: application/json" -d '{"name":"a4h"}'     # switch default</pre>
-                <p>Or edit <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">sap_systems.toml</code> by hand and restart the gateway.</p>
+                <p>Or edit <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace" id="cfg-file-path">sap_systems.toml</code> by hand and restart the gateway (it lives in the gateway's working directory unless SAP_SYSTEMS_FILE says otherwise — the full path is filled in above by this page).</p>
             </div>
         </details>
     </section>
@@ -353,6 +363,7 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
         var st = S.setup, sys = S.systems;
         var configured = st && st.configured;
         var writable = st && st.writable;
+        if (st && st.config_file) { var cfp = $('cfg-file-path'); if (cfp) cfp.textContent = st.config_file; }
         if (!st) { text.textContent = 'Gateway unreachable'; return; }
         if (!configured) {
             dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
@@ -370,12 +381,22 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
         $('next-card').classList.toggle('hidden', !!configured);
         if (configured) renderSystems();
     }
-    function refresh() {
+    var lastSnapshot = null;
+    function refresh(force) {
         return Promise.all([
             fetch('/api/setup').then(function (r) { return r.json(); }).catch(function () { return null; }),
             fetch('/api/systems').then(function (r) { return r.json(); }).catch(function () { return null; }),
             fetch('/api/settings').then(function (r) { return r.json(); }).catch(function () { return null; })
-        ]).then(function (rs) { S.setup = rs[0]; S.systems = rs[1]; S.settings = rs[2]; render(); renderSettings(); });
+        ]).then(function (rs) {
+            S.setup = rs[0]; S.systems = rs[1]; S.settings = rs[2];
+            // Skip re-render when nothing changed: blind DOM rebuilds flicker,
+            // wipe Test results, interrupt settings-form editing, and re-fire
+            // the per-system config GETs every round.
+            var snap = JSON.stringify([rs[0], rs[1], rs[2]]);
+            if (!force && snap === lastSnapshot) return;
+            lastSnapshot = snap;
+            render(); renderSettings();
+        });
     }
 
     // ---------- system cards ----------
@@ -387,11 +408,26 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
         var um = msg.match(/^目标系统当前不可达.*（(.*)）$/);
         if (um) return 'Target system currently unreachable, please retry later ('
             + um[1].replace(/^连接失败:\s*/, 'connection failed: ') + ')';
+        // 认证熔断：整条重写为英文（保留修复路径里的系统名）
+        var am = msg.match(/^登录被拒（RFC_LOGON_FAILURE）：.*(PUT \/api\/setup\/system\/\S+)/);
+        if (am) return 'Logon rejected (RFC_LOGON_FAILURE): password changed/expired or user locked'
+            + ' — probing paused (canary recheck ~10 min, auto-clears on success).'
+            + ' Fix credentials via ' + am[1] + ' or POST /api/admin/reload.';
+        if (msg.indexOf('OAuth refresh token 已失效') === 0) {
+            var nm = (msg.match(/system\/(\S+?)\/authorize/) || [])[1] || '{name}';
+            return 'OAuth refresh token rejected — re-authorize via POST /api/setup/system/' + nm + '/authorize (browser login)';
+        }
+        if (msg.indexOf('ADT 不可达: ') === 0) return 'ADT unreachable: ' + msg.slice('ADT 不可达: '.length)
+            .replace('OAuth authorization_code 形态：refresh token 被 XSUAA 拒收', 'OAuth authorization_code: refresh token rejected by XSUAA')
+            .replace('。重新授权：POST', '. Re-authorize: POST')
+            .replace('（浏览器打开 authorize_url 完成登录）', ' (open authorize_url in a browser to log in)');
         return msg; // RFC 错误本身是英文
     }
 
     function statusBadge(s) {
         if (s.quarantined) return '<span class="badge bg-red-100 text-red-700">quarantined · SYSID conflict</span>';
+        if (s.auth_failed) return '<span class="badge bg-red-100 text-red-700" title="Connect rejected (RFC_LOGON_FAILURE): password changed/expired or user locked — probing dropped to a canary (~10 min); fix credentials and hit Reload to recover immediately">auth denied</span>';
+        if (s.needs_reauth) return '<span class="badge bg-amber-100 text-amber-700">OAuth authorize pending</span>';
         if (s.connected) return '<span class="badge bg-green-100 text-green-700">connected</span>' + (s.sysid ? ' <span class="badge bg-surface-container-high text-on-surface-variant">' + s.sysid + '</span>' : '');
         if (s.connect_error) return '<span class="badge bg-amber-100 text-amber-700" title="' + String(s.connect_error).replace(/"/g, '&quot;') + '">unreachable</span>';
         return '<span class="badge bg-surface-container-high text-on-surface-variant">not connected yet</span>';
@@ -413,19 +449,21 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
                     '<button class="btn btn-ghost" data-act="edit">Edit</button>';
             }
             card.innerHTML =
-                '<div class="flex items-center justify-between mb-2">' +
-                    '<div class="flex items-center gap-2">' +
+                '<div class="flex flex-wrap items-center justify-between gap-y-1 mb-2">' +
+                    '<div class="flex flex-wrap items-center gap-2">' +
                         '<span class="font-bold text-[16px] text-on-background" style="font-family:\'Space Grotesk\',sans-serif">' + (s.default ? '★ ' : '') + s.name + '</span>' +
                         statusBadge(s) +
                         (s.read_only ? ' <span class="badge bg-surface-container-high text-on-surface-variant">read-only</span>' : '') +
                         (s.adt ? ' <span class="badge bg-surface-container-high text-on-surface-variant">adt</span>' : '') +
                     '</div>' +
                     '<div class="flex items-center gap-2">' +
-                        '<button class="btn btn-ghost" data-act="test">Test</button><button class="btn btn-ghost" data-act="reload">Reload</button>' + actions +
+                        '<button class="btn btn-ghost" data-act="test" title="' + (s.auth === 'adt-only' ? 'ADT-only system: tests the ADT channel only (discovery)' : 'RFC_PING + ADT discovery (concurrent when ADT is configured)') + '">' + (s.auth === 'adt-only' ? 'Test ADT' : 'Test') + '</button><button class="btn btn-ghost" data-act="reload">Reload</button>' + actions +
                         (writable ? '<button class="btn btn-danger" data-act="delete">Delete</button>' : '') +
                     '</div>' +
                 '</div>' +
-                '<div class="text-[12px] text-on-surface-variant" data-role="meta">' + (s.connect_error ? probeErrText(String(s.connect_error)) : '') + '</div>' +
+                '<div class="text-[12px] text-on-surface-variant" data-role="meta">' + (s.needs_reauth
+                    ? 'OAuth refresh token rejected by XSUAA — click Re-authorize below to log in and recover.'
+                    : (s.connect_error ? probeErrText(String(s.connect_error)) : '')) + '</div>' +
                 '<div class="text-[12px] mt-1" data-role="test"></div>' +
                 '<div class="text-[12px] mt-1" data-role="oauth"></div>';
             card.querySelectorAll('button[data-act]').forEach(function (b) {
@@ -437,6 +475,7 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
                     if (!res.ok || !res.json) return;
                     var j = res.json;
                     var bits = [];
+                    if (s.auth && s.auth !== 'adt-only') bits.push(s.auth);
                     if (j.ashost) bits.push(j.ashost + (j.sysnr ? ':' + j.sysnr : ''));
                     if (j.client) bits.push('client ' + j.client);
                     if (j.user) bits.push('user ' + j.user);
@@ -448,13 +487,15 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
                     // OAuth authorization_code 系统：授权状态行 + 浏览器授权按钮
                     if (j.oauth && j.oauth.grant === 'authorization_code') {
                         var os = card.querySelector('[data-role="oauth"]');
-                        if (j.oauth.authorized) {
+                        // authorized=true 但 needs_reauth=true = refresh token 已死——
+                        // 必须仍给按钮（「重新授权」），否则用户没有入口恢复
+                        if (j.oauth.authorized && !j.oauth.needs_reauth) {
                             os.innerHTML = '<span class="badge bg-green-100 text-green-700">oauth authorized' +
                                 (j.oauth.user ? ' as ' + String(j.oauth.user).replace(/</g, '&lt;') : '') + '</span>';
                         } else {
                             var b = document.createElement('button');
                             b.className = 'btn btn-ghost';
-                            b.textContent = 'Authorize (browser login)';
+                            b.textContent = j.oauth.needs_reauth ? 'Re-authorize (browser login)' : 'Authorize (browser login)';
                             b.addEventListener('click', function () { act('authorize', s.name); });
                             os.appendChild(b);
                         }
@@ -480,6 +521,10 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
         if (name === 'edit') return openEdit(system);
         if (name === 'authorize') {
             var oslot = findOauthSlot(system);
+            // 重授权场景（token 已死但 authorized=true）：完成判定要看 needs_reauth
+            // 是否被授权回调清除，单看 authorized 会立刻误报成功
+            var sysCard = ((S.systems && S.systems.systems) || []).filter(function (x) { return x.name === system; })[0];
+            var wasReauth = !!(sysCard && sysCard.needs_reauth);
             return api('POST', '/api/setup/system/' + encodeURIComponent(system) + '/authorize').then(function (res) {
                 if (!res.ok || !res.json || !res.json.authorize_url) {
                     if (oslot) oslot.innerHTML = '<span class="badge bg-red-100 text-red-700">Authorize failed: ' + String(errMsg(res, 'HTTP ' + res.status)).slice(0, 140) + '</span>';
@@ -491,7 +536,8 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
                 var timer = setInterval(function () {
                     api('GET', '/api/setup/system/' + encodeURIComponent(system)).then(function (r) {
                         if (!r.ok || !r.json) { clearInterval(timer); return; }
-                        if (r.json.oauth && r.json.oauth.authorized) {
+                        var o = r.json.oauth || {};
+                        if (o.authorized && (!wasReauth || o.needs_reauth === false)) {
                             clearInterval(timer);
                             refresh();
                         } else if (Date.now() > deadline) {
@@ -547,6 +593,10 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
     function testSystem(name) {
         var slotEl = findCardSlot(name);
         if (!slotEl) return;
+        // Decide the channel BEFORE testing: ADT-only systems have no RFC — a
+        // failure must read "ADT unreachable", never "RFC unreachable".
+        var sysCard = ((S.systems && S.systems.systems) || []).filter(function (x) { return x.name === name; })[0];
+        var adtOnly = !!(sysCard && sysCard.auth === 'adt-only');
         slotEl.innerHTML = '<span class="text-on-surface-variant">Testing…</span>';
         fetch('/api/s/' + encodeURIComponent(name) + '/ready').then(function (r) {
             return r.text().then(function (t) {
@@ -554,14 +604,26 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
                 return { ok: r.ok, status: r.status, json: j };
             });
         }).then(function (res) {
-            // ADT-only 系统（BTP/ABAP Cloud）：/ready 探的是 ADT（discovery GET），
-            // 没有 RFC_PING 这回事——按响应的 sap 字段区分文案
-            var okBadge = res.json && res.json.sap === 'adt'
-                ? '<span class="badge bg-green-100 text-green-700">ADT reachable (discovery ok)</span>'
-                : '<span class="badge bg-green-100 text-green-700">SAP reachable (RFC_PING ok)</span>';
-            slotEl.innerHTML = res.ok
-                ? okBadge
-                : '<span class="badge bg-red-100 text-red-700">unreachable: ' + String(errMsg(res, 'HTTP ' + res.status)).slice(0, 160) + '</span>';
+            var j = res.json || {};
+            var err = String(errMsg(res, 'HTTP ' + res.status));
+            var parts = [];
+            // Primary channel: ADT-only, or whatever the response self-reports (sap=adt)
+            if (adtOnly || j.sap === 'adt') {
+                parts.push(res.ok
+                    ? '<span class="badge bg-green-100 text-green-700">ADT reachable (discovery ok)</span>'
+                    : '<span class="badge bg-red-100 text-red-700">ADT unreachable: ' + err.slice(0, 120) + '</span>');
+            } else {
+                parts.push(res.ok
+                    ? '<span class="badge bg-green-100 text-green-700">RFC ok</span>'
+                    : '<span class="badge bg-red-100 text-red-700">RFC unreachable: ' + err.slice(0, 120) + '</span>');
+            }
+            // ADT side channel (RFC systems only — /ready pings both when configured)
+            if (!adtOnly) {
+                if (j.adt && j.adt.status === 'ok') parts.push('<span class="badge bg-green-100 text-green-700">ADT ok</span>');
+                else if (j.adt && j.adt.status === 'timeout') parts.push('<span class="badge bg-amber-100 text-amber-700">ADT timeout (5s)</span>');
+                else if (j.adt && j.adt.status) parts.push('<span class="badge bg-amber-100 text-amber-700" title="' + String(j.adt.message || '').replace(/"/g, '&quot;') + '">ADT unreachable</span>');
+            }
+            slotEl.innerHTML = parts.join(' ');
         });
     }
 
@@ -824,8 +886,12 @@ FYI: your full working documentation is at {{ORIGIN}}/agents.md (read it if you 
     $('restart-btn').addEventListener('click', restartGateway);
 
     // ---------- boot + polling ----------
-    refresh();
-    setInterval(refresh, 10000);
+    // Poll only while the page is visible (zero requests from background tabs);
+    // re-fetch immediately when the tab becomes visible / window regains focus.
+    refresh(true);
+    setInterval(function () { if (!document.hidden) refresh(false); }, 10000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(false); });
+    window.addEventListener('focus', function () { refresh(false); });
 })();
 </script>
 </body>

@@ -22,6 +22,7 @@
 
 use crate::config::AppConfig;
 use crate::error::RfcError;
+use crate::ffi::RFC_LOGON_FAILURE;
 use crate::pool::RfcConnectionPool;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -934,6 +935,12 @@ pub struct SystemHandle {
     probe_fails: AtomicU64,
     /// 探测退避：上次尝试时刻（[`probe_due`] 用它计算退避期是否已满）。
     probe_last_at: std::sync::RwLock<Option<std::time::Instant>>,
+    /// 认证熔断：连续建连被拒（`RFC_LOGON_FAILURE`）轮数；成功复位。
+    auth_fails: AtomicU64,
+    /// 认证熔断标记：连续 ≥ [`AUTH_BREAKER_AFTER`] 轮建连被拒后置位——
+    /// 周期探测转入金丝雀（[`AUTH_CANARY_MULT`] 周期一次），防反复失败登录
+    /// 触发 SAP 端锁号；成功金丝雀/`reload()`/`make_handle`（改配置）复位。
+    auth_failed: AtomicBool,
     /// OAuth refresh token 失效标记（[`Self::needs_reauth`]，authorize 回调复位）
     needs_reauth: AtomicBool,
 }
@@ -994,6 +1001,8 @@ impl SystemHandle {
             sap_info_err: tokio::sync::RwLock::new(None),
             probe_fails: AtomicU64::new(0),
             probe_last_at: std::sync::RwLock::new(None),
+            auth_fails: AtomicU64::new(0),
+            auth_failed: AtomicBool::new(false),
             needs_reauth: AtomicBool::new(false),
         }
     }
@@ -1016,6 +1025,15 @@ impl SystemHandle {
     /// 注意：只影响运行时状态，不重读 `.env` / `sap_systems.toml`。
     /// 改配置（监听地址、API key、连接参数）仍需进程重启。
     pub fn reload(&self, extra_funcs: &[String]) -> ReloadReport {
+        // 手动 reload =「我改好了凭据，确认一下」（管理员通道）：认证熔断
+        // 立即解除，下一轮探测按正常节奏验证；金丝雀等待期作废。
+        self.auth_fails.store(0, Ordering::SeqCst);
+        if self.auth_failed.swap(false, Ordering::SeqCst) {
+            tracing::info!(
+                system = %self.name,
+                "reload 清除认证熔断标记——下一轮探测按正常节奏验证凭据"
+            );
+        }
         let connections_closed = self.pool.reload();
         let cleared = self.meta.clear_all();
         let crate::metadata::ClearedMetadata {
@@ -1087,6 +1105,44 @@ impl SystemHandle {
     /// 修复通道写在 `connect_error`；重新授权完成（authorize 回调）即复位。
     pub fn needs_reauth(&self) -> bool {
         self.needs_reauth.load(Ordering::SeqCst)
+    }
+
+    /// 认证熔断是否打开（`/api/systems` 卡片的 `auth_failed` 字段）。
+    pub fn auth_failed(&self) -> bool {
+        self.auth_failed.load(Ordering::SeqCst)
+    }
+
+    /// 探测一轮认证失败（建连 `RFC_LOGON_FAILURE`）：计数 +1，连续达到
+    /// [`AUTH_BREAKER_AFTER`] 轮时打开熔断——只 warn 一次，之后静默。
+    fn probe_record_auth_failure(&self) {
+        let fails = self.auth_fails.fetch_add(1, Ordering::SeqCst) + 1;
+        match fails {
+            1 => tracing::warn!(
+                system = %self.name,
+                "建连被拒（RFC_LOGON_FAILURE）：密码已改/过期或用户被锁？再连续一轮将打开认证熔断（探测转金丝雀）"
+            ),
+            f if f == AUTH_BREAKER_AFTER => {
+                self.auth_failed.store(true, Ordering::SeqCst);
+                tracing::warn!(
+                    system = %self.name,
+                    "连续 {} 轮建连被拒（RFC_LOGON_FAILURE）：认证熔断打开——周期探测转入金丝雀（每 {} 个周期一次），业务调用不受影响；凭据改好后 PUT /api/setup/system/{0} 或 POST /api/admin/reload 立即恢复，金丝雀成功也会自动解除",
+                    f,
+                    AUTH_CANARY_MULT
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// 探测成功（或金丝雀确认恢复）：清计数、关熔断。
+    fn probe_record_auth_success(&self) {
+        self.auth_fails.store(0, Ordering::SeqCst);
+        if self.auth_failed.swap(false, Ordering::SeqCst) {
+            tracing::info!(
+                system = %self.name,
+                "认证恢复：金丝雀建连成功，熔断解除，探测恢复正常节奏"
+            );
+        }
     }
 
     pub fn set_needs_reauth(&self, v: bool) {
@@ -1478,6 +1534,8 @@ pub(crate) fn make_handle(spec: &SystemSpec, cfg: &AppConfig) -> Arc<SystemHandl
         sap_info_err: tokio::sync::RwLock::new(None),
         probe_fails: AtomicU64::new(0),
         probe_last_at: std::sync::RwLock::new(None),
+        auth_fails: AtomicU64::new(0),
+        auth_failed: AtomicBool::new(false),
         needs_reauth: AtomicBool::new(false),
     })
 }
@@ -1524,6 +1582,15 @@ const PROBE_BACKOFF_AFTER: u64 = 3;
 /// 探测退避封顶倍数：最长退到 `interval × 10`（60s 间隔 = 最长 10 分钟）。
 /// 恢复检测变慢是接受的代价——业务调用本就按需建连，不受影响。
 const PROBE_BACKOFF_MAX_MULT: u64 = 10;
+/// 认证熔断阈值：连续 N 轮探测在建连阶段被拒（`RFC_LOGON_FAILURE`——密码
+/// 已改/过期、用户被锁；SAP 暖机窗口的 license 未就绪也报此码）→ 熔断。
+/// 取 2：单轮瞬态抖动（SAP 正在重启）不误标；2 轮 ≈ 6 次失败登录后静默，
+/// 远低于反复敲到 `login/fails_to_user_lock` 锁号的程度。业务调用不熔断
+/// （人为发起，每轮至多 3 次建连）。
+const AUTH_BREAKER_AFTER: u64 = 2;
+/// 熔断后的金丝雀周期倍数：探测降为每 `interval × AUTH_CANARY_MULT` 一次
+/// （60s = 10 分钟），凭据改好/暖机结束后金丝雀成功即自动解除。
+const AUTH_CANARY_MULT: u64 = 10;
 
 /// 该系统这轮周期探测是否到期（[`probe_due_all`] 的过滤器）。
 ///
@@ -1531,6 +1598,17 @@ const PROBE_BACKOFF_MAX_MULT: u64 = 10;
 /// 之后按 `2^(fails-AFTER)` 个周期退避，封顶 [`PROBE_BACKOFF_MAX_MULT`] 倍。
 /// 任何锁中毒/无记录时刻都视为到期（宁可多探一次，不漏状态刷新）。
 fn probe_due(sys: &SystemHandle, interval: Duration) -> bool {
+    // 认证熔断中：跳过常规节奏（含指数退避），只按金丝雀周期复测——
+    // 防止对"凭据被拒"的系统每轮都产生失败登录（SAP 端会计数、会锁号）。
+    if sys.auth_failed.load(Ordering::SeqCst) {
+        let last = sys
+            .probe_last_at
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or_else(std::time::Instant::now);
+        return last.elapsed() >= interval * (AUTH_CANARY_MULT as u32);
+    }
     let fails = sys.probe_fails.load(Ordering::SeqCst);
     if fails <= PROBE_BACKOFF_AFTER {
         return true;
@@ -1647,15 +1725,28 @@ pub async fn probe_system(sys: Arc<SystemHandle>) {
                 );
                 sys.probe_fails.store(0, Ordering::SeqCst);
             }
+            sys.probe_record_auth_success();
             sys.set_connect_error(None);
         }
         Ok(Ok(Err(e))) => {
-            tracing::warn!(
-                system = %sys.name,
-                msg = %e.message,
-                "系统暂不可达（不影响网关监听；探测任务与调用期都会按需重试）"
-            );
-            sys.set_connect_error(Some(e.message));
+            if e.code == RFC_LOGON_FAILURE {
+                // 建连被拒 = 凭据在 SAP 端真实失败（改密/过期/被锁；暖机
+                // license 窗口也报此码）——每次都是会计数的失败登录。计数
+                // 熔断，connect_error 指明恢复通道；probe_fails 照常累计
+                // （熔断打开后 probe_due 走金丝雀分支，退避表被覆盖）。
+                sys.probe_record_auth_failure();
+                sys.set_connect_error(Some(format!(
+                    "登录被拒（RFC_LOGON_FAILURE）：密码已改/过期或用户被锁？已暂停周期探测（每 {} 个周期金丝雀复测，成功自动解除）；改好凭据后 PUT /api/setup/system/{0} 或 POST /api/admin/reload 立即恢复",
+                    AUTH_CANARY_MULT
+                )));
+            } else {
+                tracing::warn!(
+                    system = %sys.name,
+                    msg = %e.message,
+                    "系统暂不可达（不影响网关监听；探测任务与调用期都会按需重试）"
+                );
+                sys.set_connect_error(Some(e.message));
+            }
             probe_record_failure(&sys);
         }
         Ok(Err(join)) => {
@@ -2122,6 +2213,38 @@ ashost = "h"
         sys.probe_fails.store(0, Ordering::SeqCst);
         *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
         assert!(probe_due(&sys, interval), "复位后应到期");
+    }
+
+    #[test]
+    fn auth_breaker_canary_schedule() {
+        let interval = Duration::from_secs(60);
+        let sys = mk_handle("t-auth", "host-auth");
+        // 第 1 轮被拒：只计数，不熔断，探测走常规节奏
+        sys.probe_record_auth_failure();
+        assert!(!sys.auth_failed(), "单轮被拒不应熔断");
+        assert!(probe_due(&sys, interval), "未熔断时仍按常规节奏到期");
+        // 第 2 轮 → 熔断打开
+        sys.probe_record_auth_failure();
+        assert!(sys.auth_failed(), "连续 2 轮应熔断");
+        // 熔断中：金丝雀周期（×10）内跳过，期满复测——退避表被金丝雀覆盖
+        *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
+        assert!(!probe_due(&sys, interval), "金丝雀周期内应跳过");
+        *sys.probe_last_at.write().unwrap() =
+            Some(std::time::Instant::now() - Duration::from_secs(60 * AUTH_CANARY_MULT + 1));
+        assert!(probe_due(&sys, interval), "金丝雀期满应复测");
+        // 金丝雀成功 → 自动解除：计数清零、恢复正常节奏
+        sys.probe_record_auth_success();
+        assert!(!sys.auth_failed());
+        assert_eq!(sys.auth_fails.load(Ordering::SeqCst), 0);
+        *sys.probe_last_at.write().unwrap() = Some(std::time::Instant::now());
+        assert!(probe_due(&sys, interval), "解除后恢复每轮探测");
+        // 管理员通道：reload 立即清除熔断（「我改好了凭据，确认一下」）
+        sys.probe_record_auth_failure();
+        sys.probe_record_auth_failure();
+        assert!(sys.auth_failed());
+        sys.reload(&[]);
+        assert!(!sys.auth_failed(), "reload 应清除认证熔断");
+        assert_eq!(sys.auth_fails.load(Ordering::SeqCst), 0);
     }
 
     #[test]

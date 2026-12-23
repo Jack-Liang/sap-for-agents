@@ -158,10 +158,10 @@ tailwind.config = {
                 <span class="text-on-surface-variant/50">/</span>
                 <a href="/?lang=zh" class="text-on-surface-variant hover:text-primary transition-colors">中文</a>
             </div>
-            <div class="flex items-center gap-xs px-sm py-xs bg-surface-container-high rounded-full" title="Probes /ready periodically">
+            <a href="/setup" class="flex items-center gap-xs px-sm py-xs bg-surface-container-high hover:bg-surface-container-highest transition-colors rounded-full" title="Gateway liveness (probes /ready) — click to open the setup console for per-system details">
                 <span id="status-dot" class="w-2 h-2 rounded-full bg-surface-container-highest"></span>
                 <span id="status-text" class="font-code-sm text-code-sm text-on-surface-variant">Checking…</span>
-            </div>
+            </a>
         </div>
     </div>
 </nav>
@@ -181,7 +181,7 @@ tailwind.config = {
 
         <!-- Connection status panel: shown when the gateway is up but SAP system(s) are unreachable.
              Gateway always starts (all systems connect lazily) — this is the degraded-state notice. -->
-        <div id="conn-banner" class="w-full md:w-[340px] md:shrink-0 p-md rounded-xl border" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
+        <a id="conn-banner" href="/setup" title="Click to open the setup console and fix degraded systems" class="block w-full md:w-[340px] md:shrink-0 p-md rounded-xl border hover:brightness-95 transition-all" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
             <div class="flex items-center gap-md">
                 <span class="material-symbols-outlined" style="color:#b26a00" aria-hidden="true">cloud_off</span>
                 <div class="min-w-0">
@@ -189,7 +189,7 @@ tailwind.config = {
                     <div id="conn-banner-body" class="font-body-sm text-body-sm mt-xs" style="color:#b26a00"></div>
                 </div>
             </div>
-        </div>
+        </a>
     </section>
 
     <!-- Auth banner: shown only when SAP_API_KEY is set (display injected by backend) -->
@@ -545,7 +545,7 @@ async function refreshStatus() {
         if (sys && sys.count === 0) {
             dot.className = 'w-2 h-2 rounded-full bg-amber-500';
             txt.textContent = 'No SAP system configured';
-            showBanner(true, 'No SAP system configured', 'Open <a class="underline" href="/setup">/setup</a> for guided setup');
+            showBanner(true, 'No SAP system configured', 'Click this banner to open <span class="underline font-semibold">/setup</span> for guided setup');
             return;
         }
         if (bad.length) {

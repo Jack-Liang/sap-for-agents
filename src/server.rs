@@ -578,6 +578,10 @@ async fn systems_handler(
                 // OAuth refresh token 已失效（ADT-only 系统，v0.25 优化）：
                 // true = 探测已静默，走 authorize 流程恢复
                 "needs_reauth": s.needs_reauth(),
+                // RFC 认证熔断（v0.28）：连续建连被拒（RFC_LOGON_FAILURE）后
+                // 探测转金丝雀（每 10 个周期复测，成功自动解除）——防反复失败
+                // 登录触发 SAP 端锁号；业务调用不受影响
+                "auth_failed": s.auth_failed(),
                 // 连接状态（探测任务维护，60s 刷新）：connected=false 时看
                 // connect_error——所有系统惰性连接，这里就是「异常说明」的出处
                 "connected": s.connected(),
@@ -838,11 +842,14 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
     // ADT-only 系统（BTP/ABAP Cloud，无 RFC）：探针改打轻量 ADT 请求——
     // RFC_PING 对它永远失败，readiness 只能反映"没有 RFC"这个恒真事实。
     if sap.arc().adt_only {
+        // 失败响应同样带 sap:"adt"——调用方（配置台「测试」按钮）能从响应
+        // 本身分辨通道，不会把 ADT-only 系统误标成"RFC 不可达"
         return match sap.arc().adt.as_ref() {
             None => (
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({
                     "status": "unavailable",
+                    "sap": "adt",
                     "message": "ADT-only 系统缺少 ADT 端点（配置异常）",
                 })),
             )
@@ -857,6 +864,7 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
                     axum::http::StatusCode::SERVICE_UNAVAILABLE,
                     Json(serde_json::json!({
                         "status": "unavailable",
+                        "sap": "adt",
                         "code": e.code,
                         "message": e.message,
                     })),
@@ -866,6 +874,7 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
                     axum::http::StatusCode::SERVICE_UNAVAILABLE,
                     Json(serde_json::json!({
                         "status": "timeout",
+                        "sap": "adt",
                         "timeout_ms": READY_TIMEOUT.as_millis() as u64,
                     })),
                 )
@@ -874,13 +883,35 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
         };
     }
 
-    let ping =
-        tokio::time::timeout(READY_TIMEOUT, run_blocking(sap.arc(), |conn| conn.ping())).await;
+    // RFC + ADT 双通道并发探测（v0.28）：「测试」按钮一次回答两条通道——
+    // RFC 通而 ADT 断是常见组合态（ICF 服务未激活 / base_url 配错 / OAuth
+    // 失效）。ADT 结果只附在 JSON 的 adt 字段里，不影响状态码——/ready 的
+    // 负载均衡语义仍以 RFC 主通道为准。
+    let adt_ep = sap.arc().adt.clone();
+    let adt_ping = async move {
+        match adt_ep.as_ref() {
+            None => None,
+            Some(adt) => Some(tokio::time::timeout(READY_TIMEOUT, adt.ping()).await),
+        }
+    };
+    let (ping, adt_res) = tokio::join!(
+        tokio::time::timeout(READY_TIMEOUT, run_blocking(sap.arc(), |conn| conn.ping())),
+        adt_ping,
+    );
+    let adt_json = match adt_res {
+        None => serde_json::Value::Null,
+        Some(Ok(Ok(()))) => serde_json::json!({ "status": "ok" }),
+        Some(Ok(Err(e))) => serde_json::json!({ "status": "unavailable", "message": e.message }),
+        Some(Err(_)) => serde_json::json!({
+            "status": "timeout",
+            "timeout_ms": READY_TIMEOUT.as_millis() as u64,
+        }),
+    };
 
     match ping {
         Ok(Ok(())) => (
             axum::http::StatusCode::OK,
-            Json(serde_json::json!({ "status": "ready", "sap": "ok" })),
+            Json(serde_json::json!({ "status": "ready", "sap": "ok", "adt": adt_json })),
         ),
         Ok(Err(e)) => (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -888,6 +919,7 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
                 "status": "unavailable",
                 "code": e.code,
                 "message": e.message,
+                "adt": adt_json,
             })),
         ),
         Err(_elapsed) => (
@@ -895,6 +927,7 @@ async fn ready_handler(sap: Sap) -> axum::response::Response {
             Json(serde_json::json!({
                 "status": "timeout",
                 "timeout_ms": READY_TIMEOUT.as_millis() as u64,
+                "adt": adt_json,
             })),
         ),
     }

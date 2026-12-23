@@ -150,7 +150,10 @@ pub(crate) fn admin_write_gate(
         return Err(RfcError {
             code: -1,
             status: 403,
-            message: "引导式配置已禁用（SAP_SETUP=off）：请手工编辑 sap_systems.toml 后重启".into(),
+            message: format!(
+                "引导式配置已禁用（SAP_SETUP=off）：请手工编辑 {} 后重启",
+                state.cfg().systems_file_abs().display()
+            ),
             key: "SETUP_DISABLED".into(),
         });
     }
@@ -214,8 +217,8 @@ pub async fn status_handler(
         "default": state.default().map(|d| d.name.clone()),
         "systems_count": names.len(),
         "systems": names,
-        "config_file": cfg.systems_file.display().to_string(),
-        "config_file_exists": cfg.systems_file.exists(),
+        "config_file": cfg.systems_file_abs().display().to_string(),
+        "config_file_exists": cfg.systems_file_abs().exists(),
         // 环境变量合成路径提示：toml 首写时 env 系统会一并写入（见模块注释）
         "env_synth_will_be_persisted": crate::systems::synth_env_spec(cfg).is_some(),
         "writable": writable,
@@ -478,7 +481,7 @@ pub async fn add_handler(
                 "系统名 '{}' 已存在（可用: {}）。换一个名字，或手工编辑 {} 后重启",
                 spec.name,
                 state.names().join(", "),
-                state.cfg().systems_file.display()
+                state.cfg().systems_file_abs().display()
             ),
             key: "SETUP_NAME_EXISTS".into(),
         });
@@ -1293,20 +1296,134 @@ pub struct CallbackQuery {
     error_description: Option<String>,
 }
 
-const CALLBACK_OK_HTML: &str = r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>授权完成</title>
-<style>body{background:#fff;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh}
-.card{text-align:center}.ok{font-size:48px}.t{font-size:20px;color:#333;margin:12px 0}.s{font-size:13px;color:#888}</style></head>
-<body><div class="card"><div class="ok">✅</div><div class="t">授权完成，可以关闭此窗口</div>
-<div class="s">refresh token 已保存——网关将自动续期，无需再次登录</div></div></body></html>"#;
+/// OAuth 回调落地页（双语并列：回调由 XSUAA 重定向发起，Accept-Language
+/// 不可控——中文主行 + 英文副行对所有访客都可读）。视觉与首页/配置台同一
+/// 设计语言：蓝图网格 + 渐变光晕 + 毛玻璃卡片 + Space Grotesk。
+/// `detail`/`user` 是外部输入（XSUAA 回传/令牌元数据），一律转义后再进 HTML。
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
 
-fn callback_error_html(detail: &str, hint: &str) -> String {
+fn callback_page_shell(
+    icon_cls: &str,
+    icon_svg: &str,
+    title_zh: &str,
+    sub: &str,
+    body: &str,
+) -> String {
+    let title_all = if icon_cls == "ok" {
+        "授权完成 · Authorized"
+    } else {
+        "授权失败 · Failed"
+    };
     format!(
-        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>授权失败</title>
-<style>body{{background:#fff;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh}}
-.card{{text-align:center;max-width:560px;padding:24px}}.err{{font-size:48px}}.t{{font-size:20px;color:#333;margin:12px 0}}
-.d{{font-size:14px;color:#a00;margin:8px 0}}.s{{font-size:13px;color:#888}}</style></head>
-<body><div class="card"><div class="err">❌</div><div class="t">授权失败</div>
-<div class="d">{detail}</div><div class="s">{hint}</div></div></body></html>"#
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title_all}</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet"/>
+<style>
+*{{box-sizing:border-box;margin:0}}
+body{{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
+  background-color:#f7f9fb;
+  background-image:
+    radial-gradient(circle at 15% 10%, rgba(6,182,212,.10) 0%, transparent 40%),
+    radial-gradient(circle at 85% 90%, rgba(156,72,234,.10) 0%, transparent 40%),
+    linear-gradient(to bottom, rgba(109,121,125,.06) 1px, transparent 1px),
+    linear-gradient(to right, rgba(109,121,125,.06) 1px, transparent 1px);
+  background-size:auto,auto,24px 24px,24px 24px;
+  font-family:'Space Grotesk',-apple-system,'Segoe UI',sans-serif;color:#191c1e}}
+.card{{width:100%;max-width:430px;background:rgba(255,255,255,.85);backdrop-filter:blur(16px);
+  border:1px solid rgba(226,232,240,.6);border-radius:10px;padding:36px 32px;text-align:center;
+  box-shadow:0 8px 30px rgba(25,28,30,.06)}}
+.icon{{width:60px;height:60px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px}}
+.icon.ok{{background:#e6f4ea}}.icon.err{{background:#fdecea}}
+h1{{font-size:21px;font-weight:700;letter-spacing:-.01em}}
+.sub{{font-size:13px;color:#6d797d;margin-top:6px}}
+.meta{{margin-top:20px;background:#f2f4f6;border-radius:8px;padding:12px 14px;text-align:left;
+  font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;color:#3d494c}}
+.row{{display:flex;justify-content:space-between;gap:12px;padding:3px 0}}
+.row span{{color:#6d797d;white-space:nowrap}}
+.row b{{font-weight:700;color:#191c1e;word-break:break-all;text-align:right}}
+.detail{{margin-top:20px;background:#fdecea;border:1px solid #f3b4b4;border-radius:8px;padding:12px 14px;text-align:left;
+  font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.6;color:#8a1a1a;word-break:break-all}}
+.hint{{margin-top:12px;background:#f2f4f6;border-radius:8px;padding:12px 14px;text-align:left;
+  font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.6;color:#6d797d;word-break:break-all}}
+.btns{{margin-top:22px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}}
+.btn{{display:inline-block;padding:8px 18px;border-radius:6px;font-size:13px;font-weight:700;cursor:pointer;text-decoration:none;
+  font-family:'JetBrains Mono',monospace;transition:opacity .15s,background .15s;border:1px solid transparent}}
+.btn-primary{{background:#00687a;color:#fff;border-color:#00687a}}.btn-primary:hover{{opacity:.9}}
+.btn-ghost{{background:#fff;color:#00687a;border-color:rgba(188,201,205,.8)}}.btn-ghost:hover{{background:#eceef0}}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="icon {icon_cls}">{icon_svg}</div>
+  <h1>{title_zh}</h1>
+  <div class="sub">{sub}</div>
+  {body}
+</div>
+</body>
+</html>"#
+    )
+}
+
+/// 授权成功页：展示系统名与用户（来自令牌元数据），提供关窗与配置台入口。
+fn callback_ok_html(system: &str, user: Option<&str>) -> String {
+    let icon = r##"<svg viewBox="0 0 24 24" width="30" height="30"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="#2e7d32" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+    let user_row = user
+        .map(|u| {
+            format!(
+                r#"<div class="row"><span>用户 User</span><b>{}</b></div>"#,
+                esc_html(u)
+            )
+        })
+        .unwrap_or_default();
+    let body = format!(
+        r#"<div class="meta">
+  <div class="row"><span>系统 System</span><b>{sys}</b></div>
+  {user_row}
+  <div class="row"><span>refresh token</span><b>已保存 · stored</b></div>
+</div>
+<div class="btns">
+  <button class="btn btn-primary" onclick="window.close()">关闭窗口 Close</button>
+  <a class="btn btn-ghost" href="/setup">打开配置台 Console →</a>
+</div>"#,
+        sys = esc_html(system),
+        user_row = user_row
+    );
+    callback_page_shell(
+        "ok",
+        icon,
+        "授权完成，可以关闭此窗口",
+        "Authorization complete — the gateway renews the token automatically, no further login needed",
+        &body,
+    )
+}
+
+/// 授权失败页：详情与兜底路径（外部输入转义，见 esc_html 注释）。
+fn callback_error_html(detail: &str, hint: &str) -> String {
+    let icon = r##"<svg viewBox="0 0 24 24" width="30" height="30"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="#ba1a1a" stroke-width="2.6" stroke-linecap="round"/></svg>"##;
+    let body = format!(
+        r#"<div class="detail">{detail}</div>
+<div class="hint">{hint}</div>
+<div class="btns">
+  <a class="btn btn-ghost" href="/setup">打开配置台 Open console →</a>
+</div>"#,
+        detail = esc_html(detail),
+        hint = esc_html(hint)
+    );
+    callback_page_shell(
+        "err",
+        icon,
+        "授权失败",
+        "Authorization failed — check the details below and retry",
+        &body,
     )
 }
 
@@ -1363,7 +1480,8 @@ pub async fn oauth_callback_handler(
     {
         Ok(_) => {
             tracing::info!(system = %flow.system, "OAuth 回调授权成功");
-            axum::response::Html(CALLBACK_OK_HTML.to_string())
+            let user = crate::oauth_state::entry_info(&flow.system).and_then(|(u, _)| u);
+            axum::response::Html(callback_ok_html(&flow.system, user.as_deref()))
         }
         Err(e) => fail(&format!("{}（{}）", e.message, e.key)),
     }
@@ -1460,9 +1578,16 @@ fn system_raw_json(
         let grant = o.grant.as_deref().unwrap_or("client_credentials").trim();
         if grant == "authorization_code" {
             let (user, at) = crate::oauth_state::entry_info(name).unwrap_or((None, None));
+            // 运行态静默标记（refresh token 被 XSUAA 拒收后置位）——页面据此
+            // 区分「已授权」与「已授权但 token 失效需重授权」，轮询以此判定完成
+            let needs_reauth = state
+                .resolve(name)
+                .map(|h| h.needs_reauth())
+                .unwrap_or(false);
             serde_json::json!({
                 "grant": "authorization_code",
                 "authorized": crate::oauth_state::entry_info(name).is_some(),
+                "needs_reauth": needs_reauth,
                 "user": user,
                 "authorized_at": at,
                 "authorize_hint": "POST /api/setup/system/{name}/authorize",
@@ -1567,7 +1692,9 @@ fn write_system_to_toml(
     let mut out = String::new();
     if !file_existed {
         out.push_str("# sap_systems.toml —— sap-for-agents 多系统配置\n");
-        out.push_str("# 由 setup API 生成（POST /api/setup/system）；手工编辑后重启网关生效。\n");
+        out.push_str(
+            "# 由 setup API 生成（POST /api/setup/system）；手工编辑本文件后重启网关生效。\n",
+        );
         out.push_str("# 字段说明见 sap_systems.toml.example 或 README。\n\n");
     }
     let body = toml::to_string_pretty(&root).map_err(|e| format!("序列化失败: {}", e))?;
