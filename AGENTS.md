@@ -92,7 +92,73 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Per-system login: SSO2 / SNC / ADT mTLS+OAuth2 / auth plugin | `auth.*` / `adt.*` blocks in `sap_systems.toml` (see §13) |
 | **Browser-authorize** a BTP trial oauth system (authorization_code → refresh token, v0.23) | `POST /api/setup/system/{name}/authorize` |
 | **abapGit repo lifecycle** (register/list/status/pull/push/deregister; git ⇄ SAP sync via the persistent bridge) | `GET`·`POST`·`DELETE /api/repos**` (see §16) |
-| **Plugin ecosystem**: install a thin plugin (zip/URL), call its ops through its own SAP-side bridge FM, read its doc | `POST /api/plugins/install` · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc` (see §16) |
+| **Plugin ecosystem**: install a thin plugin (zip/URL), call its ops through its own SAP-side bridge FM, read its doc | `POST /api/plugins/install`
+| **Quickfix** a finding (proposals → apply — local splice + write pipeline; capability-gated) | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
+| **ATC exemption** (proposal form → submit; approver/reason/justification; unfixable findings leave an audit trail) | `GET`·`POST /api/atc/findings/{marker}/exemption` |
+| **Transport review diff** (every diffable object vs its pre-transport version; LIMU mapped; skipped with reasons) | `GET /api/cts/requests/{n}/diff` |
+| **Version diff** (from/to selectors: id / transport substring / index) | `GET /api/objects/{type}/{name}/diff?from=&to=` |
+| **Delete pre-check** (Eclipse delete-dialog call — read-only; locking transport + messages) | `POST /api/objects/delete-check` |
+| **Method-level source** (METHOD…ENDMETHOD slice; AMDP-aware; body-only auto-wrap; in_class for testclasses) | `GET`·`PUT /api/objects/class/{name}/methods/{method}` · `GET .../includes` |
+| **Refactoring** (rename / extract_method / change_package × evaluate|preview|execute — backend applies on execute) | `POST /api/refactoring` |
+| **Code completion** (proposal | insertion | elementinfo) | `POST /api/abap/complete` |
+| **Debugger watchpoints** (session-scoped; qs params; condition change returns new id) | `POST`·`PUT`·`DELETE /api/debug/sessions/{sid}/watchpoints` |
+| **Dynamic logpoints** (dlp — capability-gated; read-only blocked) | `POST`·`GET`·`DELETE /api/debug/logpoints(/{id}/logs)` |
+| **Clean Core check** (SAP cloudification repo 24h-cache + backend apireleases; prohibited outranks) | `POST /api/cloud/check` |
+| **Per-system policy** (allowed_packages / denied·allowed_tables / allowed_transports / allow_free_sql — enforced in the shared layer, MCP included) | `[systems.x.policy]` in `sap_systems.toml` |
+| **Named tokens + roles** (admin|write|read, per-token system allowlist, expiry — fully backward compatible with `SAP_API_KEY`) | `sap_users.toml` (`[[tokens]]`) · `GET`·`POST`·`DELETE /api/users` |
+| **Audit log file + viewer** (JSONL per API call with caller identity; MCP args redacted) | `SAP_AUDIT_FILE` · `GET /api/audit` · `GET /logs` (browser page) |
+| **ADT capability probe** (discovery → named capability map; missing collections answer 503 ADT_CAPABILITY_MISSING instead of raw 404) | `GET /api/caps` · `adt_capabilities` on `/api/systems` |
+| **SAT runtime traces** (parameters → config → hitlist/dbAccesses/statements aggcalltree; matrix guard; placeholder-user guard) | `GET/POST/DELETE /api/traces**` |
+| **RAP generator** (feed → schema/content → validate → preview → generate (+ batch activate); chained `run` with dry_run) | `GET/POST /api/rap/**` · `POST /api/rap/run` |
+| **Service binding details / V2 publish** (binding doc + V4 serviceGroup; publish/unpublish by name+version) | `GET /api/objects/srvb/{name}/details` · `POST /api/services/odatav2/{publish,unpublish}` |
+| **abapGit zero-bridge ADT face** (external-info pre-check / pull simulation check / stage listing / branch switch — no `$SFA_BRIDGE` needed) | `POST /api/repos/external-info` · `POST /api/repos/{pkg}/check` · `GET /api/repos/{pkg}/stage` · `POST /api/repos/{pkg}/branch` |
+| **Small endpoints bundle** (validate-before-create / inactive list / main-programs / test-include / textelements / CTS add-remove objects / cross-system source diff) | `POST /api/objects/validate` · `GET /api/objects/inactive` · `GET .../main-programs` · `POST .../test-include` · `GET/PUT .../textelements/{cat}` · `POST /api/cts/requests/{n}/objects` · `GET /api/compare/source` |
+
+### §17. v1.0.0 feature notes
+
+**Capability probe (P0).** `GET /api/caps` resolves the ADT discovery document into a named
+capability map (quickfixes / refactorings / traces / dlp / apireleases / abapgit / …), cached
+per system (10 min TTL). Every new feature endpoint passes `require_cap` first: on systems
+where the collection is absent (e.g. 7.52 without the service), the answer is
+**503 `ADT_CAPABILITY_MISSING`** naming the missing collection — an expected degradation,
+not a raw 404. `/api/systems` cards carry `adt_capabilities` + `platform` (cloud|onprem).
+
+**Quickfix & exemptions (P1).** Quickfix apply is client-side composition (the same as every
+implementation of it): fetch deltas → splice bottom-up (1-based lines / 0-based columns) →
+rewrite through the lock→write→activate pipeline. Deltas targeting other objects are skipped
+with `edits_skipped`. Exemptions: the server merges the proposal automatically — pass only
+approver/reason/justification; if the ATC customizing has no approver configured you get
+503 `ATC_EXEMPTION_NOT_CONFIGURED`. Non-ASCII justification is numeric-entity escaped
+(ASCII-safe bodies).
+
+**Diffs (P1).** `transport_diff` and `object_diff` are read-only views backed by the
+`relations/versions` feed: the baseline is the last revision tagged with the transport
+number (title or link), falling back to newest-previous. Patches are unified diffs via
+`similar`; context adjustable.
+
+**Traces (P6).** Creating a trace request *arms* the measurement (no start/stop): the
+`processType→objectType` matrix is enforced client-side, placeholder users
+(SSO/SSO2/OAUTH/BROWSER) are rejected, `parameters_id` comes from the parameters POST
+(Location header). Read-only systems can read lists and analyses but not configure.
+
+**Named tokens (P7).** Priority: `SAP_API_KEY` (anonymous admin — unchanged) → token table →
+no-auth+loopback (anonymous admin) → 401. Roles: admin (everything incl. config plane),
+write (object plane + execution + debug + repos), read (GET/HEAD + /mcp; content-level
+policy still applies). Token `systems` allowlist is enforced in the `Sap` extractor
+(403 `TOKEN_SYSTEM_FORBIDDEN`). Audit lines carry `caller` + `role`.
+
+**abapGit zero-bridge face (P5/P10).** The four new operations ride abapGit's own ADT
+service (`/sap/bc/adt/abapgit/**`) — no bridge package, no bridge versioning. The core six
+endpoints (register/status/pull/push/deregister) stay on the bridge; full dual-engine
+unification is a follow-up. `auth.password` accepts `${VAR}` interpolation everywhere
+(secrets never enter the conversation).
+
+**RAP generator (P9).** Generator feed → schema/content → validate → preview → generate
+(backend-side, `corrNr` transport) → batch activation. `POST /api/rap/run` chains all of it
+with `dry_run` stopping at preview. Capability-gated (`rap_generator` collection).
+
+**Stability.** From v1.0.0 `/api/**` is a stable contract: breaking changes only in minor
+versions, announced one version ahead. · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc` (see §16) |
 | Human-friendly interactive API docs | `GET /docs` (Redoc rendering of the spec) |
 
 ## First-run setup (agent-guided configuration)

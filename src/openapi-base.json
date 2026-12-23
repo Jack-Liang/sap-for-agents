@@ -4163,6 +4163,744 @@
           }
         }
       }
+    },
+    "/api/caps": {
+      "get": {
+        "summary": "ADT capability probe (discovery -> named capability map)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/quickfixes/proposals": {
+      "post": {
+        "summary": "ATC quickfix proposals for a source position",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/quickfixes/apply": {
+      "post": {
+        "summary": "Apply a quickfix proposal (local splice + write pipeline)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/atc/findings/{marker}/exemption": {
+      "get": {
+        "summary": "ATC exemption proposal form",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit an ATC exemption request",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cts/requests/{number}/diff": {
+      "get": {
+        "summary": "Transport review diff (unified, per object)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/diff": {
+      "get": {
+        "summary": "Version-to-version unified diff",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/delete-check": {
+      "post": {
+        "summary": "Deletion pre-check (read-only)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/class/{name}/includes": {
+      "get": {
+        "summary": "Class include list",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/class/{name}/methods/{method}": {
+      "get": {
+        "summary": "Read a METHOD...ENDMETHOD block",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace a method block (full or body-only)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/refactoring": {
+      "post": {
+        "summary": "ADT refactoring (rename|extract_method|change_package x evaluate|preview|execute)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/abap/complete": {
+      "post": {
+        "summary": "ADT code completion (proposal|insertion|elementinfo)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/debug/sessions/{sid}/watchpoints": {
+      "post": {
+        "summary": "Create a watchpoint",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/debug/sessions/{sid}/watchpoints/{id}": {
+      "put": {
+        "summary": "Change a watchpoint (may return new id)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a watchpoint",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/debug/logpoints": {
+      "post": {
+        "summary": "Create a dynamic logpoint (dlp)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "List dynamic logpoints",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/debug/logpoints/{id}": {
+      "delete": {
+        "summary": "Delete a dynamic logpoint",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/debug/logpoints/{id}/logs": {
+      "get": {
+        "summary": "Fetch logpoint logs",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cloud/check": {
+      "post": {
+        "summary": "Clean Core check (cloudification repo + backend apireleases)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/users": {
+      "get": {
+        "summary": "List named tokens (masked)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a named token (file-backed, hot reload)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/users/{name}": {
+      "delete": {
+        "summary": "Revoke a named token",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audit": {
+      "get": {
+        "summary": "Tail the audit log file (filters: limit/tool/path/status)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces": {
+      "get": {
+        "summary": "List SAT trace files",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/requests": {
+      "get": {
+        "summary": "List SAT measurement configs",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a measurement config (arms the measurement)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/parameters": {
+      "post": {
+        "summary": "Set trace measurement parameters (returns parametersId)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/requests/{id}": {
+      "delete": {
+        "summary": "Delete a measurement config",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/{id}/hitlist": {
+      "get": {
+        "summary": "Trace hit list",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/{id}/dbaccesses": {
+      "get": {
+        "summary": "Trace DB accesses",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/{id}/statements": {
+      "get": {
+        "summary": "Trace aggregated call tree",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/traces/{id}": {
+      "delete": {
+        "summary": "Delete a trace file",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators": {
+      "get": {
+        "summary": "RAP generator feed",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators/{id}/validation": {
+      "get": {
+        "summary": "Initial RAP generator validation",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Validate RAP generator content",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators/{id}/schema": {
+      "get": {
+        "summary": "RAP generator schema (JSON)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators/{id}/content": {
+      "get": {
+        "summary": "RAP generator default content (JSON)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators/{id}/preview": {
+      "post": {
+        "summary": "Preview generated objects",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/generators/{id}/generate": {
+      "post": {
+        "summary": "Generate RAP objects (backend-side)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/rap/run": {
+      "post": {
+        "summary": "Chained RAP generation (dry_run stops at preview)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/services/odatav2/publish": {
+      "post": {
+        "summary": "Publish a V2 service binding",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/services/odatav2/unpublish": {
+      "post": {
+        "summary": "Unpublish a V2 service binding",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/srvb/{name}/details": {
+      "get": {
+        "summary": "Service binding details (+V4 serviceGroup)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/repos/external-info": {
+      "post": {
+        "summary": "Pre-registration repo inspection (branches, access mode)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/repos/{package}/check": {
+      "post": {
+        "summary": "Pull simulation (zero writes)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/repos/{package}/stage": {
+      "get": {
+        "summary": "Staged/unstaged/ignored file listing",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/repos/{package}/branch": {
+      "post": {
+        "summary": "Switch repo branch (optionally create)",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/repos/{package}/adt-info": {
+      "get": {
+        "summary": "ADT-face repo key/links",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/validate": {
+      "post": {
+        "summary": "Pre-create name/package validation",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/inactive": {
+      "get": {
+        "summary": "Inactive objects listing",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/main-programs": {
+      "get": {
+        "summary": "Include -> main program resolution",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/class/{name}/test-include": {
+      "post": {
+        "summary": "Create the testclasses include",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/objects/{type}/{name}/textelements/{category}": {
+      "get": {
+        "summary": "Read GUI texts / selection texts / column headers",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "Write GUI texts / selection texts / column headers",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cts/requests/{number}/objects": {
+      "post": {
+        "summary": "Add/remove objects on a transport",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/compare/source": {
+      "get": {
+        "summary": "Cross-system source diff",
+        "tags": [
+          "v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

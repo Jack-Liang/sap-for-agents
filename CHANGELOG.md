@@ -1,3 +1,52 @@
+## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 全面对标 abap-adt-mcp：质量评审/开发效率/调试增强/护栏合规/免桥 abapGit/RAP 生成器 + 命名令牌权限 + UI 体系化（2026-12-23）
+
+**v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。
+
+### P0 能力探测
+- `GET /api/caps`：ADT discovery → 命名能力表（14 项，per-system 缓存 TTL 10min）；`/api/systems` 卡片带 `adt_capabilities` + `platform`
+- 统一能力门 `require_cap`：缺集合系统（如 7.52）→ 503 `ADT_CAPABILITY_MISSING`（预期降级出口，全 v1 新端点接入）
+
+### P1 质量与评审
+- ATC quickfix：`POST /api/quickfixes/proposals|apply`（quickfixes/evaluation 契约逐字；1-based 行/0-based 列 splice；跨对象 delta 跳过计数；写管线回写+激活）
+- ATC 豁免：`GET/POST /api/atc/findings/{marker}/exemption`（服务端合并提案——三件套 approver/reason/justification；未配审批人 → `ATC_EXEMPTION_NOT_CONFIGURED`；非 ASCII 数字实体转义）
+- 传输评审 diff：`GET /api/cts/requests/{n}/diff`（LIMU→主对象映射；传输号标记基线；similar unified diff）
+- 版本 diff：`GET /api/objects/{type}/{name}/diff`（id/传输号/索引三形态选择器）
+- 删除前检查：`POST /api/objects/delete-check`（del:checkRequest；只读）
+
+### P2 开发效率
+- 方法级读写：`GET/PUT /api/objects/class/{n}/methods/{m}`（注释感知切片含 AMDP/命名空间/内联单行；body-only 自动包头尾；in_class 限定）
+- 重构：`POST /api/refactoring`（rename/extract_method/change_package × evaluate/preview/execute；extract 预览含上游 E74 修正体；execute 强制 stateful）
+- 代码补全：`POST /api/abap/complete`（proposal/insertion/elementinfo；raw source body）
+
+### P3 调试增强
+- 观察点：`POST/PUT/DELETE /api/debug/sessions/{sid}/watchpoints`（qs 传参；条件变更返回新 id）
+- 动态日志点：`/api/debug/logpoints**`（dlp 能力门；activityType F/T/S/B/C；read_only 阻断）
+
+### P4 护栏与合规
+- Clean Core：`POST /api/cloud/check`（cloudification 仓库 24h 双层缓存+陈旧回退+离线模式；后端 apireleases 合并；prohibited 最高优先；源码启发式扫描）
+- per-system 策略：`[systems.x.policy]`（allowed_packages/denied·allowed_tables/allowed_transports/allow_free_sql）——**共享层强制**（MCP 同过门），403 POLICY_DENIED
+- 审计文件：`SAP_AUDIT_FILE` JSONL（caller 身份 + MCP args 脱敏）+ `GET /api/audit` 尾读过滤 + `GET /logs` 查看页
+
+### P5/P10 abapGit
+- 免桥 ADT 面：`POST /api/repos/external-info`（注册前预检）/`POST /api/repos/{pkg}/check`（pull 仿真）/`GET .../stage`（三清单）/`POST .../branch`（切分支）——零桥安装；`${VAR}` 凭据插值
+
+### P6 SAT 跟踪
+- `/api/traces**` 全套：parameters（13 子元素顺序模板）→ config（矩阵守卫+占位用户拒绝）→ hitlist/dbAccesses/statements（aggcalltree；科学计数展开）
+
+### P7 权限与 UI
+- 命名令牌：sap_users.toml `[[tokens]]`（admin|write|read + 系统白名单 + 过期日）——四级身份解析完全向后兼容；`GET/POST/DELETE /api/users`（admin 界热载）
+- UI 体系化：统一导航注入 index/setup 四大页；`GET /logs` 双语日志页（shell+片段——新页不再复制外壳）
+
+### P8 小端点包
+- validate/inactive/main-programs/test-include/textelements（严格路径防源码覆盖）/CTS 对象增删/跨系统源码 diff
+
+### P9 RAP 生成器
+- `/api/rap/**` 全流程 + 链式 run（dry_run 停 preview）+ 服务绑定详情 + V2 发布/下线
+
+### 工程面
+- MCP 工具 33→48（v1 面 15 工具全量镜像，manifest 锁测试扩面）；MCP prompts ×6
+- 新依赖 `similar`；Cargo.toml 0.27.0 → **1.0.0**
+
 # Changelog
 
 所有显著变更记录于此。本文件由 GitHub Releases 回填生成（2026-12-05）；

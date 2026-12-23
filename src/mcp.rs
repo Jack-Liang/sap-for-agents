@@ -1772,6 +1772,9 @@ fn ensure_not_read_only(
 }
 
 #[cfg(test)]
+// v1.0.0 的分发函数追加在文件尾（call_v1_tool/v1_tools_manifest）——
+// 模块文件超 2000 行后重组收益低，先压告警
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
@@ -1927,9 +1930,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                 .map(|j| j.0)
         }
         "quickfix_apply" => {
-            if let Err(e) = ensure_not_read_only(&sys, "quickfix apply") {
-                return Err(e);
-            }
+            ensure_not_read_only(&sys, "quickfix apply")?;
             let body: crate::quickfix::ApplyBody = parse_args(name, args.clone())?;
             crate::quickfix::apply_handler(st, sap, axum::Json(body))
                 .await
@@ -1945,9 +1946,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                         .map(|j| j.0)
                 }
                 "request" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "exemption request") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "exemption request")?;
                     let body: crate::checks::ExemptionRequestBody = parse_args(name, args.clone())?;
                     crate::checks::exemption_request_handler(
                         sap,
@@ -2037,9 +2036,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             .map(|j| j.0)
         }
         "set_method_source" => {
-            if let Err(e) = ensure_not_read_only(&sys, "set_method_source") {
-                return Err(e);
-            }
+            ensure_not_read_only(&sys, "set_method_source")?;
             let method = req_str(args, "method")?;
             let name_c = req_str(args, "name")?;
             let body: crate::method_source::MethodPutBody = parse_args(name, args.clone())?;
@@ -2055,9 +2052,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
         "refactor_manage" => {
             let step = args.get("step").and_then(|v| v.as_str()).unwrap_or("");
             if step != "evaluate" {
-                if let Err(e) = ensure_not_read_only(&sys, "refactor preview/execute") {
-                    return Err(e);
-                }
+                ensure_not_read_only(&sys, "refactor preview/execute")?;
             }
             let body: crate::refactor::RefactorBody = parse_args(name, args.clone())?;
             crate::refactor::refactor_handler(st, sap, axum::Json(body))
@@ -2075,9 +2070,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             let sid = req_str(args, "sid")?;
             match action {
                 "set" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint set") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "watchpoint set")?;
                     let body: crate::debug::WatchpointCreate = parse_args(name, args.clone())?;
                     crate::debug::watchpoint_create_handler(
                         sap,
@@ -2088,9 +2081,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     .map(|j| j.0)
                 }
                 "change" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint change") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "watchpoint change")?;
                     let id = req_str(args, "id")?;
                     let q: crate::debug::WatchpointUpdate = parse_args(name, args.clone())?;
                     crate::debug::watchpoint_update_handler(
@@ -2102,9 +2093,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     .map(|j| j.0)
                 }
                 "delete" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "watchpoint delete") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "watchpoint delete")?;
                     let id = req_str(args, "id")?;
                     crate::debug::watchpoint_delete_handler(sap, axum::extract::Path((sid, id)))
                         .await
@@ -2122,9 +2111,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
             match action {
                 "create" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "logpoint create") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "logpoint create")?;
                     let body: crate::logpoints::LogpointBody = parse_args(name, args.clone())?;
                     crate::logpoints::create_handler(st, sap, axum::Json(body))
                         .await
@@ -2149,9 +2136,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     .map(|j| j.0)
                 }
                 "delete" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "logpoint delete") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "logpoint delete")?;
                     let id = req_str(args, "id")?;
                     crate::logpoints::delete_handler(st, sap, axum::extract::Path(id))
                         .await
@@ -2187,18 +2172,14 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     }
                 }
                 "params" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "trace parameters") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "trace parameters")?;
                     let body: crate::traces::TraceParameters = parse_args(name, args.clone())?;
                     crate::traces::parameters_handler(st, sap, axum::Json(body))
                         .await
                         .map(|j| j.0)
                 }
                 "config" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "trace config") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "trace config")?;
                     let body: crate::traces::TraceRequestBody = parse_args(name, args.clone())?;
                     crate::traces::create_request_handler(st, sap, axum::Json(body))
                         .await
@@ -2232,9 +2213,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     }
                 }
                 "delete" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "trace delete") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "trace delete")?;
                     let id = req_str(args, "id")?;
                     // requests/{id} 前缀归 delete_request；其余归 delete_trace
                     if args.get("kind").and_then(|v| v.as_str()) == Some("request") {
@@ -2309,9 +2288,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
                     }
                 }
                 "generate" | "run" => {
-                    if let Err(e) = ensure_not_read_only(&sys, "RAP generate") {
-                        return Err(e);
-                    }
+                    ensure_not_read_only(&sys, "RAP generate")?;
                     if action == "run" {
                         let body: crate::rapgen::RapRunBody = parse_args(name, args.clone())?;
                         crate::rapgen::run_handler(st, sap, axum::Json(body))

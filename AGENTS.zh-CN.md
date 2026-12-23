@@ -93,6 +93,65 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | BTP trial oauth 系统**浏览器授权**（authorization_code → refresh token，v0.23） | `POST /api/setup/system/{name}/authorize` |
 | **abapGit 仓库生命周期**（注册/列表/状态/pull/push/注销；git ⇄ SAP 经持久桥同步） | `GET`·`POST`·`DELETE /api/repos**`（见 §16） |
 | **插件生态**：安装瘦插件（zip/URL）、经其自有 SAP 侧桥 FM 调用 op、读其文档 | `POST /api/plugins/install` · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc`（见 §16） |
+| **Quickfix 修复** finding（提案 → 应用——本地 splice + 写管线；能力门） | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
+| **ATC 豁免**（提案表单 → 提交；approver/reason/justification；修不了的 finding 走豁免留痕） | `GET`·`POST /api/atc/findings/{marker}/exemption` |
+| **传输评审 diff**（每个可 diff 对象 vs 传输前版本；LIMU 映射；skipped 带原因） | `GET /api/cts/requests/{n}/diff` |
+| **版本 diff**（from/to 选择器：id / 传输号子串 / 索引） | `GET /api/objects/{type}/{name}/diff?from=&to=` |
+| **删除前检查**（Eclipse 删除对话框同一调用——只读；锁定传输 + 消息） | `POST /api/objects/delete-check` |
+| **方法级源码**（METHOD…ENDMETHOD 切片；AMDP 感知；body-only 自动包头尾；testclasses 用 in_class 限定） | `GET`·`PUT /api/objects/class/{name}/methods/{method}` · `GET .../includes` |
+| **重构**（rename / extract_method / change_package × evaluate|preview|execute——execute 后端应用） | `POST /api/refactoring` |
+| **代码补全**（proposal | insertion | elementinfo） | `POST /api/abap/complete` |
+| **调试观察点**（会话级；qs 传参；条件变更返回新 id） | `POST`·`PUT`·`DELETE /api/debug/sessions/{sid}/watchpoints` |
+| **动态日志点**（dlp——能力门；read_only 阻断） | `POST`·`GET`·`DELETE /api/debug/logpoints(/{id}/logs)` |
+| **Clean Core 检查**（SAP cloudification 仓库 24h 缓存 + 后端 apireleases；prohibited 最高优先） | `POST /api/cloud/check` |
+| **per-system 策略**（allowed_packages / denied·allowed_tables / allowed_transports / allow_free_sql——共享层强制，MCP 同样过门） | `sap_systems.toml` 的 `[systems.x.policy]` |
+| **命名令牌 + 角色**（admin|write|read，每令牌系统白名单，过期日——与 `SAP_API_KEY` 完全向后兼容） | `sap_users.toml`（`[[tokens]]`）· `GET`·`POST`·`DELETE /api/users` |
+| **审计日志文件 + 查看页**（每调用一行 JSON 带 caller 身份；MCP args 脱敏） | `SAP_AUDIT_FILE` · `GET /api/audit` · `GET /logs`（浏览器页） |
+| **ADT 能力探测**（discovery → 命名能力表；缺集合端点答 503 ADT_CAPABILITY_MISSING 而非裸 404） | `GET /api/caps` · `/api/systems` 的 `adt_capabilities` |
+| **SAT 运行时跟踪**（parameters → config → hitlist/dbAccesses/statements aggcalltree；矩阵守卫；占位用户守卫） | `GET/POST/DELETE /api/traces**` |
+| **RAP 生成器**（feed → schema/content → validate → preview → generate（+批激活）；链式 `run` 带 dry_run） | `GET/POST /api/rap/**` · `POST /api/rap/run` |
+| **服务绑定详情 / V2 发布**（binding 文档 + V4 serviceGroup；按 name+version 发布/下线） | `GET /api/objects/srvb/{name}/details` · `POST /api/services/odatav2/{publish,unpublish}` |
+| **abapGit 免桥 ADT 面**（external-info 预检 / pull 仿真 check / stage 清单 / 切分支——不需要 `$SFA_BRIDGE`） | `POST /api/repos/external-info` · `POST /api/repos/{pkg}/check` · `GET /api/repos/{pkg}/stage` · `POST /api/repos/{pkg}/branch` |
+| **小端点补齐包**（建前校验 / 未激活清单 / main-programs / test-include / textelements / CTS 对象增删 / 跨系统源码 diff） | `POST /api/objects/validate` · `GET /api/objects/inactive` · `GET .../main-programs` · `POST .../test-include` · `GET/PUT .../textelements/{cat}` · `POST /api/cts/requests/{n}/objects` · `GET /api/compare/source` |
+
+### §17. v1.0.0 功能注记
+
+**能力探测（P0）。** `GET /api/caps` 把 ADT discovery 解析成命名能力表
+（quickfixes/refactorings/traces/dlp/apireleases/abapgit/…），按系统缓存（TTL 10 分钟）。
+所有新功能端点入口先过 `require_cap`：集合缺席的系统（如无该服务的 7.52）得到
+**503 `ADT_CAPABILITY_MISSING`**（点名缺失集合）——这是预期降级，不是裸 404。
+`/api/systems` 卡片带 `adt_capabilities` + `platform`（cloud|onprem）。
+
+**Quickfix 与豁免（P1）。** Quickfix 应用是客户端编排（所有实现皆如此）：取 deltas →
+自底向上 splice（行 1-based/列 0-based）→ 经锁→写→激活管线回写。定位到其他对象的
+delta 跳过并计 `edits_skipped`。豁免：服务端自动拉提案合并——只给 approver/reason/
+justification 三件；ATC customizing 未配审批人 → 503 `ATC_EXEMPTION_NOT_CONFIGURED`。
+非 ASCII justification 转数字实体（ASCII 安全）。
+
+**Diff（P1）。** `transport_diff` 与 `object_diff` 是只读视图，基于 `relations/versions`
+feed：基线 = 标记了该传输号的最后一个版本（title/link），找不到退化为次新 vs 最新。
+补丁为 unified diff（`similar`），上下文可调。
+
+**Traces（P6）。** 创建测量配置即**武装**测量（无显式 start/stop）：processType→objectType
+矩阵客户端强制；占位用户（SSO/SSO2/OAUTH/BROWSER）拒绝；`parameters_id` 来自 parameters
+POST（Location 头）。只读系统可读清单与分析、不可配置。
+
+**命名令牌（P7）。** 优先级：`SAP_API_KEY`（匿名 admin——不变）→ 令牌表 →
+无鉴权+回环（匿名 admin）→ 401。角色：admin（全部含配置面）、write（对象面+执行面+
+调试+repos）、read（GET/HEAD + /mcp；内容级策略照常生效）。令牌 `systems` 白名单在
+`Sap` extractor 强制（403 `TOKEN_SYSTEM_FORBIDDEN`）。审计行带 `caller` + `role`。
+
+**abapGit 免桥面（P5/P10）。** 四个新操作走 abapGit 自带 ADT 服务
+（`/sap/bc/adt/abapgit/**`）——零桥包、零桥版本管理。核心六端点（注册/状态/pull/push/
+注销）仍走桥；双引擎全面统一是后续批次。`auth.password` 全面支持 `${VAR}` 插值
+（密钥不出会话）。
+
+**RAP 生成器（P9）。** 生成器 feed → schema/content → validate → preview → generate
+（后端侧，`corrNr` 传输）→ 批激活。`POST /api/rap/run` 全链编排，`dry_run` 停在
+preview。能力门（`rap_generator` 集合）。
+
+**稳定性。** v1.0.0 起 `/api/**` 为稳定契约：破坏性变更仅出现在 minor 版本，并提前
+一个版本告警。
 | 人类友好的交互式 API 文档 | `GET /docs`（Redoc 渲染规范） |
 
 ## 首次启动引导（Agent 引导配置）
