@@ -270,6 +270,8 @@ pub fn app(state: SharedState) -> Router {
         .merge(crate::debug::router())
         // ADT 能力探测（v1.0.0 P0）：discovery 集合清单 → 命名能力表 + 能力门
         .merge(crate::adt_caps::router())
+        // ATC quickfix（v1.0.0 P1.1）：提案评估 + 本地 splice 应用
+        .merge(crate::quickfix::router())
         // ABAP 对象写入编排（锁→写→解锁→激活一体；replace/syntax 见 dispatcher）
         .route(
             "/api/objects/{*path}",

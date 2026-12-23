@@ -1,0 +1,744 @@
+//! ATC quickfix 评估与应用（v1.0.0 P1.1；对标 abap-adt-mcp 的
+//! atcQuickfixProposals / atcApplyQuickfix）。
+//!
+//! 契约（abap-adt-api `refactor.ts`，逐字核对）：
+//! - **提案**：`POST /sap/bc/adt/quickfixes/evaluation?uri={对象源码URL}#start={line},{column}`，
+//!   Content-Type/Accept `application/*`，**请求体即源码原文**；响应
+//!   `qf:evaluationResults > evaluationResult`（adtcore:objectReference 属性 +
+//!   `adtcore:name`/`adtcore:description` + `userContent` 文本）。
+//! - **编辑**：`POST {proposal 自身的 uri}`（必须是 /quickfixes/ 资源），
+//!   body `<quickfixes:proposalRequest>`：`<input>` 内 `<content>`（转义源码）
+//!   + `<adtcore:objectReference adtcore:uri="{proposal.uri}#start={line},{col}"/>`，
+//!   外层 `<userContent>`；响应 `qf:proposalResult > deltas > unit`——每个
+//!   unit 带 `adtcore:objectReference@uri`（`#start=L,C;end=L,C` fragment）与
+//!   `<content>`（替换文本）。
+//! - **应用是纯客户端编排**（上游同样如此，没有后端 apply 端点）：按 range
+//!   换算绝对偏移 → 自底向上 splice → 走本网关的写管线（锁→写→解锁→激活）
+//!   回写。**行 1-based、列 0-based**（ADT fragment 约定，与上游一致）。
+//! - 定位到其他对象的 delta 跳过并计数（`edits_skipped`）——上游同款语义：
+//!   我们只持有目标对象的锁与源码，跨对象编辑静默吞掉会丢一致性。
+//!
+//! 能力门：入口过 `require_cap("quickfixes")`（7.52 等老版本缺集合时干净拒绝）。
+
+use crate::adt_caps::require_cap;
+use crate::error::RfcError;
+use crate::objects::{self, ObjectType};
+use crate::systems::{Sap, SystemHandle};
+use axum::extract::State as AxumState;
+use serde::Deserialize;
+use std::sync::Arc;
+
+// ========================================================================
+// 路由
+// ========================================================================
+
+pub fn router() -> axum::Router<crate::runtime::SharedState> {
+    axum::Router::new()
+        .route(
+            "/api/quickfixes/proposals",
+            axum::routing::post(proposals_handler),
+        )
+        .route("/api/quickfixes/apply", axum::routing::post(apply_handler))
+}
+
+// ========================================================================
+// 共用请求形状
+// ========================================================================
+
+#[derive(Deserialize)]
+pub struct QuickfixTarget {
+    /// 对象类型（prog/class/intf/fugr/func/…；与 /api/objects 一致的别名表）
+    #[serde(rename = "type")]
+    obj_type: String,
+    name: String,
+    /// 函数对象必填（或可反解时省略——沿用 resolve_group_if_needed）
+    #[serde(default)]
+    group: Option<String>,
+    /// class 测试包含（仅 class 支持；缺省 = 主源码）
+    #[serde(default)]
+    include: Option<String>,
+}
+
+/// 提案请求：`{type,name,group?,include?,line,column,source?}`。
+/// line 1-based、column 0-based（ADT fragment 约定）。
+#[derive(Deserialize)]
+pub struct ProposalsBody {
+    #[serde(flatten)]
+    target: QuickfixTarget,
+    line: u32,
+    column: u32,
+    /// 可选：调用方已持有源码时免一次读（服务端仍以此为准做提案）
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// 应用请求：提案字段回传（uri/line/column/user_content 来自 proposals 响应）。
+#[derive(Deserialize)]
+pub struct ApplyBody {
+    #[serde(flatten)]
+    target: QuickfixTarget,
+    /// quickfix 提案 URI（/sap/bc/adt/quickfixes/... 资源）
+    proposal_uri: String,
+    line: u32,
+    column: u32,
+    #[serde(default)]
+    user_content: Option<String>,
+    #[serde(default = "default_true")]
+    activate: bool,
+    #[serde(default)]
+    transport: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// ========================================================================
+// POST /api/quickfixes/proposals
+// ========================================================================
+
+async fn proposals_handler(
+    AxumState(_state): AxumState<crate::runtime::SharedState>,
+    sap: Sap,
+    body: axum::Json<ProposalsBody>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    require_cap(&sap, "quickfixes").await?;
+    let sys = sap.arc();
+    let (obj_type, group, source_url, source) = resolve_target(&sys, &body.target).await?;
+    let source = match &body.source {
+        Some(s) if !s.trim().is_empty() => s.clone(),
+        _ => source,
+    };
+
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let uri_param = format!(
+        "{source_url}#start={},{}",
+        body.line, body.column
+    );
+    let resp = adt
+        .request_raw(
+            axum::http::Method::POST,
+            "quickfixes/evaluation",
+            &[("uri", uri_param.as_str())],
+            Some(source.as_bytes()),
+            Some("application/*"),
+            "application/*",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if resp.status != 200 {
+        return Err(crate::explore::adt_err(resp.status, &text, "评估 quickfix 提案失败"));
+    }
+    let proposals = parse_proposals(&text);
+    Ok(axum::Json(serde_json::json!({
+        "type": obj_type.api_name(),
+        "name": body.target.name,
+        "group": if group.is_empty() { None } else { Some(group) },
+        "position": {"line": body.line, "column": body.column},
+        "count": proposals.len(),
+        "proposals": proposals,
+        "hint": "取任一 proposal 的 uri/line/column/user_content 回传 \
+                 POST /api/quickfixes/apply；应用是本地编排（锁→写→激活）",
+    })))
+}
+
+// ========================================================================
+// POST /api/quickfixes/apply
+// ========================================================================
+
+async fn apply_handler(
+    AxumState(_state): AxumState<crate::runtime::SharedState>,
+    sap: Sap,
+    body: axum::Json<ApplyBody>,
+) -> Result<axum::Json<serde_json::Value>, RfcError> {
+    require_cap(&sap, "quickfixes").await?;
+    if !body
+        .proposal_uri
+        .contains("/sap/bc/adt/quickfixes/")
+    {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!(
+                "proposal_uri 不是 quickfix 提案资源（须含 /sap/bc/adt/quickfixes/）: {}",
+                body.proposal_uri
+            ),
+            key: "QUICKFIX_PROPOSAL_INVALID".into(),
+        });
+    }
+    let sys = sap.arc();
+    let (obj_type, group, source_url, source) = resolve_target(&sys, &body.target).await?;
+
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    // ① POST 提案资源取编辑集
+    let req_xml = proposal_request_xml(
+        &source,
+        &body.proposal_uri,
+        body.line,
+        body.column,
+        body.user_content.as_deref(),
+    );
+    let proposal_path = adt_rel(&body.proposal_uri)?;
+    let resp = adt
+        .request_raw(
+            axum::http::Method::POST,
+            &proposal_path,
+            &[],
+            Some(req_xml.as_bytes()),
+            Some("application/*"),
+            "application/*",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let text = String::from_utf8_lossy(&resp.body).to_string();
+    if resp.status != 200 {
+        return Err(crate::explore::adt_err(resp.status, &text, "获取 quickfix 编辑集失败"));
+    }
+    let deltas = parse_deltas(&text);
+    if deltas.is_empty() {
+        return Err(RfcError {
+            code: -1,
+            status: 422,
+            message: "提案未返回任何编辑（deltas 为空）——该位置可能没有可应用的 quickfix"
+                .into(),
+            key: "QUICKFIX_NO_DELTAS".into(),
+        });
+    }
+
+    // ② 本地 splice（自底向上；跨对象跳过）
+    let edited_uri = edited_source_url(&source_url, body.target.include.as_deref());
+    let (new_source, applied, skipped) = apply_deltas(&source, &deltas, &edited_uri)?;
+    if applied == 0 {
+        return Err(RfcError {
+            code: -1,
+            status: 422,
+            message: format!(
+                "提案的 {} 条编辑全部定位到其他对象（本对象 {} 无编辑）——\
+                 quickfix 跨对象修改需人工处理",
+                deltas.len(),
+                edited_uri
+            ),
+            key: "QUICKFIX_NO_LOCAL_EDITS".into(),
+        });
+    }
+
+    // ③ 写管线回写（锁→写→解锁→激活 + 激活结果校验）
+    let outcome = objects::write_object_source_in(
+        &sys,
+        obj_type,
+        &body.target.name,
+        &group,
+        &new_source,
+        body.transport.as_deref(),
+        body.activate,
+        false,
+        None,
+        body.target.include.as_deref(),
+    )
+    .await?;
+    let outcome_json = serde_json::to_value(&outcome).unwrap_or(serde_json::json!({}));
+
+    Ok(axum::Json(serde_json::json!({
+        "applied": applied,
+        "edits_skipped": skipped,
+        "deltas_total": deltas.len(),
+        "proposal_uri": body.proposal_uri,
+        "write": outcome_json,
+        "note": "quickfix 应用后源码已重写；activated.success=false 时读 \
+                 write.activated.messages 修复后重试",
+    })))
+}
+
+// ========================================================================
+// 目标解析（读源码 + 拼对象源码 URL）
+// ========================================================================
+
+/// 解析 body 里的对象定位 → (类型, 组, 源码 URL, 当前源码)。
+/// include 变体的读走 includes/{inc} 资源；主源码走既有 read_current_source。
+async fn resolve_target(
+    sys: &Arc<SystemHandle>,
+    t: &QuickfixTarget,
+) -> Result<(ObjectType, String, String, String), RfcError> {
+    let obj_type = resolve_obj_type(&t.obj_type)?;
+    let name = t.name.trim().to_uppercase();
+    let group = crate::server_objects::resolve_group_if_needed(sys, obj_type, &name, t.group.clone())
+        .await?;
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let rel = match t.include.as_deref() {
+        Some(inc) => format!("{}/includes/{inc}", obj_type.base_rel(&name, &group)),
+        None => obj_type.source_rel(&name, &group),
+    };
+    let source_url = format!("/sap/bc/adt/{rel}");
+    let lines = adt.get_text_lines(&rel).await?;
+    Ok((obj_type, group, source_url, lines.join("\n")))
+}
+
+fn resolve_obj_type(type_str: &str) -> Result<ObjectType, RfcError> {
+    ObjectType::parse(type_str).ok_or_else(|| RfcError {
+        code: -1,
+        status: 400,
+        message: format!("未知对象类型 \"{type_str}\"（见 GET /api/version 或 AGENTS.md 类型表）"),
+        key: "OBJECT_TYPE_INVALID".into(),
+    })
+}
+
+/// 提案资源 URI（绝对形态 /sap/bc/adt/...）→ 相对路径（get_raw 语义）。
+fn adt_rel(absolute: &str) -> Result<String, RfcError> {
+    absolute
+        .split('#')
+        .next()
+        .unwrap_or(absolute)
+        .strip_prefix("/sap/bc/adt/")
+        .map(str::to_owned)
+        .ok_or_else(|| RfcError {
+            code: -1,
+            status: 400,
+            message: format!("proposal_uri 不是 /sap/bc/adt/ 资源: {absolute}"),
+            key: "QUICKFIX_PROPOSAL_INVALID".into(),
+        })
+}
+
+/// 被编辑资源 URL：include 变体时 deltas 的 uri 指向 includes/{inc}。
+fn edited_source_url(source_url: &str, include: Option<&str>) -> String {
+    match include {
+        Some(inc) => format!(
+            "{}/includes/{inc}",
+            source_url.strip_suffix("/source/main").unwrap_or(source_url)
+        ),
+        None => source_url.to_string(),
+    }
+}
+
+/// `<quickfixes:proposalRequest>` 请求体（子元素顺序照抄上游 refactor.ts）。
+fn proposal_request_xml(
+    source: &str,
+    proposal_uri: &str,
+    line: u32,
+    column: u32,
+    user_content: Option<&str>,
+) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let uc = user_content.unwrap_or("");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<quickfixes:proposalRequest xmlns:quickfixes=\"http://www.sap.com/adt/quickfixes\" \
+xmlns:adtcore=\"http://www.sap.com/adt/core\">\
+<input><content>{}</content>\
+<adtcore:objectReference adtcore:uri=\"{}#start={},{}\"/></input>\
+<userContent>{}</userContent>\
+</quickfixes:proposalRequest>",
+        esc(source),
+        proposal_uri,
+        line,
+        column,
+        esc(uc)
+    )
+}
+
+// ========================================================================
+// 响应解析（字符串扫描——与 checks.rs 的 worklist 解析同款姿态）
+// ========================================================================
+
+/// 解析 evaluationResults → 提案清单（index 供 agent 引用）。
+pub(crate) fn parse_proposals(xml: &str) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for seg in split_elements(xml, "evaluationResult") {
+        let obj_uri = attr_of(&seg, "adtcore:objectReference", "adtcore:uri")
+            .or_else(|| attr_of(&seg, "adtcore:uri", "adtcore:uri"));
+        let name = child_text(&seg, "adtcore:name");
+        let desc = child_text(&seg, "adtcore:description");
+        let user_content = decode_entities(&child_text(&seg, "userContent"));
+        let (line, column) = obj_uri
+            .as_deref()
+            .and_then(fragment_pos)
+            .unwrap_or((0, 0));
+        let uri = obj_uri.unwrap_or_default();
+        if uri.is_empty() {
+            continue;
+        }
+        out.push(serde_json::json!({
+            "uri": uri,
+            "name": name,
+            "description": desc,
+            "user_content": user_content,
+            "line": line,
+            "column": column,
+        }));
+    }
+    for (i, p) in out.iter_mut().enumerate() {
+        p["index"] = serde_json::json!(i);
+    }
+    out
+}
+
+/// 一个 delta 编辑（unit 解析产物）。
+#[derive(Debug, Clone)]
+pub(crate) struct QuickfixDelta {
+    /// 被编辑资源的 ADT URL（不含 fragment）
+    pub uri: String,
+    /// (start_line, start_col, end_line, end_col)：行 1-based、列 0-based
+    pub range: (u32, u32, u32, u32),
+    pub name: String,
+    pub content: String,
+}
+
+/// 解析 proposalResult → delta 清单。
+pub(crate) fn parse_deltas(xml: &str) -> Vec<QuickfixDelta> {
+    let mut out = Vec::new();
+    for seg in split_elements(xml, "unit") {
+        let full_uri = match attr_of(&seg, "adtcore:objectReference", "adtcore:uri") {
+            Some(u) => u,
+            None => continue,
+        };
+        let (uri, range) = split_uri_fragment(&full_uri);
+        let Some(range) = range else { continue };
+        out.push(QuickfixDelta {
+            uri,
+            range,
+            name: attr_of(&seg, "adtcore:objectReference", "adtcore:name")
+                .unwrap_or_default(),
+            content: decode_entities(&child_text(&seg, "content")),
+        });
+    }
+    out
+}
+
+/// `uri#start=L,C;end=L,C` → (uri, Some(range))；无 fragment → (uri, None)。
+pub(crate) fn split_uri_fragment(full: &str) -> (String, Option<(u32, u32, u32, u32)>) {
+    match full.split_once("#start=") {
+        None => (full.to_string(), None),
+        Some((uri, frag)) => {
+            let mut nums: Vec<u32> = Vec::new();
+            for part in frag.split([';', ',']) {
+                let token = part
+                    .split('=')
+                    .next_back()
+                    .unwrap_or("")
+                    .trim();
+                if let Ok(n) = token.parse::<u32>() {
+                    nums.push(n);
+                }
+            }
+            let range = if nums.len() >= 4 {
+                (nums[0], nums[1], nums[2], nums[3])
+            } else if nums.len() >= 2 {
+                (nums[0], nums[1], nums[0], nums[1])
+            } else {
+                return (uri.to_string(), None);
+            };
+            (uri.to_string(), Some(range))
+        }
+    }
+}
+
+/// 从 proposal 的 uri fragment 抖出行列（evaluationResult 也带 #start 位置）。
+fn fragment_pos(full: &str) -> Option<(u32, u32)> {
+    match split_uri_fragment(full) {
+        (_, Some((l, c, _, _))) => Some((l, c)),
+        _ => None,
+    }
+}
+
+/// 把 delta 应用到源码：自底向上 splice（前面的偏移不受后面的替换影响）。
+/// 返回 (新源码, 应用数, 跳过数)。uri 不匹配目标资源的 delta 记跳过。
+pub(crate) fn apply_deltas(
+    source: &str,
+    deltas: &[QuickfixDelta],
+    edited_uri: &str,
+) -> Result<(String, usize, usize), RfcError> {
+    // 统一到 LF 计算（写管线自会处理 CRLF 语义；偏移按 LF 行模型）
+    let norm = source.replace("\r\n", "\n");
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new(); // (start, end, content)
+    let mut skipped = 0usize;
+    for d in deltas {
+        if !uri_matches(&d.uri, edited_uri) {
+            skipped += 1;
+            continue;
+        }
+        let start = offset_of(&norm, d.range.0, d.range.1)?;
+        let end = offset_of(&norm, d.range.2, d.range.3)?;
+        if end < start {
+            return Err(RfcError {
+                code: -1,
+                status: 422,
+                message: format!(
+                    "delta range 非法（end 在 start 之前）: {}#start={},{};end={},{}",
+                    d.uri, d.range.0, d.range.1, d.range.2, d.range.3
+                ),
+                key: "QUICKFIX_RANGE_INVALID".into(),
+            });
+        }
+        edits.push((start, end, d.content.as_str()));
+    }
+    // 起点降序（同起点时长者优先替换，避免嵌套时错位——上游按绝对偏移排序同理）
+    edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let mut out = norm;
+    for (start, end, content) in edits {
+        out.replace_range(start..end, content);
+    }
+    Ok((out, deltas.len() - skipped, skipped))
+}
+
+/// delta 的 uri 与被编辑资源匹配（忽略大小写与 query 后缀——SAP 有时带 ?version=）。
+fn uri_matches(delta_uri: &str, edited_uri: &str) -> bool {
+    let strip = |u: &str| -> String {
+        u.split('?')
+            .next()
+            .unwrap_or(u)
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    strip(delta_uri) == strip(edited_uri)
+}
+
+/// (line 1-based, col 0-based) → LF 文本里的绝对偏移（越界即错——错位 splice
+/// 会静默破坏源码，宁可失败让调用方重读）。
+fn offset_of(text: &str, line: u32, col: u32) -> Result<usize, RfcError> {
+    if line == 0 {
+        return Err(bad_range("行号从 1 开始（收到 0）"));
+    }
+    let mut offset = 0usize;
+    let mut cur_line = 1u32;
+    for l in text.split('\n') {
+        if cur_line == line {
+            let target = col as usize;
+            if target > l.len() {
+                return Err(bad_range(format!(
+                    "列 {col} 超出行 {line} 的长度 {}",
+                    l.len()
+                )));
+            }
+            return Ok(offset + target);
+        }
+        offset += l.len() + 1; // +1 = 换行符
+        cur_line += 1;
+    }
+    Err(bad_range(format!("行 {line} 超出源码总行数 {}", cur_line - 1)))
+}
+
+fn bad_range(msg: impl std::fmt::Display) -> RfcError {
+    RfcError {
+        code: -1,
+        status: 422,
+        message: format!("quickfix delta range 非法: {msg}"),
+        key: "QUICKFIX_RANGE_INVALID".into(),
+    }
+}
+
+// ========================================================================
+// XML 小工具（evaluationResult/unit 提取——与 checks.rs 同款字符串扫描）
+// ========================================================================
+
+/// 按元素名切出各实例的内段（开标签之后、闭标签之前）。
+fn split_elements(xml: &str, element: &str) -> Vec<String> {
+    let open = format!("<{element}>");
+    let close = format!("</{element}>");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(a) = rest.find(&open) {
+        let after_open = &rest[a + open.len()..];
+        match after_open.find(&close) {
+            Some(b) => {
+                out.push(after_open[..b].to_string());
+                rest = &after_open[b + close.len()..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// `seg` 内首个 `<tag ... attr="value">` 的属性值（tag 可带任意命名空间前缀）。
+fn attr_of(seg: &str, tag: &str, attr: &str) -> Option<String> {
+    let open_pos = seg.find(&format!("<{tag}"))?;
+    let end = seg[open_pos..].find('>').map(|p| open_pos + p)?;
+    let tag_xml = &seg[open_pos..end];
+    let needle = format!("{attr}=\"");
+    let start = tag_xml.find(&needle)? + needle.len();
+    let rest = &tag_xml[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// `seg` 内首个 `<tag ...>text</tag>` 的文本（未解码——decode_entities 负责还原）。
+fn child_text(seg: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let Some(a) = seg.find(&open) else {
+        return String::new();
+    };
+    let after = &seg[a..];
+    let Some(gt) = after.find('>') else {
+        return String::new();
+    };
+    let inner = &after[gt + 1..];
+    let close = format!("</{tag}>");
+    match inner.find(&close) {
+        Some(b) => inner[..b].to_string(),
+        None => String::new(),
+    }
+}
+
+/// XML 实体还原（userContent/content 由 SAP 实体转义）。
+pub(crate) fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+// ========================================================================
+// 测试
+// ========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVAL_XML: &str = r#"<?xml version="1.0"?>
+<qf:evaluationResults xmlns:qf="http://www.sap.com/adt/quickfixes" xmlns:adtcore="http://www.sap.com/adt/core">
+  <evaluationResult>
+    <adtcore:objectReference adtcore:uri="/sap/bc/adt/quickfixes/evaluation/results/1" adtcore:name="inline_local"/>
+    <adtcore:name>inline_local</adtcore:name>
+    <adtcore:description>Inline local variable</adtcore:description>
+    <userContent>LV_X = 1.</userContent>
+  </evaluationResult>
+  <evaluationResult>
+    <adtcore:objectReference adtcore:uri="/sap/bc/adt/quickfixes/evaluation/results/2"/>
+    <adtcore:name>rename</adtcore:name>
+    <userContent>&lt;lv_y&gt; = 2 &amp;&amp; true.</userContent>
+  </evaluationResult>
+</qf:evaluationResults>"#;
+
+    const DELTA_XML: &str = r#"<?xml version="1.0"?>
+<qf:proposalResult xmlns:qf="http://www.sap.com/adt/quickfixes" xmlns:adtcore="http://www.sap.com/adt/core">
+  <deltas>
+    <unit>
+      <adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_demo/source/main#start=3,4;end=3,13" adtcore:name="ZCL_DEMO"/>
+      <content>lv_new</content>
+    </unit>
+    <unit>
+      <adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_other/source/main#start=1,0;end=1,5" adtcore:name="ZCL_OTHER"/>
+      <content>elsewhere</content>
+    </unit>
+    <unit>
+      <adtcore:objectReference adtcore:uri="/sap/bc/adt/oo/classes/zcl_demo/source/main#start=2,0;end=2,11" adtcore:name="ZCL_DEMO"/>
+      <content>REPLACED-LINE2</content>
+    </unit>
+  </deltas>
+</qf:proposalResult>"#;
+
+    #[test]
+    fn parse_proposals_extracts_indexed_entries() {
+        let proposals = parse_proposals(EVAL_XML);
+        assert_eq!(proposals.len(), 2);
+        assert_eq!(proposals[0]["index"], 0);
+        assert_eq!(proposals[0]["uri"], "/sap/bc/adt/quickfixes/evaluation/results/1");
+        assert_eq!(proposals[0]["user_content"], "LV_X = 1.");
+        assert_eq!(proposals[1]["user_content"], "<lv_y> = 2 && true.", "实体应还原");
+        assert_eq!(proposals[1]["index"], 1);
+    }
+
+    #[test]
+    fn parse_deltas_splits_fragment_ranges() {
+        let deltas = parse_deltas(DELTA_XML);
+        assert_eq!(deltas.len(), 3);
+        assert_eq!(deltas[0].uri, "/sap/bc/adt/oo/classes/zcl_demo/source/main");
+        assert_eq!(deltas[0].range, (3, 4, 3, 13));
+        assert_eq!(deltas[0].content, "lv_new");
+    }
+
+    #[test]
+    fn apply_deltas_splices_bottom_up_and_skips_foreign_uris() {
+        let src = "line one\nline two xx\n  line three yy\nline four\n";
+        let deltas = parse_deltas(DELTA_XML);
+        let (out, applied, skipped) = apply_deltas(
+            src,
+            &deltas,
+            "/sap/bc/adt/oo/classes/ZCL_DEMO/source/main",
+        )
+        .unwrap();
+        // 行 2 先替换（原内容 "line two xx" → REPLACED-LINE2），
+        // 行 3 列 4..13（"line thre" 中 "e three yy" 的 9 个字符段）→ lv_new
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], "REPLACED-LINE2");
+        assert!(lines[2].contains("lv_new"), "行3应含替换文本: {}", lines[2]);
+        assert_eq!(applied, 2);
+        assert_eq!(skipped, 1, "zcl_other 的 delta 应跳过");
+    }
+
+    #[test]
+    fn apply_deltas_is_offset_safe_under_earlier_edits() {
+        // 两个 delta 在同一行且起点交错：自底向上替换互不影响
+        let src = "aaaa\nbbbbbbbbbb\ncccc\n";
+        let deltas = vec![
+            QuickfixDelta {
+                uri: "/sap/bc/adt/oo/classes/zx/source/main".into(),
+                range: (2, 0, 2, 4),
+                name: String::new(),
+                content: "XX".into(),
+            },
+            QuickfixDelta {
+                uri: "/sap/bc/adt/oo/classes/zx/source/main".into(),
+                range: (2, 4, 2, 8),
+                name: String::new(),
+                content: "YY".into(),
+            },
+        ];
+        let (out, applied, skipped) =
+            apply_deltas(src, &deltas, "/sap/bc/adt/oo/classes/zx/source/main").unwrap();
+        // 降序应用：先 [4,8)→YY（"bbbbYYbb"），再 [0,4)→XX（"XXYYbb"）
+        // —— 前段替换不影响后段的绝对偏移
+        assert_eq!(applied, 2);
+        assert_eq!(skipped, 0);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], "XXYYbb", "0..4→XX 与 4..8→YY 拼接后应无错位");
+        assert_eq!(lines[0], "aaaa");
+        assert_eq!(lines[2], "cccc");
+    }
+
+    #[test]
+    fn offset_of_validates_bounds() {
+        let text = "ab\ncdef\n";
+        assert_eq!(offset_of(text, 1, 2).unwrap(), 2);
+        assert_eq!(offset_of(text, 2, 4).unwrap(), 7);
+        assert!(offset_of(text, 2, 5).is_err(), "列越界应报错");
+        // 末尾空行段 = EOF 位置（ADT 的 end-of-file delta 常用「行数+1、列 0」）
+        assert_eq!(offset_of(text, 3, 0).unwrap(), 8);
+        assert!(offset_of(text, 3, 1).is_err(), "EOF 行的列越界应报错");
+        assert!(offset_of(text, 4, 0).is_err(), "行彻底越界应报错");
+        assert!(offset_of(text, 0, 0).is_err(), "行号 0 非法");
+    }
+
+    #[test]
+    fn split_uri_fragment_tolerates_partial_fragments() {
+        let (uri, r) = split_uri_fragment("/sap/bc/adt/oo/classes/zx/source/main#start=5,2");
+        assert_eq!(uri, "/sap/bc/adt/oo/classes/zx/source/main");
+        assert_eq!(r, Some((5, 2, 5, 2)), "只有 start 时 end 折叠为同行同列");
+        let (uri2, r2) = split_uri_fragment("/sap/bc/adt/oo/classes/zx/source/main");
+        assert_eq!(r2, None);
+        assert_eq!(uri2.ends_with("/source/main"), true);
+    }
+
+    #[test]
+    fn adt_rel_strips_fragment_and_prefix() {
+        assert_eq!(
+            adt_rel("/sap/bc/adt/quickfixes/evaluation/results/1").unwrap(),
+            "quickfixes/evaluation/results/1"
+        );
+        assert!(adt_rel("/other/path").is_err());
+    }
+}

@@ -45,6 +45,7 @@ pub mod objects;
 pub mod openapi;
 pub mod plugins;
 pub mod pool;
+pub mod quickfix;
 pub mod registry;
 pub mod repos;
 pub mod rfc_server;
