@@ -40,6 +40,7 @@ pub mod invoke;
 pub mod invoke_engine;
 pub mod mcp;
 pub mod metadata;
+pub mod method_source;
 pub mod navigate;
 pub mod oauth_state;
 pub mod objects;
