@@ -679,10 +679,14 @@ async fn adt_proxy_handler(
 }
 
 /// GET /docs —— Redoc 交互式文档（公开页，渲染 /openapi.json）。
-async fn docs_handler() -> impl axum::response::IntoResponse {
+async fn docs_handler(
+    req: axum::http::Request<axum::body::Body>,
+) -> impl axum::response::IntoResponse {
+    // 四页同壳（v1.0.0 UI 统一）：docs 页同样注入导航（Redoc 渲染区在下方）
+    let lang = if lang_prefers_zh(&req) { "zh" } else { "en" };
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        include_str!("ui/docs.html"),
+        crate::ui::inject_nav(include_str!("ui/docs.html"), "docs", lang),
     )
 }
 

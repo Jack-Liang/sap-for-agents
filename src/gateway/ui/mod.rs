@@ -58,7 +58,9 @@ pub fn nav_html(active: &str, lang: &str) -> String {
 /// 既有大页注入导航（`<body` 标签后插入——不改动文件内容本身）。
 /// 幂等：已含导航（sap-for-agents 品牌标记）的页面原样返回。
 pub fn inject_nav(page_html: &str, active: &str, lang: &str) -> String {
-    if page_html.contains("sap-for-agents</span>") {
+    // 幂等守卫：sfa-nav 只由 nav_html 产出（页面自身文案里的品牌 span
+    // （home/docs 的 <span>sap-for-agents</span>）不会误触发）
+    if page_html.contains("sfa-nav") {
         return page_html.to_string();
     }
     let nav = nav_html(active, lang);

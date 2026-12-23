@@ -2,6 +2,22 @@
 
 **v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。
 
+### 工程化整理 + UI 统一（v1.0.0 里程碑版）
+
+**代码组织**（65 个平铺模块 → 10 个域目录，`pub use` 再导出使全部 `crate::<模块>` 引用零改动）：
+`objects/`（域主模块拆为 model/pipeline/create/meta/structured 五件——原 5,272 行最大文件落地）、
+`sap/`（连接/RFC/元数据/ADT）、`quality/`（检查/quickfix/cloud）、`diagnostics/`（调试/日志点/追踪）、
+`repos/`（abapGit 双通道+插件）、`rap/`、`cts/`（+评审 diff）、`transfer/`（导出导入）、
+`mcp/`、`gateway/`（路由/引导配置/鉴权/审计/UI）。10 个大文件的测试模块同步抽离到
+兄弟文件（`#[cfg(test)] mod tests;` 子模块形态），`objects/mod.rs` 4063→57 行枢纽。
+**路由集成锁测试升级**：openapi 路径扫描改递归（src/**/*.rs），覆盖目录化后的全部注册点。
+
+**UI 统一**：页面资产集中 `src/gateway/ui/`（home/setup/logs/docs 双语片段）；
+共用皮肤 `assets/common.css` 由导航以 `<style>` 内联注入（零外部请求、离线可用）；
+logs 页从暗色重建为与 home/setup 同源的亮色三色板（#f7f9fb/#191c1e/#2563eb），
+四页（/、/setup、/logs、/docs）同导航同风格同高亮；注入幂等守卫换 `sfa-nav`
+专属标记（页面自身品牌文案不再误触发）。
+
 ### A4H 全量真机验证（2026-12-23，ABAP Platform 816/752 双系统）
 
 逐端点核对 + 修复 7 轮真机契约偏差（每处均带回归 fixture 收进单测，共 456 tests）：
