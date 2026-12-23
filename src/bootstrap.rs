@@ -7,12 +7,19 @@
 //! 为什么在这里而不是 main.rs：main.rs 是薄可执行入口（只拉起 tokio），
 //! 组装逻辑放进库内才能被测试与嵌入部署复用。
 
+use std::io::IsTerminal;
 use std::sync::Arc;
 
 /// 网关主入口（原 `main()` 的主体；tokio 运行时由 bin 入口提供）。
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 1. 初始化结构化日志（受 RUST_LOG 环境变量控制，默认 info）
+    // ANSI 着色只在真实终端（TTY）启用：stdout 被重定向进文件时（监督器/
+    // 守护进程场景），tracing_subscriber 仍默认发颜色码——编辑器里就成了一片
+    // `Esc[2m` 乱码。NO_COLOR（非空值，no-color.org 约定）在 TTY 下也生效。
+    let ansi = std::io::stdout().is_terminal()
+        && !std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
     tracing_subscriber::fmt()
+        .with_ansi(ansi)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),

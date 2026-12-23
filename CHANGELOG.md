@@ -1,3 +1,7 @@
+## 未发布
+
+- **日志文件 ANSI 乱码修复**：`tracing_subscriber::fmt()` 默认发终端颜色码但不检测 stdout 是否为 TTY——监督器/守护进程把 stdout 重定向进文件后，日志在编辑器里成了一片 `Esc[2m`。现在 stdout 非 TTY 自动关 ANSI；`NO_COLOR`（非空值，no-color.org 约定）在 TTY 下也生效。前台终端运行的颜色输出不受影响。
+
 ## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 全面对标 abap-adt-mcp：质量评审/开发效率/调试增强/护栏合规/免桥 abapGit/RAP 生成器 + 命名令牌权限 + UI 体系化（2026-12-23）
 
 **v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。
