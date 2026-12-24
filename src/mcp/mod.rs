@@ -183,7 +183,7 @@ pub fn tools_manifest() -> Vec<Value> {
         }),
         json!({
             "name": "write_source",
-            "description": "Write FULL source of an ABAP object (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/tabl/stru; tabl = DDIC table DDL 'define table ...'; stru = DDIC structure DDL 'define structure ...') and activate. Destructive: overwrites everything. Pass create:true + description to create the object when missing. For func: FM parameter signatures are part of the source (write them inline in the FUNCTION statement: 'FUNCTION zfm IMPORTING VALUE(iv) TYPE string EXPORTING VALUE(ev) TYPE string. ... ENDFUNCTION.'); classic *\" comment blocks are converted automatically. rfc_enabled:true additionally marks the function module remote-enabled. For surgical edits prefer edit_code.",
+            "description": "Write FULL source of an ABAP object (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/tabl/stru; tabl = DDIC table DDL 'define table ...'; stru = DDIC structure DDL 'define structure ...') and activate. Destructive: overwrites everything. Pass create:true + description to create the object when missing. Description gate: tabl/stru/cds DDL must carry @EndUserText.label, class/intf public METHODS must carry ABAP Doc shorttext ('\"! <p class=\"shorttext\">...</p>'), else 400 ($TMP objects exempt). For func: FM parameter signatures are part of the source (write them inline in the FUNCTION statement: 'FUNCTION zfm IMPORTING VALUE(iv) TYPE string EXPORTING VALUE(ev) TYPE string. ... ENDFUNCTION.'); classic *\" comment blocks are converted automatically; description (no create) updates the FM short text in the same lock. rfc_enabled:true additionally marks the function module remote-enabled. For surgical edits prefer edit_code.",
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "tabl", "stru"], "description": "Object type" },
                 "name": str_param("Object name (uppercase)"),
@@ -191,7 +191,7 @@ pub fn tools_manifest() -> Vec<Value> {
                 "group": { "type": "string", "description": "Function group (func only; auto-resolved when omitted)" },
                 "transport": { "type": "string", "description": "Transport request (optional)" },
                 "create": { "type": "boolean", "description": "Create the object when missing (default false)" },
-                "description": { "type": "string", "description": "Title for auto-creation (required with create:true)" },
+                "description": { "type": "string", "description": "Title for auto-creation (required with create:true); func without create: updates the FM short text; other types without create: rejected" },
                 "devclass": { "type": "string", "description": "Package for auto-creation (default $TMP)" },
                 "rfc_enabled": { "type": "boolean", "description": "func only: mark the function module remote-enabled (processingType=rfc)" },
                 "doc": { "type": "string", "description": "func only: API documentation (Markdown) stored on the registry entry and shown in the OpenAPI catalog" }
@@ -199,7 +199,7 @@ pub fn tools_manifest() -> Vec<Value> {
         }),
         json!({
             "name": "edit_code",
-            "description": "Surgical edit of an existing ABAP object: unique find-and-replace + activate. old_string must match exactly one place; CRLF differences are normalized and a case-insensitive unique fallback applies (SAP stores original case). Empty old_string only works on an empty/new object (with create:true it initializes a new object with new_string). rfc_enabled:true (func only) marks the module remote-enabled after the edit.",
+            "description": "Surgical edit of an existing ABAP object: unique find-and-replace + activate. old_string must match exactly one place; CRLF differences are normalized and a case-insensitive unique fallback applies (SAP stores original case). Empty old_string only works on an empty/new object (with create:true it initializes a new object with new_string). rfc_enabled:true (func only) marks the module remote-enabled after the edit; description (func only, without create) updates the FM short text.",
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "tabl", "stru"], "description": "Object type" },
                 "name": str_param("Object name"),
@@ -208,18 +208,18 @@ pub fn tools_manifest() -> Vec<Value> {
                 "group": { "type": "string", "description": "Function group (func only)" },
                 "transport": { "type": "string", "description": "Transport request (optional)" },
                 "create": { "type": "boolean", "description": "Create the object when missing; new_string becomes the initial source (default false)" },
-                "description": { "type": "string", "description": "Title for auto-creation" },
+                "description": { "type": "string", "description": "Title for auto-creation; func without create: updates the FM short text; other types without create: rejected" },
                 "rfc_enabled": { "type": "boolean", "description": "func only: mark remote-enabled after the write" },
                 "doc": { "type": "string", "description": "func only: API documentation (Markdown) stored on the registry entry and shown in the OpenAPI catalog" }
             }, "required": ["type", "name", "old_string", "new_string"] }
         }),
         json!({
             "name": "create_object",
-            "description": "Create an ABAP object shell (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package) via ADT. Optional 'source' writes+activates the first version in one call. srvb requires service_definition (optional binding_type/binding_version/binding_category). msag accepts optional initial messages array [{number, text}]. package: devclass = parent package, software_component optional (candidates ZLOCAL/LOCAL/HOME tried in order).",
+            "description": "Create an ABAP object shell (prog/incl/class/intf/func/fugr/cds/dcl/bdef/srvd/srvb/msag/tabl/stru/package) via ADT. Optional 'source' writes+activates the first version in one call. Description gate: description is mandatory outside $TMP and must not equal the object name (empty + $TMP defaults to the name; response carries description_defaulted). When source is included: tabl/stru/cds DDL must carry @EndUserText.label, class/intf public METHODS must carry ABAP Doc shorttext ('\"! <p class=\"shorttext\">...</p>'). srvb requires service_definition (optional binding_type/binding_version/binding_category). msag accepts optional initial messages array [{number, text}]. package: devclass = parent package, software_component optional (candidates ZLOCAL/LOCAL/HOME tried in order).",
             "inputSchema": { "type": "object", "properties": {
                 "type": { "type": "string", "enum": ["prog", "incl", "class", "intf", "func", "fugr", "cds", "dcl", "bdef", "srvd", "srvb", "msag", "tabl", "stru", "package"], "description": "Object type" },
                 "name": str_param("Object name (uppercase)"),
-                "description": str_param("Object title / short text (required)"),
+                "description": str_param("Object title / short text — business meaning, never the object name itself; mandatory outside $TMP (empty + $TMP defaults to the name)"),
                 "devclass": { "type": "string", "description": "Package (default $TMP); for package type: parent package" },
                 "group": { "type": "string", "description": "Function group (func only)" },
                 "transport": { "type": "string", "description": "Transport request (optional)" },
@@ -1140,8 +1140,12 @@ async fn call_tool(
                         .and_then(|v| v.as_str())
                         .map(String::from),
                 };
-                crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
+                let desc_defaulted =
+                    crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
                 let mut out = json!({ "created": true, "type": obj_type.api_name(), "name": name });
+                if desc_defaulted {
+                    out["description_defaulted"] = json!(true);
+                }
                 if obj_type == ObjectType::Msag {
                     if let Some(msgs_val) = args.get("messages") {
                         let msgs: Vec<crate::objects::MessageEntry> =
@@ -1180,6 +1184,8 @@ async fn call_tool(
                             true,
                             rfc_enabled,
                             doc.as_deref(),
+                            true,
+                            None,
                         )
                         .await?;
                         crate::objects::drain_pool_after_write(&sys, obj_type);
@@ -1189,12 +1195,32 @@ async fn call_tool(
                 return Ok(out);
             }
 
+            // 函数描述后补（仅 func；create:true 时描述由建壳消费）。
+            // 与 REST 同契约：非 func 的普通写入带 description = 字段误用，明确拒绝
+            let desc_given = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let fm_desc = desc_given.filter(|_| obj_type == ObjectType::Function && !create);
+            if desc_given.is_some() && !create && fm_desc.is_none() {
+                return Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!(
+                        "description 仅在 create:true（自动建壳）或 func 写入（描述后补）时可用——{} 的描述只在创建时写入",
+                        obj_type.api_name()
+                    ),
+                    key: "DESCRIPTION_UPDATE_UNSUPPORTED".into(),
+                });
+            }
             let opts = crate::objects::WriteOpts {
                 transport: transport.as_deref(),
                 activate: true,
                 create_desc: create.then_some(description.as_str()),
                 rfc_enabled,
                 doc: doc.as_deref(),
+                fm_desc,
             };
             let outcome: serde_json::Value = if tool == "write_source" {
                 let source = req_str(&args, "source")?;
