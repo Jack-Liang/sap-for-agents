@@ -58,6 +58,36 @@ pub(crate) fn append(fields: serde_json::Value) {
     }
 }
 
+/// 审计路径排除表（SAP_AUDIT_EXCLUDE，逗号分隔前缀）：部署者显式声明
+/// 无审计价值的路径（如配置台轮询 /api/settings、/logs 页自身的
+/// /api/audit）——审计不静默丢弃任何记录，排除必须由部署者显式开启。
+static AUDIT_EXCLUDE: LazyLock<Vec<String>> = LazyLock::new(|| {
+    std::env::var("SAP_AUDIT_EXCLUDE")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+});
+
+/// 排除前缀条数（启动自述用——审计状态可观测）。
+pub(crate) fn exclude_count() -> usize {
+    AUDIT_EXCLUDE.len()
+}
+
+/// 路径是否命中排除前缀（精确段语义：`/api/audit` 排除 `/api/audit` 与
+/// `/api/audit/x`，但不误伤 `/api/auditory`——前缀后必须是串尾或 `/`）。
+pub(crate) fn is_excluded(path: &str) -> bool {
+    path_matches_exclude(path, &AUDIT_EXCLUDE)
+}
+
+/// 纯函数核心（可测）：env 的 LazyLock 每进程只求值一次，单测走这里。
+fn path_matches_exclude(path: &str, exclude: &[String]) -> bool {
+    exclude
+        .iter()
+        .any(|p| path == p || (path.starts_with(p.as_str()) && path[p.len()..].starts_with('/')))
+}
+
 /// 敏感键脱敏（MCP args 用）：键含 pass/secret/token/authorization/cookie → REDACTED。
 pub(crate) fn redact_args(args: &serde_json::Value) -> serde_json::Value {
     match args {
@@ -149,5 +179,40 @@ mod tests {
     fn disabled_by_default() {
         // 测试进程没设 SAP_AUDIT_FILE——append 是 no-op（不炸即可）
         assert!(!enabled() || std::env::var("SAP_AUDIT_FILE").is_ok());
+    }
+
+    #[test]
+    fn dotenv_loads_audit_config() {
+        // 复盘「.env 开审计失效」之谜：dotenvy 必须能从项目根 .env 解析出
+        // 审计配置（测试进程 CWD = 项目根；若本测试失败 = dotenvy 对当前
+        // .env 解析失败，审计将无法按 .env 配置开启）。
+        let _ = dotenvy::dotenv();
+        assert!(
+            std::env::var("SAP_AUDIT_FILE").is_ok(),
+            "dotenvy 未能从 .env 加载 SAP_AUDIT_FILE"
+        );
+        assert!(
+            std::env::var("SAP_AUDIT_EXCLUDE").is_ok(),
+            "dotenvy 未能从 .env 加载 SAP_AUDIT_EXCLUDE"
+        );
+    }
+
+    #[test]
+    fn exclude_prefixes_match_by_segment() {
+        let list: Vec<String> = ["/api/settings", "/api/audit", "/api/setup/system"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // 精确命中与前缀段命中
+        assert!(path_matches_exclude("/api/settings", &list));
+        assert!(path_matches_exclude("/api/audit", &list));
+        assert!(path_matches_exclude("/api/setup/system/a4h", &list));
+        // 段边界：不误伤同前缀异名路径
+        assert!(!path_matches_exclude("/api/auditory", &list));
+        assert!(!path_matches_exclude("/api/settingsx", &list));
+        assert!(!path_matches_exclude("/api/setup/systemx/a4h", &list));
+        // 未列入的路径放行；空表全放行
+        assert!(!path_matches_exclude("/api/rfc", &list));
+        assert!(!path_matches_exclude("/api/rfc", &[]));
     }
 }

@@ -732,8 +732,10 @@ pub async fn mcp_handler(
                 .get("mcp-protocol-version")
                 .and_then(|v| v.to_str().ok());
             let structured = supports_structured(negotiate_version(header_ver));
-            // 审计（v1.0.0 P4.13）：MCP 工具调用记 tool + 脱敏 args
-            if crate::audit::enabled() {
+            // 审计（v1.0.0 P4.13）：MCP 工具调用记 tool + 脱敏 args。
+            // 与中间件同规：SAP_AUDIT_EXCLUDE 命中 /mcp 时全免（部署者
+            // 排除语义 = 该路径零审计行，中间件与直写两个入口一致）
+            if crate::audit::enabled() && !crate::audit::is_excluded("/mcp") {
                 crate::audit::append(serde_json::json!({
                     "ts": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)

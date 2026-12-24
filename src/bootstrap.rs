@@ -31,6 +31,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 2. 加载 .env（找不到文件不报错，可由真实环境变量替代）
     let _ = dotenvy::dotenv();
 
+    // 2.5 审计状态自述（SAP_AUDIT_FILE / SAP_AUDIT_EXCLUDE——.env 与显式
+    // env 皆可；此前 .env 开审计失效过一次且不可观测，从此启动即明示）
+    tracing::info!(
+        audit = crate::audit::enabled(),
+        exclude_prefixes = crate::audit::exclude_count(),
+        "审计配置"
+    );
+
     // 3. 决定运行模式：client（默认）/ server / both
     let role = std::env::var("SAP_ROLE").unwrap_or_else(|_| "client".to_string());
     tracing::info!(%role, "运行模式");

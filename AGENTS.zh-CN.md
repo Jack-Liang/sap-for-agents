@@ -106,7 +106,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | **Clean Core 检查**（SAP cloudification 仓库 24h 缓存 + 后端 apireleases；prohibited 最高优先） | `POST /api/cloud/check` |
 | **per-system 策略**（allowed_packages / denied·allowed_tables / allowed_transports / allow_free_sql——共享层强制，MCP 同样过门） | `sap_systems.toml` 的 `[systems.x.policy]` |
 | **命名令牌 + 角色**（admin|write|read，每令牌系统白名单，过期日——与 `SAP_API_KEY` 完全向后兼容） | `sap_users.toml`（`[[tokens]]`）· `GET`·`POST`·`DELETE /api/users` |
-| **审计日志文件 + 查看页**（每调用一行 JSON 带 caller 身份；MCP args 脱敏） | `SAP_AUDIT_FILE` · `GET /api/audit` · `GET /logs`（浏览器页） |
+| **审计日志文件 + 查看页**（每调用一行 JSON 带 caller 身份；MCP args 脱敏；观察者噪音可经 `SAP_AUDIT_EXCLUDE` 路径前缀排除） | `SAP_AUDIT_FILE` · `SAP_AUDIT_EXCLUDE` · `GET /api/audit` · `GET /logs`（浏览器页） |
 | **ADT 能力探测**（discovery → 命名能力表；缺集合端点答 503 ADT_CAPABILITY_MISSING 而非裸 404） | `GET /api/caps` · `/api/systems` 的 `adt_capabilities` |
 | **SAT 运行时跟踪**（parameters → config → hitlist/dbAccesses/statements aggcalltree；矩阵守卫；占位用户守卫） | `GET/POST/DELETE /api/traces**` |
 | **RAP 生成器**（feed → schema/content → validate → preview → generate（+批激活）；链式 `run` 带 dry_run） | `GET/POST /api/rap/**` · `POST /api/rap/run` |

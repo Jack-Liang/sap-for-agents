@@ -731,6 +731,11 @@ async fn audit_middleware(
     }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // 部署者显式排除的路径（SAP_AUDIT_EXCLUDE，前缀段匹配）——观察者轮询
+    // （配置台 /api/settings、/logs 自身的 /api/audit 等）不产生审计噪音
+    if crate::audit::is_excluded(&path) {
+        return next.run(req).await;
+    }
     let query = req.uri().query().unwrap_or("").to_string();
     let system = req
         .extensions()

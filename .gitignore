@@ -58,3 +58,5 @@ gw_*
 
 # 运行时缓存（cloudification 仓库 24h 缓存等）
 cache/
+audit.jsonl
+gateway.log

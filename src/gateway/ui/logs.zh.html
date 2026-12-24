@@ -1,53 +1,142 @@
-<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
-  <input id="f-tool" class="sfa-input" placeholder="工具名（如 invoke_rfc）">
-  <input id="f-path" class="sfa-input" placeholder="路径包含（如 /api/rfc）">
-  <input id="f-status" class="sfa-input" placeholder="状态码（如 403）" style="width:90px;">
-  <input id="f-limit" class="sfa-input" placeholder="条数" value="100" style="width:70px;">
-  <button onclick="load()" class="sfa-btn">刷新</button>
-  <span id="meta" style="color:var(--sfa-muted);align-self:center;font-size:13px;"></span>
+<!-- /logs 片段（zh）——render_shell 提供设计系统/导航/页脚；本片段只写正文。
+     组件与全站同源：bento-card 容器 / label-caps 表头 / code-md 等宽。
+     交互：服务端过滤（tool/path/status/limit）+ 客户端状态快捷片（2xx/4xx/5xx）
+     + 5s 自动刷新开关；时间列本地化（悬停看完整 UTC ISO）。
+     SPA 纪律：定时器经 window.SFA_cleanup 自清理（换页不叠加轮询）。 -->
+<div class="bento-card">
+  <div class="flex flex-wrap items-center gap-sm mb-md">
+    <input id="f-tool" placeholder="工具名（如 invoke_rfc）"
+      class="bg-surface-container-lowest border border-outline-variant rounded-lg px-sm py-xs font-code-md text-code-md text-on-surface focus:outline-none focus:border-primary">
+    <input id="f-path" placeholder="路径包含（如 /api/rfc）"
+      class="bg-surface-container-lowest border border-outline-variant rounded-lg px-sm py-xs font-code-md text-code-md text-on-surface focus:outline-none focus:border-primary">
+    <input id="f-status" placeholder="状态码" style="width:90px;"
+      class="bg-surface-container-lowest border border-outline-variant rounded-lg px-sm py-xs font-code-md text-code-md text-on-surface focus:outline-none focus:border-primary">
+    <input id="f-limit" placeholder="条数" value="100" style="width:80px;"
+      class="bg-surface-container-lowest border border-outline-variant rounded-lg px-sm py-xs font-code-md text-code-md text-on-surface focus:outline-none focus:border-primary">
+    <button onclick="load()"
+      class="px-md py-xs bg-primary text-on-primary rounded-full font-body-md text-body-md font-bold hover:bg-primary-container transition-colors cursor-pointer">刷新</button>
+    <span id="meta" class="font-code-sm text-code-sm text-on-surface-variant self-center"></span>
+  </div>
+  <div class="flex flex-wrap items-center gap-sm mb-md">
+    <div id="chips" class="flex items-center gap-1">
+      <button data-chip="all" class="px-sm py-xs rounded-full font-code-sm text-code-sm border border-outline-variant cursor-pointer transition-colors">全部</button>
+      <button data-chip="2" class="px-sm py-xs rounded-full font-code-sm text-code-sm border border-outline-variant cursor-pointer hover:border-primary transition-colors">2xx</button>
+      <button data-chip="4" class="px-sm py-xs rounded-full font-code-sm text-code-sm border border-outline-variant cursor-pointer hover:border-primary transition-colors">4xx</button>
+      <button data-chip="5" class="px-sm py-xs rounded-full font-code-sm text-code-sm border border-outline-variant cursor-pointer hover:border-primary transition-colors">5xx</button>
+    </div>
+    <label class="flex items-center gap-xs font-code-sm text-code-sm text-on-surface-variant cursor-pointer select-none">
+      <input id="f-auto" type="checkbox" class="accent-[#00687a]"> 自动 · 5s
+    </label>
+    <label class="flex items-center gap-xs font-code-sm text-code-sm text-on-surface-variant cursor-pointer select-none"
+      title="隐藏观察者噪音：配置台轮询（/api/settings、/api/setup/system/*）、本页自身的 /api/audit、/api/systems、/logs 页面访问">
+      <input id="f-quiet" type="checkbox" class="accent-[#00687a]"> 隐藏 UI 轮询
+    </label>
+  </div>
+  <div class="overflow-x-auto">
+    <table class="w-full font-code-md text-code-md" id="tbl">
+      <thead><tr class="border-b border-outline-variant">
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">时间</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">方法</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">路径</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">系统</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">状态</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">耗时ms</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">调用者</th>
+        <th class="py-xs px-sm text-left text-label-caps text-on-surface-variant uppercase tracking-wide">MCP工具</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="font-body-sm text-body-sm text-on-surface-variant mt-md">由 <code class="font-code-sm">SAP_AUDIT_FILE</code> 开启；
+    工具/路径/状态过滤在服务端执行（<code class="font-code-sm">/api/audit</code>），状态快捷片过滤当前已加载窗口，最新在前。
+    MCP 工具行的原始记录带脱敏 args——点行展开。</p>
 </div>
-<table class="sfa-table" id="tbl" style="font-size:12px;">
-  <thead><tr>
-    <th class="p-2">时间</th><th class="p-2">方法</th><th class="p-2">路径</th>
-    <th class="p-2">系统</th><th class="p-2">状态</th><th class="p-2">耗时ms</th>
-    <th class="p-2">调用者</th><th class="p-2">MCP工具</th>
-  </tr></thead>
-  <tbody id="rows"></tbody>
-</table>
-<p style="color:var(--sfa-muted);font-size:12px;margin-top:16px;">由 SAP_AUDIT_FILE 开启（P4.13）；过滤在服务端执行（/api/audit），最新在前。MCP 工具行的原始记录带脱敏 args——点行展开。</p>
 <script>
 function cell(r, k) { return (r[k] === null || r[k] === undefined) ? "" : r[k]; }
+function fmtTime(ts) {
+  if (ts === undefined || ts === null || ts === '') return '';
+  var d = new Date(Number(ts));
+  if (isNaN(d)) return String(ts);
+  function p(x) { return ('0' + x).slice(-2); }
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+var loaded = [];
+var chip = 'all';
+var autoTimer = null;
+// 观察者噪音：开着 UI 看日志时 UI 自己制造的记录（配置台轮询 + 本页刷新）。
+// 服务端等价物是 SAP_AUDIT_EXCLUDE（部署者显式声明）——这里是查看侧一键过滤。
+var QUIET = ['/api/settings', '/api/setup/system', '/api/audit', '/api/systems', '/logs'];
+
+function quietMatch(r) {
+  if (!document.getElementById('f-quiet').checked) return true;
+  var p = r.path || '';
+  return !QUIET.some(function (q) { return p === q || p.indexOf(q + '/') === 0; });
+}
+
+function chipMatch(st) {
+  var n = Number(st) || 0;
+  if (chip === 'all') return true;
+  if (chip === '2') return n >= 200 && n < 300;
+  if (chip === '4') return n >= 400 && n < 500;
+  if (chip === '5') return n >= 500 && n < 600;
+  return true;
+}
+function renderRows() {
+  var rows = document.getElementById('rows');
+  rows.innerHTML = '';
+  for (const r of loaded) {
+    const st = r.status || '';
+    if (!chipMatch(st) || !quietMatch(r)) continue;
+    const color = st >= 500 ? 'text-error font-bold' : st >= 400 ? 'text-[#8a6a00] font-bold' : 'text-[#1b7f3b]';
+    const dot = st >= 500 ? 'bg-red-500' : st >= 400 ? 'bg-amber-500' : 'bg-green-500';
+    const tr = document.createElement('tr');
+    tr.className = 'border-b border-outline-variant/40 hover:bg-surface-container-low cursor-pointer';
+    const iso = r.ts ? new Date(Number(r.ts)).toISOString() : '';
+    tr.innerHTML = `<td class="py-xs px-sm" title="${iso}">${fmtTime(r.ts)}</td><td class="py-xs px-sm">${cell(r,'method')}</td>` +
+      `<td class="py-xs px-sm">${cell(r,'path')}</td><td class="py-xs px-sm">${cell(r,'system')||''}</td>` +
+      `<td class="py-xs px-sm ${color}"><span class="inline-block w-1.5 h-1.5 rounded-full ${dot} mr-1.5 align-middle"></span>${st}</td><td class="py-xs px-sm">${cell(r,'duration_ms')}</td>` +
+      `<td class="py-xs px-sm">${cell(r,'caller')||''}</td><td class="py-xs px-sm">${cell(r,'mcp_tool')||''}</td>`;
+    tr.onclick = () => {
+      let d = tr.nextSibling;
+      if (d && d.dataset && d.dataset.detail === '1') { d.remove(); return; }
+      const det = document.createElement('tr');
+      det.dataset.detail = '1';
+      det.innerHTML = `<td colspan="8" class="p-sm"><pre class="bg-surface-container-low rounded-lg p-sm font-code-md text-[11px] text-on-surface-variant whitespace-pre-wrap overflow-auto">${JSON.stringify(r, null, 2).replace(/</g,'&lt;')}</pre></td>`;
+      tr.after(det);
+    };
+    rows.appendChild(tr);
+  }
+}
 async function load() {
   const p = new URLSearchParams();
   const t = document.getElementById('f-tool').value; if (t) p.set('tool', t);
   const pa = document.getElementById('f-path').value; if (pa) p.set('path', pa);
   const st = document.getElementById('f-status').value; if (st) p.set('status', st);
   const li = document.getElementById('f-limit').value; if (li) p.set('limit', li);
-  const resp = await fetch('/api/audit?' + p.toString());
-  const data = await resp.json();
-  if (!resp.ok) { document.getElementById('meta').textContent = data.error?.message || '错误'; return; }
-  document.getElementById('meta').textContent = data.count + ' 条 · ' + data.file;
-  const rows = document.getElementById('rows');
-  rows.innerHTML = '';
-  for (const r of data.records) {
-    const st = r.status || '';
-    const color = st >= 500 ? 'text-red-600' : st >= 400 ? 'text-amber-600' : 'text-green-600';
-    const tr = document.createElement('tr');
-    tr.className = 'row';
-    tr.innerHTML = `<td class="p-2">${cell(r,'ts')}</td><td class="p-2">${cell(r,'method')}</td>` +
-      `<td class="p-2">${cell(r,'path')}</td><td class="p-2">${cell(r,'system')||''}</td>` +
-      `<td class="p-2 ${color}">${st}</td><td class="p-2">${cell(r,'duration_ms')}</td>` +
-      `<td class="p-2">${cell(r,'caller')||''}</td><td class="p-2">${cell(r,'mcp_tool')||''}</td>`;
-    tr.onclick = () => {
-      let d = tr.nextSibling;
-      if (d && d.dataset && d.dataset.detail === '1') { d.remove(); return; }
-      const det = document.createElement('tr');
-      det.dataset.detail = '1';
-      det.innerHTML = `<td colspan="8" class="p-3"><pre class="sfa-json">${JSON.stringify(r, null, 2).replace(/</g,'&lt;')}</pre></td>`;
-      tr.after(det);
-    };
-    rows.appendChild(tr);
-  }
+  try {
+    const resp = await fetch('/api/audit?' + p.toString());
+    const data = await resp.json();
+    if (!resp.ok) { document.getElementById('meta').textContent = data.error?.message || '错误'; return; }
+    loaded = data.records || [];
+    document.getElementById('meta').textContent = data.count + ' 条 · ' + data.file;
+    renderRows();
+  } catch (e) { document.getElementById('meta').textContent = '拉取失败'; }
 }
+document.getElementById('chips').addEventListener('click', function (e) {
+  const b = e.target.closest('button[data-chip]');
+  if (!b) return;
+  chip = b.dataset.chip;
+  this.querySelectorAll('button').forEach(function (x) {
+    const on = x.dataset.chip === chip;
+    x.className = 'px-sm py-xs rounded-full font-code-sm text-code-sm border cursor-pointer transition-colors ' +
+      (on ? 'bg-primary text-on-primary border-primary' : 'border-outline-variant hover:border-primary');
+  });
+  renderRows();
+});
+document.getElementById('f-auto').addEventListener('change', function () {
+  if (this.checked) { autoTimer = setInterval(load, 5000); load(); }
+  else if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+});
+window.SFA_cleanup = function () { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } };
 load();
 </script>

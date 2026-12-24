@@ -106,7 +106,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | **Clean Core check** (SAP cloudification repo 24h-cache + backend apireleases; prohibited outranks) | `POST /api/cloud/check` |
 | **Per-system policy** (allowed_packages / denied·allowed_tables / allowed_transports / allow_free_sql — enforced in the shared layer, MCP included) | `[systems.x.policy]` in `sap_systems.toml` |
 | **Named tokens + roles** (admin|write|read, per-token system allowlist, expiry — fully backward compatible with `SAP_API_KEY`) | `sap_users.toml` (`[[tokens]]`) · `GET`·`POST`·`DELETE /api/users` |
-| **Audit log file + viewer** (JSONL per API call with caller identity; MCP args redacted) | `SAP_AUDIT_FILE` · `GET /api/audit` · `GET /logs` (browser page) |
+| **Audit log file + viewer** (JSONL per API call with caller identity; MCP args redacted; observer noise excludable via `SAP_AUDIT_EXCLUDE` path prefixes) | `SAP_AUDIT_FILE` · `SAP_AUDIT_EXCLUDE` · `GET /api/audit` · `GET /logs` (browser page) |
 | **ADT capability probe** (discovery → named capability map; missing collections answer 503 ADT_CAPABILITY_MISSING instead of raw 404) | `GET /api/caps` · `adt_capabilities` on `/api/systems` |
 | **SAT runtime traces** (parameters → config → hitlist/dbAccesses/statements aggcalltree; matrix guard; placeholder-user guard) | `GET/POST/DELETE /api/traces**` |
 | **RAP generator** (feed → schema/content → validate → preview → generate (+ batch activate); chained `run` with dry_run) | `GET/POST /api/rap/**` · `POST /api/rap/run` |
