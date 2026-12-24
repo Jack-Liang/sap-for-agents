@@ -1570,7 +1570,9 @@ async fn import_source_object_inner(
             transport: transport.map(|s| s.to_string()),
             software_component: None,
         };
-        if let Err(e) = crate::objects::create_object(sys, obj_type, name, group, &spec).await {
+        if let Err(e) =
+            crate::objects::create_object_restore(sys, obj_type, name, group, &spec).await
+        {
             return Err(vec![format!("建壳失败: {}", e.message)]);
         }
     } else if description.is_some() {
@@ -1585,6 +1587,9 @@ async fn import_source_object_inner(
         source,
         transport,
         activate_flag,
+        false,
+        None,
+        // restore 语义：描述门禁豁免（DDL label / 方法短文本 lint）
         false,
         None,
     )
@@ -1659,7 +1664,8 @@ async fn import_fugr(
             software_component: None,
         };
         if let Err(e) =
-            crate::objects::create_object(sys, ObjectType::FunctionGroup, group, "", &spec).await
+            crate::objects::create_object_restore(sys, ObjectType::FunctionGroup, group, "", &spec)
+                .await
         {
             return Err(vec![format!("函数组建壳失败: {}", e.message)]);
         }
@@ -1688,6 +1694,8 @@ async fn import_fugr(
             transport,
             false, // includes 随最终 FM 一起激活（两相纪律）
             false,
+            None,
+            false, // restore 语义：描述门禁豁免
             None,
         )
         .await;
@@ -1771,7 +1779,8 @@ async fn import_fugr(
                 software_component: None,
             };
             if let Err(e) =
-                crate::objects::create_object(sys, ObjectType::Function, &fm, group, &spec).await
+                crate::objects::create_object_restore(sys, ObjectType::Function, &fm, group, &spec)
+                    .await
             {
                 fm_problems.push(format!("FM {fm} 建壳失败: {}", e.message));
                 continue;
@@ -1786,6 +1795,8 @@ async fn import_fugr(
             transport,
             activate_flag,
             rfc,
+            None,
+            false, // restore 语义：描述门禁豁免
             None,
         )
         .await;

@@ -385,7 +385,8 @@ async fn import_package_handler(
             transport: None,
             software_component: None,
         };
-        match crate::objects::create_object(&sys, ObjectType::Package, to, "", &spec).await {
+        match crate::objects::create_object_restore(&sys, ObjectType::Package, to, "", &spec).await
+        {
             Ok(()) => {
                 packages.push(serde_json::json!({"from": from, "to": to, "action": "created"}))
             }
@@ -431,7 +432,7 @@ async fn import_package_handler(
                     transport: None,
                     software_component: None,
                 };
-                crate::objects::create_object(&sys, ot, &p.name, &p.group, &spec)
+                crate::objects::create_object_restore(&sys, ot, &p.name, &p.group, &spec)
                     .await
                     .err()
                     .map(|e| e.message)
@@ -487,7 +488,7 @@ async fn import_package_handler(
         };
         // 不存在先建壳（描述 = manifest description 或对象名），再写
         if !state.exists {
-            if let Err(e) = crate::objects::create_object(
+            if let Err(e) = crate::objects::create_object_restore(
                 &sys,
                 ot,
                 &p.name,
@@ -510,6 +511,8 @@ async fn import_package_handler(
         // 写入（activate:false——两阶段激活的第二阶段统一做）
         match crate::objects::write_object_source(
             &sys, ot, &p.name, &p.group, source, None, false, false, None,
+            false, // restore 语义：描述门禁豁免
+            None,
         )
         .await
         {
