@@ -183,18 +183,48 @@ mod tests {
 
     #[test]
     fn dotenv_loads_audit_config() {
-        // 复盘「.env 开审计失效」之谜：dotenvy 必须能从项目根 .env 解析出
-        // 审计配置（测试进程 CWD = 项目根；若本测试失败 = dotenvy 对当前
-        // .env 解析失败，审计将无法按 .env 配置开启）。
-        let _ = dotenvy::dotenv();
+        // 复盘「.env 开审计失效」之谜：.env 曾有一行反斜杠 Windows 路径
+        // （SAP_SDK_HOST_PATH=C:\Users\...）令 dotenvy fail-fast，其后的
+        // 审计配置静默失效。本测试锁死两个层面：
+        // ① 项目根 .env（本地存在时）必须可整体解析（CI 无 .env → 跳过）；
+        // ② 自包含临时文件：反斜杠路径行 + 普通审计行同文件逐条解析，
+        //    当前正斜杠形态必须可解析且值完整往返。
+        let local = std::path::Path::new(".env");
+        if local.exists() {
+            let iter = dotenvy::from_path_iter(local);
+            assert!(
+                iter.is_ok(),
+                "dotenvy 无法解析项目 .env: {:?}",
+                iter.err().map(|e| e.to_string())
+            );
+        }
+        let dir = std::env::temp_dir().join("sfa_dotenv_regression");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(".env");
+        std::fs::write(
+            &f,
+            "SAP_SDK_HOST_PATH=C:/Users/demo/nwrfcsdk/lib/linux-x86_64\n\
+             SAP_AUDIT_FILE=audit.jsonl\n\
+             SAP_AUDIT_EXCLUDE=/api/settings,/api/audit\n",
+        )
+        .unwrap();
+        let iter = dotenvy::from_path_iter(&f);
         assert!(
-            std::env::var("SAP_AUDIT_FILE").is_ok(),
-            "dotenvy 未能从 .env 加载 SAP_AUDIT_FILE"
+            iter.is_ok(),
+            "dotenvy 解析定版形态失败: {:?}",
+            iter.err().map(|e| e.to_string())
         );
-        assert!(
-            std::env::var("SAP_AUDIT_EXCLUDE").is_ok(),
-            "dotenvy 未能从 .env 加载 SAP_AUDIT_EXCLUDE"
+        let mut got = std::collections::HashMap::new();
+        for kv in iter.unwrap().flatten() {
+            got.insert(kv.0, kv.1);
+        }
+        assert_eq!(got.get("SAP_AUDIT_FILE").map(String::as_str), Some("audit.jsonl"));
+        assert_eq!(
+            got.get("SAP_AUDIT_EXCLUDE").map(String::as_str),
+            Some("/api/settings,/api/audit")
         );
+        assert!(got.contains_key("SAP_SDK_HOST_PATH"), "路径行丢失");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
