@@ -64,13 +64,13 @@ pub fn nav_html(active: &str, lang: &str) -> String {
         (
             "网关探活状态——点击打开配置台查看各系统连接详情",
             "检测中…",
-            "v1.0.0 — 首个正式版 · /api/** 稳定契约（点击看网关自描述）",
+            "/api/** 稳定契约自 v1.0.0 起（点击看网关自描述）",
         )
     } else {
         (
             "Gateway liveness — click to open the setup console for per-system details",
             "Checking…",
-            "v1.0.0 — first stable release · /api/** stable contract (click for gateway self-description)",
+            "/api/** stable contract since v1.0.0 (click for gateway self-description)",
         )
     };
     let link = |href: &str, label: &str, key: &str| {
@@ -644,7 +644,7 @@ mod tests {
         assert!(en.contains("status-dot") && en.contains("lang=en") && en.contains("lang=zh"));
         assert!(en.contains("sfa-mobile-nav"), "移动端导航行缺失");
         assert!(
-            en.contains(">v1.0.0</a>"),
+            en.contains(&format!(">v{}</a>", env!("CARGO_PKG_VERSION"))),
             "正式版徽章缺失（nav 品牌旁的版本药丸）"
         );
         // 导航不含脚本（路由整节点替换安全）

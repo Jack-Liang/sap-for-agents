@@ -1,4 +1,6 @@
-## 未发布
+## [v1.1.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.1.0) — 描述门禁 + 审计降噪 + 安全加固 + UI 体系化二期（2026-12-24）
+
+**⚠️ 行为变化（升级前必读）**：写入端点新增**描述门禁**——$TMP 之外建对象必须带 `description`（照抄对象名的懒描述被拒），tabl/stru/cds 的 DDL 必须带 `@EndUserText.label`，类/接口 public 区方法声明必须带 ABAP Doc 短文本；此前能成功的写入现在会收到 `400 CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED`（均带自愈 hint）。`$TMP` 本地对象、`SAP_READ_ONLY` 部署与 import/restore 路径不受影响。语义分析类代理此前建的无描述存量对象，编辑时会被要求"边修边补"。审计新增 `SAP_AUDIT_EXCLUDE`（部署者显式排除观察者噪音路径）。
 
 - **描述门禁：AI 新建对象强制带描述（写时拦截，不靠提示词自觉）**。AI 经网关建表/结构/函数/类时漏写描述的四个缺口，各自补上：
   - **create 门强化**：`description` 在 $TMP 之外必填（原有），新增拒绝**懒描述**（照抄对象名 → `400 CREATE_DESC_NAME_ONLY`）；$TMP 空描述放行并回落对象名（SE80 本地对象惯例，响应带 `description_defaulted`）。SRVB 专用创建契约此前绕过 create 门——在 `create_srvb_object` 入口补上同一套校验。
