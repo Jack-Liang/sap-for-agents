@@ -50,16 +50,19 @@ fn manifest_covers_core_workflow() {
     // （数量随 plugins/ 目录漂移，设计上不进锁面）；且插件注册表是全局状态，
     // 其它测试并行触发 rescan 会往 tools_manifest() 里追加插件工具——直接锁
     // 总数会随并行调度漂移（CI 实证 51 vs 48）。按名字剔除插件工具后锁核心。
-    let plugin_names: std::collections::HashSet<String> =
-        crate::thin_plugins::mcp_tool_defs()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap_or("").to_string())
-            .collect();
+    let plugin_names: std::collections::HashSet<String> = crate::thin_plugins::mcp_tool_defs()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
+        .collect();
     let core: Vec<&Value> = tools
         .iter()
         .filter(|t| !plugin_names.contains(t["name"].as_str().unwrap_or("")))
         .collect();
-    assert_eq!(core.len(), 48, "v1 核心工具清单数量漂移——增删工具请同步本测试");
+    assert_eq!(
+        core.len(),
+        48,
+        "v1 核心工具清单数量漂移——增删工具请同步本测试"
+    );
     for v1 in v1_tool_names() {
         let t = tools.iter().find(|t| t["name"].as_str() == Some(v1));
         assert!(t.is_some(), "v1 工具 {v1} 缺 manifest 条目");

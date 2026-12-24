@@ -218,7 +218,10 @@ mod tests {
         for kv in iter.unwrap().flatten() {
             got.insert(kv.0, kv.1);
         }
-        assert_eq!(got.get("SAP_AUDIT_FILE").map(String::as_str), Some("audit.jsonl"));
+        assert_eq!(
+            got.get("SAP_AUDIT_FILE").map(String::as_str),
+            Some("audit.jsonl")
+        );
         assert_eq!(
             got.get("SAP_AUDIT_EXCLUDE").map(String::as_str),
             Some("/api/settings,/api/audit")
