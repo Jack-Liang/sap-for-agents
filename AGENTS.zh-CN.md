@@ -99,6 +99,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | **版本 diff**（from/to 选择器：id / 传输号子串 / 索引） | `GET /api/objects/{type}/{name}/diff?from=&to=` |
 | **删除前检查**（Eclipse 删除对话框同一调用——只读；锁定传输 + 消息） | `POST /api/objects/delete-check` |
 | **方法级源码**（METHOD…ENDMETHOD 切片；AMDP 感知；body-only 自动包头尾；testclasses 用 in_class 限定） | `GET`·`PUT /api/objects/class/{name}/methods/{method}` · `GET .../includes` |
+| **方法描述**（声明上方 upsert ABAP Doc 短文本——仅主源码形态） | `PUT /api/objects/class/{name}/methods/{method}` 的 `description` 字段 |
 | **重构**（rename / extract_method / change_package × evaluate|preview|execute——execute 后端应用） | `POST /api/refactoring` |
 | **代码补全**（proposal | insertion | elementinfo） | `POST /api/abap/complete` |
 | **调试观察点**（会话级；qs 传参；条件变更返回新 id） | `POST`·`PUT`·`DELETE /api/debug/sessions/{sid}/watchpoints` |
@@ -529,6 +530,13 @@ curl -X POST http://127.0.0.1:3000/api/objects/prog/ZMY_REPORT/syntax \
 - **`tabl`/`stru` 写入无锁（etag 乐观并发）**：源码化 DDIC 对象（透明表与结构）完全不用 ADT 编辑锁——网关按 GET etag → PUT（`If-Match`）→ 激活 写入，没有 stateful 会话，也就没有 423 `InvalidLockHandle` 一族的问题。读与写之间被并发修改会以 412 `ETAG_CONFLICT` 暴露——重读源码再试即可。源码是 DDL 文本（表 `define table ...`，结构 `define structure ...`——结构只需 `@EndUserText.label` + `@AbapCatalog.enhancement.category`，表还需 `@AbapCatalog.tableCategory`、`@AbapCatalog.deliveryClass`、`@AbapCatalog.dataMaintenance`），`syntax` 检查同样适用。缺注解会被以 "Can't save due to errors in source; execute check for details" 拒绝（跑一下 `POST .../syntax` 即可看到缺哪个）。⚠️ 其余 DDIC 类型（域、数据元素、表类型）在现行版本上是**结构编辑器对象、无文本源码**——本组端点不支持；请改用下方小节的裸代理配方创建。
 - **函数模块签名可经源码写入（SEDI 形态）**：参数签名**内联写在 FUNCTION 语句里**——`FUNCTION zfm IMPORTING VALUE(iv) TYPE i EXPORTING VALUE(ev) TYPE i.` … `ENDFUNCTION.`——签名会注册进 FM 接口（已端到端实证）。网关也接受经典 `*" IMPORTING ...` 注释块形态（`/api/functions/{n}/source` 的返回形态）并自动转换。⚠️ 例外：**曾/现 rfc_enabled** 的模块接口被冻结——源码写得进、激活也成功，但参数变化被 SAP 忽略；改签名请删除重建（配合 `create` + `rfc_enabled` 成本很低）。删除重建改签名后，接口读取立即新鲜，新签名也**立即可调**（写后钩子已移除 SDK 旧缓存条目，见下方写后一致性）。
 - **`rfc_enabled: true`**（create / `PUT source` / `replace`，仅 func）：源码写完后，网关在同一把锁下 PUT 模块元数据（`fmodule:processingType="rfc"`，描述先读回再带上——该 PUT 是整文档替换）。新 FM 立即可经 `POST /api/rfc` 调用。
+- **描述门禁（写入时强制）**——AI 新建对象经常漏写描述；网关现在在写入时拦截，不再靠提示词自觉：
+  - **create**（`POST .../create`，以及 `PUT .../source` / `replace` 的 `create:true` 自动建壳）：`description` 在 **$TMP 之外必填**——空 → `400 CREATE_DESC_REQUIRED`；照抄对象名的懒描述 → `400 CREATE_DESC_NAME_ONLY`。`$TMP` + 空描述放行并回落为对象名（SE80 本地对象惯例；响应带 `"description_defaulted": true`）。请写业务含义（如「销售订单头」），不要抄名字。
+  - **tabl / stru / cds 源码写入**：表/结构/CDS 的 SE11 短文本来自 DDL 头部的 `@EndUserText.label`——缺失时写入被拒（`400 DDL_LABEL_REQUIRED`；`$TMP` 放行但带可见警告）。DDL 头部永远带上 `@EndUserText.label : '业务描述'`。
+  - **class / intf 主源码写入**（覆盖 create-with-source、`PUT source`、`replace`）：每个 **public** 区的 `METHODS`/`CLASS-METHODS` 声明必须带 ABAP Doc 短文本——声明正上方 `"! <p class="shorttext">描述</p>`；缺失 → `400 METHOD_DOC_REQUIRED`（列出方法名清单）。protected/private 不强制；`REDEFINITION` 豁免（短文本继承父声明）。ADT 的成员短文本就长在源码里（没有独立元数据写通道），所以在全源码写入处 lint 即覆盖所有方法的诞生点。
+  - **func 描述后补**：`PUT .../source` / `replace` 接受 `description`（仅 func、不带 `create` 时）——网关在同一把锁下走元数据 PUT 更新 FM 短文本（outcome 带 `description_set: true/false`，失败降级为警告）。其他类型没有创建后的描述通道——`description` 只能配合 `create:true` 或 func 使用，否则 `400 DESCRIPTION_UPDATE_UNSUPPORTED`。
+  - 包/对象**导入路径豁免**（restore 语义——快照恢复不应被遗留对象缺描述卡死）。
+  - **写后自查**：`GET /api/objects/{type}/{name}/meta` 返回 `description`（null = 缺失）——一次 GET 回答「描述真的落上了吗」。
 - **创建走 ADT-first**：`POST /api/objects/{type}/{name}/create`（body：`description` 必填；可选 `devclass`（默认 `$TMP`）、`transport`、`software_component`（仅 package；缺省按 ZLOCAL→LOCAL→HOME 逐个试）、`source` 首版源码一步写入+激活）。网关按标准 ADT objectcreation XML 创建（Eclipse / vscode_abap_remote_fs / vibing-steampunk 同一契约）；`prog`/`func` 在 ADT 失败时回退 RFC RPY 插入路径。`func` 在组缺失时自动建 `fugr`（ADT 路径——ABAP Cloud Trial 上同样有效，绕开了 RFC 建组不写 TADIR 的限制）。更丝滑的形态：`PUT .../source` 与 `POST .../replace` 支持 `"create": true` + `"description"`——对象不存在时网关自动建壳并重试；建错的壳一个 `DELETE` 即可清掉。⚠️ `create: true` 只在 `prog` / `class` / `incl` / `intf` 上验证过；7.52 上对 `func` 的 PUT 恒回 **405 `ResourceMethodNotSupported`**（该路由不存在，重试无意义）——请用 `POST /api/objects/func/{名称}/create`，见下方 7.52 小节。
 - 写入需 ADT 已启用；写入失败也会尽力 UNLOCK，不留孤儿锁。
 - **replace 匹配容忍阶梯**（依次）：精确 → CRLF/LF 归一 → 末尾 `\n` 修剪（末行锚点）→ **大小写不敏感唯一匹配**。SAP 存储源码原文，而部分读取路径曾返回大写化视图——兜底吸收这个漂移；大小写不敏感多命中仍按命中数报错。
@@ -542,7 +550,8 @@ Agent 写 ABAP 最常见的静默失败：写入返回 200、没人读 `activate
 1. **读写响应里的 `activated.success`**——HTTP 200 不代表激活成功。`success:false` → 读 `problems[]` / `activated.messages[]`，改源码，重试写入。
 2. **不要走裸 `/api/adt/**` PUT 写源代码**——用 `/api/objects/{type}/{name}/source`（同一请求内自动激活，`activate` 默认 true）。裸 ADT 写入只留给结构编辑器对象（doma/dtel/ttyp，见下方小节）——且其后必须跟激活 POST。
 3. **不确定上次写入激活了没有？**继续之前先验证：`GET /api/objects/{type}/{name}/meta` → `active` 必须为 `true`（§10；这正是「我的激活到底成没成」的读侧答案）。
-4. **会话收尾清扫**：列出非激活对象，只把自己写入留下的遗留补激活——不要批量激活别人未提交的对象：
+4. **描述落上了没有？**同一个 meta GET → `description` 必须非 null（空/null = 对象在 SE11 里是匿名的——先补 DDL label / FM 描述再继续）。
+5. **会话收尾清扫**：列出非激活对象，只把自己写入留下的遗留补激活——不要批量激活别人未提交的对象：
 
 ```bash
 curl http://127.0.0.1:3000/api/adt/activation/inactiveobjects
@@ -585,6 +594,7 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 ```
 
 - `exists`——ADT base GET 探测；`false` 时短路（其余字段为空语义，不报错）。
+- `description`——对象短文本，来自同一次 GET 的 ADT 节点属性（`adtcore:description`）；`null` = 缺失（SE11 里的匿名对象）。这是描述门禁的验证半边：建完表/结构/类/FM 后，一次 meta GET 就能回答「描述真的落上了吗」。
 - `locked`——非破坏性探测（LOCK 成功立刻 UNLOCK，会话随即丢弃）：`false` = 当前可写；`true` = 他人持锁（`lock_message` 带 SAP 一手原因，EU510）。无编辑锁概念的对象返回 `null`：tabl/stru（`lock_mode:"etag"`——走 etag 乐观并发）与 package（`lock_mode:"none"`）。
 - `lock_probe_degraded`——`true` 表示锁探测未能执行（ICM 压力下会话创建被拒等）：`locked` 返回 `null`、`lock_message` 带原因，而全部 stateless 字段（`exists`/`active`/`changed_by`/…）照常完整返回——端点答 200 而非整体失败。锁探测是唯一需要 stateful 会话的字段；这是「缺口可见不静默」纪律在 meta 面的应用。
 - `active`——`true` 表示无待激活的未激活版本。主判据是 ADT 对象节点自身（`adtcore:version`，`active_check:"adt"`——与存在性同一次 GET，A4H 实证语义：写后不激活 → `"inactive"`）；属性缺失时按类型回退 REPOSRC（`active_check:"reposrc"`，仅 prog/incl/fugr）；其余返回 `null` + `active_check:"unsupported_type"`。这是"我上次激活是否失败了"的读侧答案（写响应本就带 `activated.success`）。

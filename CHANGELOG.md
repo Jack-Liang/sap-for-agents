@@ -1,5 +1,11 @@
 ## 未发布
 
+- **描述门禁：AI 新建对象强制带描述（写时拦截，不靠提示词自觉）**。AI 经网关建表/结构/函数/类时漏写描述的四个缺口，各自补上：
+  - **create 门强化**：`description` 在 $TMP 之外必填（原有），新增拒绝**懒描述**（照抄对象名 → `400 CREATE_DESC_NAME_ONLY`）；$TMP 空描述放行并回落对象名（SE80 本地对象惯例，响应带 `description_defaulted`）。SRVB 专用创建契约此前绕过 create 门——在 `create_srvb_object` 入口补上同一套校验。
+  - **DDL label 门（tabl/stru/cds）**：SE11 短文本来自 DDL 的 `@EndUserText.label`，而写入管线此前对 DDL 原样 PUT、零校验——label 缺失即静默落库为无描述对象。现在缺失 → `400 DDL_LABEL_REQUIRED`（惰性 TADIR 查包做 $TMP 豁免判定——只在要拒绝时才花这一跳；$TMP 放行但带可见警告）。新扫描器 `ddl_label` 跳过注释与字符串字面量（注解藏在 `//` 或字面量里不算）。
+  - **方法短文本（类/接口）**：ADT 的成员短文本就长在源码里（ABAP Doc `"! <p class="shorttext">…</p>`，无独立元数据写通道；SEOCOMPOTX 由其派生）。主源码写入处 lint：public 区 `METHODS`/`CLASS-METHODS` 声明缺短文本 → `400 METHOD_DOC_REQUIRED`（列方法名清单；protected/private 不强制、`REDEFINITION` 豁免、testclasses include 与 import/restore 路径豁免）。方法的诞生点只有全源码写入（method PUT 只替换已存在的 IMPLEMENTATION 块）——lint 挂在那里即全覆盖。配套能力：`PUT class/{n}/methods/{m}` 新增 `description` 字段，upsert 声明上方的短文本行（同一次写入）。
+  - **func 描述后补**：`PUT source` / `replace` 新增 `description`（仅 func、无 create）——同一把锁下元数据 PUT 更新 FM 短文本（`fm_set_rfc_enabled` 泛化为 `fm_update_metadata`，v2/v3 双契约均支持；outcome 带 `description_set`，失败降级警告）。其他类型带 `description` 走普通写入 → `400 DESCRIPTION_UPDATE_UNSUPPORTED`（该类型描述仅创建时写入，明示而非静默忽略）。
+  - **meta 回读**：`GET /api/objects/{type}/{name}/meta` 新增 `description` 字段（`read_adt_object_state` 一直在解析、只是没返回——null = 缺失）；写后激活检查清单同步加第 4 步「描述落上了没有」。错误契约新增三个自愈 hint（DDL_LABEL_REQUIRED / METHOD_DOC_REQUIRED / CREATE_DESC_NAME_ONLY）。import/restore 全链路（包导入、单对象导入、fugr/FM 建壳）走新增的 `create_object_restore` 豁免入口——恢复语义不被作者规则卡死。
 - **日志文件 ANSI 乱码修复**：`tracing_subscriber::fmt()` 默认发终端颜色码但不检测 stdout 是否为 TTY——监督器/守护进程把 stdout 重定向进文件后，日志在编辑器里成了一片 `Esc[2m`。现在 stdout 非 TTY 自动关 ANSI；`NO_COLOR`（非空值，no-color.org 约定）在 TTY 下也生效。前台终端运行的颜色输出不受影响。
 
 ### UI：统一外壳 + 无刷新站点路由（正式版前 UI 体系化二期）
@@ -7,10 +13,13 @@
 - **一套外壳，五页同源**：`/`、`/setup`、`/logs`、`/docs` 全部经 `render_shell` 装配——共享设计系统 head（`assets/tailwind_head.html` 是唯一源）、统一页头（品牌 + 五站点入口 + 语言切换 + 状态胶囊 + 移动端横向入口行）、统一页脚（GitHub 链接 + `v{版本} · {commit}` 徽标 + 更新提示）。home/setup 从"自包含大页各自内嵌一份设计系统"降为纯内容片段，三份拷贝的漂移风险清零。
 - **切页不再跳**：外壳内置 SPA-lite 路由——拦截站内页面链接（/ /setup /logs /docs），fetch 目标页 → 淡出换 `<main>`/导航 → 淡入 + `history.pushState`；后退/前进（popstate）同样无刷新。首载/直链/无 JS 仍是服务端完整渲染（渐进增强）。路由 fetch 带 8s 中断兜底（挂起的请求不再卡死后续换页，超时回退整页导航）。
 - **状态胶囊引擎**：单一来源并行探 `/ready` + `/api/systems`，驱动胶囊三态（就绪绿 · N 系统 / 降级琥珀 · M 不可达 / 未配置 / 探针失败红），并广播 `sfa:status` 事件供页面片段订阅——首页连接降级横幅（✓/✗ 全量系统清单）与配置台共用引擎的探测结果，探测只做一份。fetch 带 8s 兜底；SPA 换页挂载时立即用最近状态重绘胶囊（不等 30s 下一拍）。片段脚本经 `window.SFA_cleanup` 约定自清理（定时器/文档级监听器），反复进出配置台不再叠加轮询。
+- **正式版视觉（v1.0 里程碑身份 + 微交互）**：导航品牌旁挂 `v{版本}` 药丸徽章（链到 /api/version，稳定契约提示）；首页 hero 里程碑缎带（"首个正式版 · /api/** 稳定契约"）+ 四格实时指标条（端点数 ← /openapi.json、系统在线 ← /api/systems、MCP 工具数 ← tools/list、版本 · 提交号 ← /api/version，数字滚动动画，全活数据零硬编码）；SVG favicon（闪电 Logo，data-URI 零外部请求）；卡片入场动画 + hover 浮起（尊重 `prefers-reduced-motion`）；/logs 时间列本地化（epoch 毫秒 → `MM-dd HH:mm:ss`，悬停看完整 UTC ISO）+ 2xx/4xx/5xx 状态快捷片 + 5s 自动刷新开关（定时器走 `SFA_cleanup` 纪律）。
 
 ### 安全与正确性加固（v1.0.0 正式版前全量代码审查修复）
 
 三层并行深审（网关核心 / SAP 连接与 FFI / 业务域）发现的 P0/P1 全部修复，P2 择要落地（462 tests）：
+
+- **审计降噪（SAP_AUDIT_EXCLUDE）**：审计此前对全部请求生效——开着 /logs 或配置台看日志时，UI 自身的轮询（/api/settings 每 10s、/api/setup/system/*、/logs 页的 /api/audit、状态引擎的 /api/systems）占比可达 90%+，真实业务调用反而被淹没。新增 `SAP_AUDIT_EXCLUDE`（逗号分隔路径前缀，段边界匹配不误伤 `/api/auditory`）——审计不静默丢弃记录，排除必须由部署者显式声明；/logs 页同步加"隐藏 UI 轮询"开关（查看侧一键过滤，MCP 工具调用不在此列——那正是审计的核心对象）。⚠️ Git Bash 启动提示：MSYS 会把以 `/` 开头的 env 值改写为 Windows 路径（`/api/settings` → `C:/Program Files/Git/api/settings`），前缀从此永不匹配——从 Git Bash 启动请带 `MSYS2_ENV_CONV_EXCL=SAP_AUDIT_EXCLUDE`；systemd/docker/PowerShell 等原生环境不受影响。
 
 - **P0 令牌系统白名单绕过**：`Sap` 提取器只在 `/api/s/{system}` 作用域分支校验 `systems` 清单，无前缀请求（打到默认系统）完全跳过——`systems=["dev"]` 的令牌直打 `/api/rfc` 即可触达任意默认系统。现在两个 URL 形态同规；同根因的 `POST /api/invokes/{alias}`（按条目 system 路由）与 MCP 工具的 `system` 参数一并补齐校验。
 - **MCP 只读分级缺口**：`write_source / edit_code / create_object / delete_object` 四个最重的写工具缺内联 `ensure_not_read_only`——read_only 系统经 MCP 仍可改源码/删对象（与工具描述矛盾）。
