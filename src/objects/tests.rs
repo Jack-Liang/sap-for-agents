@@ -517,3 +517,50 @@ fn normalize_function_source_chinese_comment_lines_safe() {
     let out = normalize_function_source(src); // 修复前此处 panic
     assert!(out.contains("FUNCTION z_test."));
 }
+
+// ========================================================================
+// 描述门禁：create 入口的纯函数矩阵（validate_object_description）
+// ========================================================================
+
+#[test]
+fn desc_gate_rejects_empty_for_non_tmp() {
+    let err = validate_object_description("  ", "zfoo", "ZPKG").unwrap_err();
+    assert_eq!(
+        (err.status, err.key.as_str()),
+        (400, "CREATE_DESC_REQUIRED")
+    );
+}
+
+#[test]
+fn desc_gate_rejects_name_copy_for_non_tmp() {
+    // 懒描述：照抄对象名（大小写不敏感）
+    for desc in ["zfoo", "ZFOO", " Zfoo "] {
+        let err = validate_object_description(desc, "ZFOO", "ZPKG").unwrap_err();
+        assert_eq!(
+            (err.status, err.key.as_str()),
+            (400, "CREATE_DESC_NAME_ONLY")
+        );
+    }
+}
+
+#[test]
+fn desc_gate_defaults_empty_to_name_for_tmp() {
+    // devclass 空串 = ADT 的 $TMP 缺省；显式 "$TMP" 同义（大小写不敏感）
+    for devclass in ["", "$TMP", "$tmp"] {
+        let (desc, defaulted) = validate_object_description("", "zfoo", devclass).unwrap();
+        assert_eq!((desc, defaulted), ("ZFOO".to_string(), true));
+    }
+}
+
+#[test]
+fn desc_gate_allows_name_copy_for_tmp() {
+    let (desc, defaulted) = validate_object_description("zfoo", "ZFOO", "$TMP").unwrap();
+    assert_eq!((desc, defaulted), ("zfoo".to_string(), false));
+}
+
+#[test]
+fn desc_gate_passes_real_description_through_trimmed() {
+    let (desc, defaulted) =
+        validate_object_description("  客户主数据查询  ", "ZFOO", "ZPKG").unwrap();
+    assert_eq!((desc, defaulted), ("客户主数据查询".to_string(), false));
+}

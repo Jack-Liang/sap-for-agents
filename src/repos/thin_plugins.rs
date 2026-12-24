@@ -311,7 +311,7 @@ async fn ensure_bridge(
     match crate::objects::create_object(sys, crate::objects::ObjectType::Package, &pkg, "", &spec)
         .await
     {
-        Ok(()) => steps.push(format!("package {pkg} created")),
+        Ok(_) => steps.push(format!("package {pkg} created")),
         Err(e) if e.key == "OBJECT_EXISTS" || e.message.contains("already exist") => {
             steps.push(format!("package {pkg} already exists"))
         }

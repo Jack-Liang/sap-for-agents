@@ -35,6 +35,7 @@ const CT_SRVB: &str = "application/vnd.sap.adt.businessservices.servicebinding.v
 const CT_MSAG: &str = "application/vnd.sap.adt.mc.messageclass+xml";
 
 /// SRVB 创建参数（元数据型对象，无文本源码，必须指定关联的 SRVD）。
+#[derive(Clone)]
 pub struct SrvbCreateSpec {
     pub description: String,
     pub devclass: String,
@@ -115,6 +116,23 @@ pub async fn create_srvb_object(
             key: "SRVB_DEFINITION_REQUIRED".into(),
         });
     }
+    // 描述门禁：SRVB 走专用元数据创建契约，不经 create_object 的通用门——
+    // 在这里补上同一套校验（空/懒描述拒绝；$TMP 空描述回落对象名）
+    let defaulted;
+    let spec_owned;
+    let spec = {
+        let (effective, d) = validate_object_description(&spec.description, name, &spec.devclass)?;
+        defaulted = d;
+        if effective == spec.description {
+            spec
+        } else {
+            spec_owned = SrvbCreateSpec {
+                description: effective,
+                ..spec.clone()
+            };
+            &spec_owned
+        }
+    };
     let body = build_srvb_create_xml(name, spec);
     create_post_adt(
         adt,
@@ -134,7 +152,7 @@ pub async fn create_srvb_object(
         None
     };
 
-    Ok(serde_json::json!({
+    let mut out = serde_json::json!({
         "type": "srvb",
         "name": upper,
         "service_definition": spec.service_definition.trim().to_uppercase(),
@@ -143,7 +161,11 @@ pub async fn create_srvb_object(
         "created": true,
         "activated": activated,
         "warnings": srvb_warnings,
-    }))
+    });
+    if defaulted {
+        out["description_defaulted"] = serde_json::json!(true);
+    }
+    Ok(out)
 }
 
 /// 发布或取消发布 RAP Service Binding。

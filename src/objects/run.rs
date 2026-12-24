@@ -221,6 +221,9 @@ pub(crate) async fn run_classrun(
         true,
         false,
         None,
+        // 内部编排（临时 classrun 类，无 METHODS 声明）：门禁豁免
+        false,
+        None,
     )
     .await;
     match written {

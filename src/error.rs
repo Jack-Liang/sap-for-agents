@@ -111,6 +111,25 @@ pub fn derive_hint(status: u16, key: &str, message: &str) -> Option<String> {
                 .to_string(),
         );
     }
+    // 描述门禁（描述缺失/懒描述的自愈提示）
+    if key == "DDL_LABEL_REQUIRED" {
+        return Some(
+            "在 define table / define structure 或 CDS 源码头部加一行：@EndUserText.label : '业务描述'（SE11 短文本的来源；$TMP 本地对象豁免）"
+                .to_string(),
+        );
+    }
+    if key == "METHOD_DOC_REQUIRED" {
+        return Some(
+            "在每个列出的 public 方法声明上方补 ABAP Doc 短文本：\"! <p class=\"shorttext\">方法描述</p>（protected/private 不强制；REDEFINITION 豁免）"
+                .to_string(),
+        );
+    }
+    if key == "CREATE_DESC_NAME_ONLY" {
+        return Some(
+            "description 写业务含义（中英文均可），不要照抄对象名；$TMP 本地对象可省略 description（网关自动以对象名兜底）"
+                .to_string(),
+        );
+    }
     None
 }
 

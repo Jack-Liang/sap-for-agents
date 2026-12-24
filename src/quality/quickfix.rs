@@ -244,6 +244,8 @@ pub(crate) async fn apply_handler(
         false,
         None,
         body.target.include.as_deref(),
+        true,
+        None,
     )
     .await?;
     let outcome_json = serde_json::to_value(&outcome).unwrap_or(serde_json::json!({}));

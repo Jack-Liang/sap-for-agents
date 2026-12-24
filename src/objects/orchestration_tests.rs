@@ -255,6 +255,64 @@ async fn start(sc: Scenario) -> (MockAdt, Arc<SystemHandle>) {
     (mock, sys)
 }
 
+// ========================================================================
+// 描述门禁夹具：类路由（method PUT 管线：读小写 URI、会话/写/激活走大写 URI）
+// ========================================================================
+
+const CLS_BASE_UPPER: &str = "/sap/bc/adt/oo/classes/ZCL_FOO";
+const CLS_BASE_LOWER: &str = "/sap/bc/adt/oo/classes/zcl_foo";
+const CLS_MAIN_UPPER: &str = "/sap/bc/adt/oo/classes/ZCL_FOO/source/main";
+const CLS_MAIN_LOWER: &str = "/sap/bc/adt/oo/classes/zcl_foo/source/main";
+
+/// 类主源码（定义+实现）：get_data 无 ABAP Doc 短文本
+const CLASS_SOURCE: &str = "CLASS zcl_foo DEFINITION.\n  PUBLIC SECTION.\n    METHODS get_data.\nENDCLASS.\nCLASS zcl_foo IMPLEMENTATION.\n  METHOD get_data.\n  ENDMETHOD.\nENDCLASS.";
+
+const TABL_DDL_NO_LABEL: &str = "@AbapCatalog.tableCategory : #TRANSPARENT\n@AbapCatalog.deliveryClass : #A\n@AbapCatalog.dataMaintenance : #LIMITED\ndefine table ztab {\n  key client : abap.clnt not null;\n  key order_id : abap.char(10) not null;\n}";
+const TABL_DDL_LABELED: &str = "@EndUserText.label : '销售订单表'\n@AbapCatalog.tableCategory : #TRANSPARENT\n@AbapCatalog.deliveryClass : #A\n@AbapCatalog.dataMaintenance : #LIMITED\ndefine table ztab {\n  key client : abap.clnt not null;\n  key order_id : abap.char(10) not null;\n}";
+const CLASS_NO_DOCS: &str = "CLASS zcl_demo DEFINITION PUBLIC FINAL CREATE OPTIONAL.\n  PUBLIC SECTION.\n    METHODS get_data.\n  PROTECTED SECTION.\n    METHODS do_internal.\nENDCLASS.\nCLASS zcl_demo IMPLEMENTATION.\n  METHOD get_data.\n  ENDMETHOD.\n  METHOD do_internal.\n  ENDMETHOD.\nENDCLASS.";
+const CLASS_DOCS: &str = "CLASS zcl_demo DEFINITION.\n  PUBLIC SECTION.\n    \"! <p class=\"shorttext\">读取数据</p>\n    METHODS get_data.\n  PROTECTED SECTION.\n    METHODS do_internal.\nENDCLASS.\nCLASS zcl_demo IMPLEMENTATION.\n  METHOD get_data.\n  ENDMETHOD.\nENDCLASS.";
+const INTF_NO_DOCS: &str =
+    "INTERFACE zif_demo PUBLIC.\n  METHODS alpha.\n  METHODS beta REDEFINITION.\nENDINTERFACE.";
+
+/// 带类路由的 mock 启动（复用同一套剧本处理器）。
+async fn start_with_class(sc: Scenario) -> (MockAdt, Arc<SystemHandle>) {
+    let routes = Router::new()
+        .route(PATH, get(object_get).post(object_post))
+        .route(PATH_LOWER, get(object_get).post(object_post_lower))
+        .route(SRC_PATH, put(put_source))
+        .route(SRC_PATH_LOWER, put(put_source))
+        .route(CLS_BASE_UPPER, get(object_get).post(object_post))
+        .route(CLS_BASE_LOWER, get(object_get).post(object_post_lower))
+        .route(CLS_MAIN_UPPER, put(put_source))
+        .route(CLS_MAIN_LOWER, get(|| async { xml(200, CLASS_SOURCE) }))
+        .route(
+            ACT_PATH,
+            get(|| async { xml(200, "") }).post(activation_post),
+        )
+        .route(ACT_INACTIVE_PATH, get(inactive_objects_get))
+        .with_state(Arc::new(Mutex::new(sc)));
+    let mock = MockAdt::start(routes).await;
+    let sys = Arc::new(SystemHandle::for_test(
+        "mock",
+        "mock-host",
+        Some(Arc::new(mock.endpoint())),
+    ));
+    (mock, sys)
+}
+
+/// method_source 的 read_include 私有——测试里直接打同一 ADT 资源。
+async fn read_include_for_test(sys: &Arc<SystemHandle>, name_lower: &str) -> String {
+    let adt = sys.adt.as_ref().expect("test 系统应有 ADT");
+    let (_, _, body) = adt
+        .get_raw(
+            &format!("oo/classes/{name_lower}/source/main"),
+            "text/plain",
+        )
+        .await
+        .expect("读取类主源码应成功");
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 /// 写一个程序（prog）——编排的最小完整形态
 async fn write(
     sys: &Arc<SystemHandle>,
@@ -272,6 +330,8 @@ async fn write(
         activate,
         false,
         None,
+        None,
+        false,
         None,
     )
     .await
@@ -676,6 +736,8 @@ async fn precheck_failures_issue_no_adt_requests() {
         false,
         None,
         None,
+        false,
+        None,
     )
     .await
     .unwrap_err();
@@ -688,12 +750,237 @@ async fn precheck_failures_issue_no_adt_requests() {
         (ObjectType::Class, Some("other")),
     ] {
         let err = write_object_source_in(
-            &sys, obj_type, "zfoo", "", SOURCE, None, true, false, None, include,
+            &sys, obj_type, "zfoo", "", SOURCE, None, true, false, None, include, false, None,
         )
         .await
         .unwrap_err();
         assert_eq!((err.status, err.key.as_str()), (400, "INCLUDE_UNSUPPORTED"));
     }
 
+    // ---- 描述门禁的前置校验（与上面同一类：在任何 ADT 流量之前拒绝）----
+
+    // DDL 无 @EndUserText.label：表/结构/CDS 一律 400（$TMP 豁免在此不可测——
+    // 判定需要 TADIR 的 RFC 查询，本夹具只到 ADT 层）
+    for obj_type in [
+        ObjectType::Table,
+        ObjectType::Structure,
+        ObjectType::CdsView,
+    ] {
+        let err = write_object_source_in(
+            &sys,
+            obj_type,
+            "ztab",
+            "",
+            TABL_DDL_NO_LABEL,
+            None,
+            true,
+            false,
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((err.status, err.key.as_str()), (400, "DDL_LABEL_REQUIRED"));
+    }
+
+    // 类主源码 public 方法缺 ABAP Doc 短文本 → 400 列出方法名（protected 不列）
+    let err = write_object_source_in(
+        &sys,
+        ObjectType::Class,
+        "zcl_demo",
+        "",
+        CLASS_NO_DOCS,
+        None,
+        true,
+        false,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((err.status, err.key.as_str()), (400, "METHOD_DOC_REQUIRED"));
+    assert!(err.message.contains("get_data"), "{}", err.message);
+    assert!(!err.message.contains("do_internal"), "{}", err.message);
+
+    // intf 全部方法强制
+    let err = write_object_source_in(
+        &sys,
+        ObjectType::Interface,
+        "zif_demo",
+        "",
+        INTF_NO_DOCS,
+        None,
+        true,
+        false,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((err.status, err.key.as_str()), (400, "METHOD_DOC_REQUIRED"));
+
     assert!(mock.calls().is_empty(), "{:?}", mock.sequence());
+}
+
+/// 描述门禁的放行与豁免面：带 label/短文本放行、include 写入与 restore
+/// （desc_lint=false）豁免。这些用例会真实走到 ADT 层。
+#[tokio::test]
+async fn description_gate_passes_and_exempts_as_designed() {
+    let (_mock, sys) = start(Scenario::granted("")).await;
+
+    // 带 label：门禁放行。表/结构走 etag 通道（mock 无 ddic 路由——错误来自
+    // etag GET）；CDS 走锁编排（错误来自会话/锁）——断言只看「不是门禁拒绝」
+    for obj_type in [
+        ObjectType::Table,
+        ObjectType::Structure,
+        ObjectType::CdsView,
+    ] {
+        let err = write_object_source_in(
+            &sys,
+            obj_type,
+            "ztab",
+            "",
+            TABL_DDL_LABELED,
+            None,
+            true,
+            false,
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_ne!(err.key, "DDL_LABEL_REQUIRED", "{obj_type:?} {err:?}");
+        assert_ne!(err.status, 400, "{obj_type:?} {err:?}");
+    }
+
+    // 带 shorttext：门禁放行（mock 无 oo/classes 路由——错误来自会话建立）
+    let err = write_object_source_in(
+        &sys,
+        ObjectType::Class,
+        "zcl_demo",
+        "",
+        CLASS_DOCS,
+        None,
+        true,
+        false,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(err.key, "METHOD_DOC_REQUIRED", "{err:?}");
+
+    // testclasses include 写入不做方法 lint
+    let err = write_object_source_in(
+        &sys,
+        ObjectType::Class,
+        "zcl_demo",
+        "",
+        "class ltcl_x definition.",
+        None,
+        true,
+        false,
+        None,
+        Some("testclasses"),
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(
+        err.key, "METHOD_DOC_REQUIRED",
+        "include 写入不 lint: {err:?}"
+    );
+
+    // 恢复语义（desc_lint=false）：同样的无描述源码放行
+    let err = write_object_source_in(
+        &sys,
+        ObjectType::Class,
+        "zcl_demo",
+        "",
+        CLASS_NO_DOCS,
+        None,
+        true,
+        false,
+        None,
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(err.key, "METHOD_DOC_REQUIRED", "{err:?}");
+}
+
+#[tokio::test]
+async fn method_write_with_upserted_shorttext_carries_abap_doc_in_put_body() {
+    let (mock, sys) = start_with_class(Scenario::granted("")).await;
+
+    // method PUT 的管线（read_include → upsert → 写编排）在库层面的等价形态：
+    // upsert 后的源码应通过方法 lint，且 PUT 体携带短文本行
+    let body = read_include_for_test(&sys, "zcl_foo").await;
+    let updated = crate::objects::abap_doc::upsert_shorttext_doc(&body, "get_data", "读取业务数据")
+        .expect("声明应存在");
+    let outcome = write_object_source_in(
+        &sys,
+        ObjectType::Class,
+        "ZCL_FOO",
+        "",
+        &updated,
+        None,
+        true,
+        false,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .expect("带短文本的类源码应通过门禁并写成功");
+    assert!(outcome.written);
+
+    let puts = mock.calls_of(Method::PUT);
+    let put_body = puts
+        .iter()
+        .find(|c| c.rel_path().contains("oo/classes/ZCL_FOO/source/main"))
+        .map(|c| c.body_text())
+        .expect("类主源码 PUT 应到达 mock");
+    assert!(
+        put_body.contains("\"! <p class=\"shorttext\">读取业务数据</p>"),
+        "{put_body}"
+    );
+    assert!(put_body.contains("METHODS get_data"), "{put_body}");
+    assert!(put_body.contains("METHOD get_data."), "{put_body}");
+}
+
+#[tokio::test]
+async fn object_state_parse_reads_description() {
+    let routes = Router::new().route(
+        // url_name 对 DDIC 家族强制大写——路由也要大写
+        "/sap/bc/adt/ddic/structures/ZSTRU",
+        get(|| async {
+            xml(
+                200,
+                r#"<adtcore:objectReference xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="ZSTRU" adtcore:description="客户主数据" adtcore:version="active"/>"#,
+            )
+        }),
+    );
+    let mock = MockAdt::start(routes).await;
+    let adt = mock.endpoint();
+    let st = read_adt_object_state(&adt, ObjectType::Structure, "zstru", "")
+        .await
+        .expect("探测应成功");
+    assert!(st.exists);
+    assert_eq!(st.description, "客户主数据");
+    assert_eq!(st.version, "active");
 }

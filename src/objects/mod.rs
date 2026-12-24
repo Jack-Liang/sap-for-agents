@@ -41,8 +41,10 @@ mod orchestration_tests;
 mod tests;
 
 // ---- 域内子模块（v1.0.0 工程化整理：分门别类见 src/objects/）----
+pub mod abap_doc;
 pub mod compact_endpoints;
 pub mod complete;
+pub mod ddl_label;
 pub mod delete_check;
 pub mod explore;
 pub mod method_source;

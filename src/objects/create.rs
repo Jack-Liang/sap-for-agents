@@ -35,9 +35,10 @@ use super::*;
 // ========================================================================
 
 /// 创建请求的可选项。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct CreateSpec {
-    /// 对象短描述（title）——SAP 必填
+    /// 对象短描述（title）。非 $TMP 时网关强制：空或与对象名同名 → 400
+    /// （`CREATE_DESC_REQUIRED` / `CREATE_DESC_NAME_ONLY`）；$TMP 空描述回落对象名
     pub description: String,
     /// 开发包（默认 $TMP；生产包需配合 transport）。Package 类型时表示父包（superPackage）
     pub devclass: String,
@@ -45,6 +46,42 @@ pub struct CreateSpec {
     pub transport: Option<String>,
     /// 仅 Package：软件组件（缺省按 ZLOCAL→LOCAL→HOME 逐个试）
     pub software_component: Option<String>,
+}
+
+/// 描述门禁（非 $TMP 硬拦截）：空描述、或"懒描述"（trim 后与对象名同名）
+/// 直接拒绝；$TMP 豁免——空描述回落为对象名（SE80 本地对象惯例）。
+/// 返回 (生效描述, 是否发生了 $TMP 默认回落)。
+pub(crate) fn validate_object_description(
+    description: &str,
+    name: &str,
+    devclass: &str,
+) -> Result<(String, bool), RfcError> {
+    let name_u = name.trim().to_uppercase();
+    let desc = description.trim();
+    // devclass 空 = ADT 创建的 $TMP 缺省；显式 "$TMP" 同义
+    let is_tmp = devclass.trim().is_empty() || devclass.trim().eq_ignore_ascii_case("$TMP");
+    if desc.is_empty() {
+        if is_tmp {
+            return Ok((name_u, true));
+        }
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "description 必填（SAP 对象需要 title/short text；$TMP 本地对象豁免）".into(),
+            key: "CREATE_DESC_REQUIRED".into(),
+        });
+    }
+    if !is_tmp && desc.eq_ignore_ascii_case(&name_u) {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!(
+                "description 不能与对象名相同（{name_u}）——请写业务含义，如「客户主数据查询」"
+            ),
+            key: "CREATE_DESC_NAME_ONLY".into(),
+        });
+    }
+    Ok((desc.to_string(), false))
 }
 
 /// ADT 创建是否「已存在」类错误（唯一不回退 RFC 的 4xx：重试也无意义）。
@@ -317,25 +354,63 @@ fn dedup_candidates(explicit: &str, fallbacks: &[&str]) -> Vec<String> {
 
 /// 创建对象（对外入口）：**ADT-first**，prog/func 在 ADT 不可用/失败时回退 RFC RPY 路径。
 /// prog/func 的 RFC 路径（实测可用、无 schema 猜谜）保留为兜底；其余类型只有 ADT 通道。
+/// 返回 `description_defaulted`：$TMP 空描述是否被回落为对象名（调用方透传给响应）。
 pub async fn create_object(
     sys: &std::sync::Arc<crate::systems::SystemHandle>,
     obj_type: ObjectType,
     name: &str,
     group: &str,
     spec: &CreateSpec,
+) -> Result<bool, RfcError> {
+    create_object_in(sys, obj_type, name, group, spec, true).await
+}
+
+/// 恢复语义的创建入口（import/export 回灌专用）：跳过描述门禁——restore
+/// 不该被作者规则挡住（manifest 可能携带空描述或名字兜底的描述）。
+pub async fn create_object_restore(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    obj_type: ObjectType,
+    name: &str,
+    group: &str,
+    spec: &CreateSpec,
 ) -> Result<(), RfcError> {
+    create_object_in(sys, obj_type, name, group, spec, false)
+        .await
+        .map(|_| ())
+}
+
+async fn create_object_in(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    obj_type: ObjectType,
+    name: &str,
+    group: &str,
+    spec: &CreateSpec,
+    enforce_desc: bool,
+) -> Result<bool, RfcError> {
     // 策略护栏（v1.0.0 P4.12）：创建的包白名单（spec.devclass 直接可知——
     // 无需 TADIR 解析）+ 传输白名单
     crate::policy::ensure_repo_package_allowed(sys, &spec.devclass)?;
     crate::policy::ensure_transport_allowed(sys, spec.transport.as_deref())?;
-    if spec.description.trim().is_empty() {
-        return Err(RfcError {
-            code: -1,
-            status: 400,
-            message: "description 必填（SAP 对象需要 title/short text）".into(),
-            key: "CREATE_DESC_REQUIRED".into(),
-        });
-    }
+    // 描述门禁：生效描述替换进 spec（$TMP 空描述回落对象名——回落值要真正
+    // 送到 ADT/RPY 创建文档里，不是只在门禁里算一遍）
+    let defaulted;
+    let spec_owned;
+    let spec = if enforce_desc {
+        let (effective, d) = validate_object_description(&spec.description, name, &spec.devclass)?;
+        defaulted = d;
+        if effective == spec.description {
+            spec
+        } else {
+            spec_owned = CreateSpec {
+                description: effective,
+                ..spec.clone()
+            };
+            &spec_owned
+        }
+    } else {
+        defaulted = false;
+        spec
+    };
     if obj_type.needs_group() && group.trim().is_empty() {
         return Err(RfcError {
             code: -1,
@@ -350,7 +425,7 @@ pub async fn create_object(
         None => Err(crate::adt::adt_disabled()),
     };
     match adt_result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(defaulted),
         // 已存在：重试任何路径都无意义，直接给 409
         Err(e) if is_already_exists(&e.message) => Err(RfcError {
             code: -1,
@@ -361,7 +436,7 @@ pub async fn create_object(
         // prog/func：ADT 失败回退 RFC（老系统 ADT 服务缺失 / RPY 在该系统更宽容）
         Err(e) if matches!(obj_type, ObjectType::Program | ObjectType::Function) => {
             match create_object_rfc(sys, obj_type, name, group, spec).await {
-                Ok(()) => Ok(()),
+                Ok(()) => Ok(defaulted),
                 Err(_) => Err(e), // RFC 也失败：ADT 的错误信息通常更标准，回抛 ADT 错误
             }
         }
@@ -626,6 +701,8 @@ pub struct WriteOpts<'a> {
     /// 随代码写入的接口文档（func 类）：存入注册表条目、流入 OpenAPI 目录正文。
     /// None = 不动条目已有文档；Some("") 视为未提供。
     pub doc: Option<&'a str>,
+    /// 函数描述后补（仅 func 生效）：同锁元数据 PUT 更新 adtcore:description
+    pub fm_desc: Option<&'a str>,
 }
 
 pub async fn write_object_maybe_create(
@@ -642,6 +719,7 @@ pub async fn write_object_maybe_create(
         create_desc,
         rfc_enabled,
         doc,
+        fm_desc,
     } = *opts;
     match write_object_source(
         sys,
@@ -653,6 +731,8 @@ pub async fn write_object_maybe_create(
         activate,
         rfc_enabled,
         doc,
+        true,
+        fm_desc,
     )
     .await
     {
@@ -678,6 +758,9 @@ pub async fn write_object_maybe_create(
                 activate,
                 rfc_enabled,
                 doc,
+                true,
+                // create:true 时描述由建壳消费，不再重复更新
+                None,
             )
             .await?;
             drain_pool_after_write(sys, obj_type);
@@ -704,6 +787,7 @@ pub async fn replace_object_maybe_create(
         create_desc,
         rfc_enabled,
         doc,
+        fm_desc,
     } = *opts;
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let current = match read_current_source(adt, obj_type, name, group).await {
@@ -744,6 +828,8 @@ pub async fn replace_object_maybe_create(
         activate,
         rfc_enabled,
         doc,
+        true,
+        fm_desc,
     )
     .await?;
     drain_pool_after_write(sys, obj_type);
@@ -794,6 +880,10 @@ pub async fn write_object_source(
     activate: bool,
     rfc_enabled: bool,
     doc: Option<&str>,
+    // 描述门禁开关：作者路径 true；import/restore 调用点传 false
+    desc_lint: bool,
+    // 函数描述后补（仅 func 生效）：同锁元数据 PUT 更新 adtcore:description
+    fm_desc: Option<&str>,
 ) -> Result<WriteOutcome, RfcError> {
     write_object_source_in(
         sys,
@@ -806,6 +896,8 @@ pub async fn write_object_source(
         rfc_enabled,
         doc,
         None,
+        desc_lint,
+        fm_desc,
     )
     .await
 }
@@ -824,6 +916,10 @@ pub async fn write_object_source_in(
     rfc_enabled: bool,
     doc: Option<&str>,
     include: Option<&str>,
+    // 描述门禁开关：作者路径 true；import/restore 调用点传 false（恢复语义不挡）
+    desc_lint: bool,
+    // 函数描述后补（仅 func 生效）：同锁元数据 PUT 更新 adtcore:description
+    fm_desc: Option<&str>,
 ) -> Result<WriteOutcome, RfcError> {
     // 策略护栏（v1.0.0 P4.12）：传输白名单 + 写目标包白名单（共享层强制——
     // REST 与 MCP 同走此函数）
@@ -833,6 +929,68 @@ pub async fn write_object_source_in(
     // 对 setObjectSource 同款文本扫描）
     for table in crate::policy::scan_abap_tables(source) {
         crate::policy::ensure_table_allowed(sys, &table)?;
+    }
+    // 描述门禁（作者路径启用；import/restore 显式豁免）：
+    // - 表/结构/CDS：SE11 短文本来自 DDL 的 @EndUserText.label，缺失即无描述
+    //   对象。非 $TMP 硬拦截（惰性 TADIR 查包——只在要拒绝时才花这一跳）；
+    //   $TMP 放行但保留可见警告（缺口可见不静默）。
+    // - 类/接口主源码：方法短文本 = ABAP Doc shorttext 段（无独立元数据写
+    //   通道），public 区方法声明必须带，否则 400 列出缺失清单。
+    let mut desc_warnings: Vec<String> = Vec::new();
+    if desc_lint
+        && matches!(
+            obj_type,
+            ObjectType::Table | ObjectType::Structure | ObjectType::CdsView
+        )
+        && crate::objects::ddl_label::ddl_label(source).is_none()
+    {
+        let devclass = read_object_devclass(sys, obj_type, name).await;
+        let is_tmp = devclass
+            .as_deref()
+            .map(|d| d.trim().eq_ignore_ascii_case("$TMP"))
+            .unwrap_or(false);
+        if is_tmp {
+            desc_warnings.push(format!(
+                "{} 的 DDL 缺少 @EndUserText.label——$TMP 豁免放行，对象将没有业务描述",
+                name.trim().to_uppercase()
+            ));
+        } else {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: format!(
+                    "{} 的 DDL 源码缺少 @EndUserText.label（SE11 短文本的来源）——请在 define table/structure 或 CDS 头部补上",
+                    name.trim().to_uppercase()
+                ),
+                key: "DDL_LABEL_REQUIRED".into(),
+            });
+        }
+    }
+    if desc_lint
+        && include.is_none()
+        && matches!(obj_type, ObjectType::Class | ObjectType::Interface)
+    {
+        let missing = crate::objects::abap_doc::missing_public_method_docs(
+            source,
+            obj_type == ObjectType::Interface,
+        );
+        if !missing.is_empty() {
+            let listed: Vec<String> = missing.iter().take(10).cloned().collect();
+            let more_suffix = if missing.len() > listed.len() {
+                format!(" …共 {} 个", missing.len())
+            } else {
+                String::new()
+            };
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: format!(
+                    "public 方法缺少 ABAP Doc 短文本：{}{more_suffix}",
+                    listed.join(", ")
+                ),
+                key: "METHOD_DOC_REQUIRED".into(),
+            });
+        }
     }
     let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     // include 变体前置校验：仅 class 的 "testclasses" 合法。不认识就 400——
@@ -878,7 +1036,9 @@ pub async fn write_object_source_in(
                 tracing::debug!(r#type = %name.trim(), "写后清除 TYPE_CACHE 条目");
             }
         }
-        return outcome;
+        let mut outcome = outcome?;
+        outcome.warnings.extend(desc_warnings);
+        return Ok(outcome);
     }
     let type_name = obj_type.api_name();
     let base = obj_type.base_rel(name, group);
@@ -1021,24 +1181,40 @@ pub async fn write_object_source_in(
         });
     }
 
-    // ②' 同一把锁下把 FM 设为 remote-enabled（元数据 PUT；源码已落库，
-    //     失败不回滚只降级为警告 + rfc_enabled:false）
+    // ②' 同一把锁下的 FM 元数据 PUT：设 remote-enabled 和/或更新描述（源码
+    //     已落库，失败不回滚只降级为警告——rfc_enabled:false / description_set:false）
     let mut rfc_result: Option<bool> = None;
-    if rfc_enabled && obj_type == ObjectType::Function {
-        match fm_set_rfc_enabled(
+    let mut desc_result: Option<bool> = None;
+    if (rfc_enabled || fm_desc.is_some()) && obj_type == ObjectType::Function {
+        match fm_update_metadata(
             adt,
             &base,
             &group_or_name(obj_type, name, group),
             &mut sess,
             &lock.lock_handle,
             transport_used.as_deref(),
+            fm_desc,
+            rfc_enabled,
         )
         .await
         {
-            Ok(()) => rfc_result = Some(true),
+            Ok(()) => {
+                if rfc_enabled {
+                    rfc_result = Some(true);
+                }
+                if fm_desc.is_some() {
+                    desc_result = Some(true);
+                }
+            }
             Err(w) => {
-                warnings.push(format!("设置 remote-enabled 失败: {}", w));
-                rfc_result = Some(false);
+                if rfc_enabled {
+                    warnings.push(format!("设置 remote-enabled 失败: {}", w));
+                    rfc_result = Some(false);
+                }
+                if fm_desc.is_some() {
+                    warnings.push(format!("更新函数描述失败: {}", w));
+                    desc_result = Some(false);
+                }
             }
         }
     }
@@ -1103,6 +1279,7 @@ pub async fn write_object_source_in(
         written: true,
         transport_used,
         rfc_enabled: rfc_result,
+        description_set: desc_result,
         registered_alias,
         activated,
         warnings,
@@ -1236,6 +1413,7 @@ async fn write_ddic_source(
         rfc_enabled: None,
         // DDIC 写入路径不适用注册表（仅 rfc_enabled 函数会登记）
         registered_alias: None,
+        description_set: None,
         activated,
         warnings,
     })
@@ -1246,16 +1424,51 @@ fn group_or_name(_obj_type: ObjectType, _name: &str, group: &str) -> String {
     group.trim().to_uppercase()
 }
 
-/// 把函数模块设为 remote-enabled（processingType=rfc）。
+/// 描述门禁的 TADIR 对象类型键（表/结构/CDS）。
+fn tadir_object_key(obj_type: ObjectType) -> Option<&'static str> {
+    match obj_type {
+        ObjectType::Table => Some("TABL"),
+        ObjectType::Structure => Some("STRU"),
+        ObjectType::CdsView => Some("DDLS"),
+        _ => None,
+    }
+}
+
+/// 惰性查对象开发包（描述门禁的 $TMP 豁免判定）。查不到（无 TADIR 行/
+/// RFC 失败）→ None，门禁按非 $TMP 处理（宁可错拦不可漏放）。
+async fn read_object_devclass(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    obj_type: ObjectType,
+    name: &str,
+) -> Option<String> {
+    let object = tadir_object_key(obj_type)?;
+    let name_upper = name.trim().to_uppercase();
+    let sys_for_conn = std::sync::Arc::clone(sys);
+    crate::runtime::run_blocking(sys_for_conn, {
+        let sys = std::sync::Arc::clone(sys);
+        move |conn| crate::discovery::read_tadir_one(&sys.meta, conn, object, &name_upper)
+    })
+    .await
+    .ok()
+    .flatten()
+    .map(|t| t.devclass)
+}
+
+/// 同锁 FM 元数据 PUT：设 remote-enabled（processingType=rfc）和/或更新描述。
 /// 与源码 PUT 同锁执行：GET 元数据（带出描述/组件引用）→ PUT 整文档。
-/// 元数据 PUT 是**整文档替换**——不带 description 会把对象描述清空（vsp 实证坑）。
-async fn fm_set_rfc_enabled(
+/// 元数据 PUT 是**整文档替换**——不带 description 会把对象描述清空（vsp 实证坑），
+/// 所以 `desc_override` 为 None 时必须带回现有描述。
+#[allow(clippy::too_many_arguments)]
+async fn fm_update_metadata(
     adt: &AdtEndpoint,
     fm_base_rel: &str,
     group: &str,
     sess: &mut WriteSession,
     lock_handle: &str,
     transport: Option<&str>,
+    // Some(d) = 把描述更新为 d；None = 保留现有描述（只动 rfc 时）
+    desc_override: Option<&str>,
+    rfc: bool,
 ) -> Result<(), String> {
     // 读当前元数据（stateful 会话内）。内容类型按版本协商：S/4 支持 v3，
     // 752/ERP 系统可能只认 v2 甚至默认 xml——406 时逐级降级重试。
@@ -1298,8 +1511,20 @@ async fn fm_set_rfc_enabled(
     let elems = walk_xml(&meta);
     let root = elems.iter().find(|e| e.name == "abapFunctionModule");
     let attr = |k: &str| -> String { root.and_then(|e| e.attr(k)).unwrap_or("").to_string() };
-    // 已是 rfc → 幂等跳过
-    if attr("processingType") == "rfc" {
+    let already_rfc = attr("processingType") == "rfc";
+    // 目标 processingType：请求 rfc 或已是 rfc → rfc；纯描述更新保持原值
+    // （desc-only 更新绝不能把 normal FM 悄悄翻成 rfc）
+    let pt_now = attr("processingType");
+    let target_pt = if already_rfc || rfc {
+        "rfc".to_string()
+    } else if pt_now.is_empty() {
+        "normal".to_string()
+    } else {
+        pt_now.clone()
+    };
+    // 幂等：目标形态与现状一致（rfc 与描述都无变化）就不发 PUT
+    let desc_now = attr("description");
+    if target_pt == pt_now && !desc_override.is_some_and(|d| d != desc_now) {
         return Ok(());
     }
     let container_uri = elems
@@ -1336,7 +1561,10 @@ async fn fm_set_rfc_enabled(
     } else {
         fm_name
     };
-    let desc = attr("description");
+    let desc = match desc_override {
+        Some(d) => d.to_string(),
+        None => attr("description"),
+    };
     let body = if meta_ct == META_CTS[0] {
         // v3 契约：合成最小文档（S/4 实证可用）
         format!(
@@ -1344,28 +1572,45 @@ async fn fm_set_rfc_enabled(
 <fmodule:abapFunctionModule xmlns:fmodule=\"http://www.sap.com/adt/functions/fmodules\" \
 xmlns:adtcore=\"http://www.sap.com/adt/core\" \
 adtcore:description=\"{desc}\" adtcore:name=\"{name}\" adtcore:type=\"FUGR/FF\" \
-fmodule:processingType=\"rfc\"{extra}>\
+fmodule:processingType=\"{pt}\"{extra}>\
 <adtcore:containerRef adtcore:name=\"{group}\" adtcore:type=\"FUGR/F\" adtcore:uri=\"{uri}\"/>\
 </fmodule:abapFunctionModule>",
             desc = xml_attr_escape(&desc),
             name = xml_attr_escape(&fm_name),
+            pt = xml_attr_escape(&target_pt),
             extra = extra,
             group = xml_attr_escape(group),
             uri = xml_attr_escape(&container_uri),
         )
     } else {
         // v2 等旧契约（如 ED1/752）：元数据 PUT 是整文档替换，合成最小文档会
-        // 触发 ExceptionResourceSaveFailure——把 GET 回的原文档 processingType
-        // 原位翻转后整篇回写，保留系统期望的全部属性。
-        let flipped = meta.replace("processingType=\"normal\"", "processingType=\"rfc\"");
-        if flipped == meta {
-            // 没有 normal 属性可翻转（属性单引号/顺序等异常形态）：显式报错——
-            // 此前原样回写会静默「成功」，rfc_enabled 实际没生效还照常注册 alias
-            return Err(format!(
-                "FM 元数据无 processingType=\"normal\" 可翻转（契约形态异常，Content-Type {meta_ct}）——remote-enabled 未设置"
-            ));
+        // 触发 ExceptionResourceSaveFailure——把 GET 回的原文档原位改写后整篇
+        // 回写，保留系统期望的全部属性。
+        let mut doc = meta.clone();
+        if rfc && !already_rfc {
+            let flipped = doc.replace("processingType=\"normal\"", "processingType=\"rfc\"");
+            if flipped == doc {
+                // 没有 normal 属性可翻转（属性单引号/顺序等异常形态）：显式报错——
+                // 此前原样回写会静默「成功」，rfc_enabled 实际没生效还照常注册 alias
+                return Err(format!(
+                    "FM 元数据无 processingType=\"normal\" 可翻转（契约形态异常，Content-Type {meta_ct}）——remote-enabled 未设置"
+                ));
+            }
+            doc = flipped;
         }
-        flipped
+        if let Some(d) = desc_override {
+            doc = replace_xml_attr_value(
+                &doc,
+                "adtcore:description",
+                &xml_attr_escape(d),
+            )
+            .ok_or_else(|| {
+                format!(
+                    "FM 元数据无 adtcore:description 属性可更新（契约形态异常，Content-Type {meta_ct}）"
+                )
+            })?;
+        }
+        doc
     };
     let mut query: Vec<(&str, &str)> = vec![("lockHandle", lock_handle)];
     if let Some(t) = transport.filter(|t| !t.trim().is_empty()) {
@@ -1395,6 +1640,20 @@ fmodule:processingType=\"rfc\"{extra}>\
             truncate(&String::from_utf8_lossy(&put_resp.body), 1200)
         ))
     }
+}
+
+/// 原位替换 XML 文档里某属性的第一个值（`attr="…"` 的引号内内容）。
+/// 属性不存在 → None。用于 v2 元数据整文档回写通道的描述更新。
+fn replace_xml_attr_value(doc: &str, attr: &str, new_value_escaped: &str) -> Option<String> {
+    let needle = format!("{attr}=\"");
+    let start = doc.find(&needle)? + needle.len();
+    let end = doc[start..].find('"')? + start;
+    Some(format!(
+        "{}{}{}",
+        &doc[..start],
+        new_value_escaped,
+        &doc[end..]
+    ))
 }
 
 // ========================================================================

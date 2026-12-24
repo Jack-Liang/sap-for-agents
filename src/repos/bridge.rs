@@ -379,7 +379,7 @@ pub(crate) async fn ensure_installed(sys: &Arc<SystemHandle>) -> Result<InstallR
     )
     .await
     {
-        Ok(()) => steps.push(format!("package {BRIDGE_PACKAGE} created (LOCAL/$TMP)")),
+        Ok(_) => steps.push(format!("package {BRIDGE_PACKAGE} created (LOCAL/$TMP)")),
         Err(e) if e.key == "OBJECT_EXISTS" || e.message.contains("already exist") => {
             steps.push(format!("package {BRIDGE_PACKAGE} already exists"))
         }

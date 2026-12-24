@@ -162,7 +162,10 @@ pub(crate) struct ObjectWriteBody {
     /// 新对象首次写入带上 create:true + description。
     #[serde(default)]
     create: Option<bool>,
-    /// 自动创建时的对象描述（title；create:true 时必填）
+    /// 自动创建时的对象描述（title；create:true 时必填）。
+    /// func 普通写入（无 create）时另作描述后补用：同锁元数据 PUT 更新
+    /// adtcore:description；其他类型普通写入带 description → 400
+    /// （该类型描述仅创建时写入）
     #[serde(default)]
     description: Option<String>,
     /// 自动创建时的开发包（默认 $TMP；package 类型时为父包）
@@ -311,6 +314,30 @@ pub(crate) async fn object_write_handler(
     let sys = sap.arc();
     let group = resolve_group_if_needed(&sys, obj_type, &name, body.group.clone()).await?;
     let rfc = body.rfc_enabled.unwrap_or(false);
+    let desc_given = body
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // 描述后补通道：仅 func（同锁元数据 PUT）。create:true 时描述由建壳消费，
+    // 不再重复更新；其他类型普通写入带 description = 字段误用，明确拒绝
+    let fm_desc =
+        if obj_type == crate::objects::ObjectType::Function && !body.create.unwrap_or(false) {
+            desc_given
+        } else {
+            None
+        };
+    if desc_given.is_some() && !body.create.unwrap_or(false) && fm_desc.is_none() {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!(
+                "description 仅在 create:true（自动建壳）或 func 写入（描述后补）时可用——{} 的描述只在创建时写入",
+                obj_type.api_name()
+            ),
+            key: "DESCRIPTION_UPDATE_UNSUPPORTED".into(),
+        });
+    }
     let mut source_to_write = body.source.clone();
 
     // P0-3：no-op PUT 检测（仅常规主源码写入且非 rfc_enabled 切换时检查）
@@ -347,6 +374,8 @@ pub(crate) async fn object_write_handler(
         rfc,
         body.doc.as_deref(),
         body.include.as_deref(),
+        true,
+        fm_desc,
     )
     .await
     {
@@ -371,6 +400,8 @@ pub(crate) async fn object_write_handler(
                 rfc,
                 body.doc.as_deref(),
                 body.include.as_deref(),
+                true,
+                fm_desc,
             )
             .await?
         }
@@ -811,6 +842,30 @@ pub(crate) async fn object_post_handler(
                 message: format!("请求体字段非法（old_string/new_string 必填）: {}", e),
                 key: "JSON_INVALID".into(),
             })?;
+            let desc_given = body
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            // 描述后补通道（同 PUT source）：仅 func；create:true 时描述由建壳消费
+            let fm_desc = if obj_type == crate::objects::ObjectType::Function
+                && !body.create.unwrap_or(false)
+            {
+                desc_given
+            } else {
+                None
+            };
+            if desc_given.is_some() && !body.create.unwrap_or(false) && fm_desc.is_none() {
+                return Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!(
+                        "description 仅在 create:true（自动建壳）或 func 写入（描述后补）时可用——{} 的描述只在创建时写入",
+                        obj_type.api_name()
+                    ),
+                    key: "DESCRIPTION_UPDATE_UNSUPPORTED".into(),
+                });
+            }
             let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let current = match crate::objects::read_current_source(adt, obj_type, &name, &group)
                 .await
@@ -857,6 +912,8 @@ pub(crate) async fn object_post_handler(
                 body.activate,
                 body.rfc_enabled.unwrap_or(false),
                 body.doc.as_deref(),
+                true,
+                fm_desc,
             )
             .await?;
             crate::objects::drain_pool_after_write(&sys, obj_type);
@@ -927,7 +984,9 @@ pub(crate) async fn object_post_handler(
                 transport: transport.clone(),
                 software_component,
             };
-            crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
+            // 返回 true = $TMP 空描述被回落为对象名（透传给响应，AI 可自查）
+            let desc_defaulted =
+                crate::objects::create_object(&sys, obj_type, &name, &group, &spec).await?;
             // MSAG：若同时传入 messages 数组，一步到位写入初始消息条目
             if obj_type == crate::objects::ObjectType::Msag {
                 let mut v = serde_json::json!({
@@ -968,6 +1027,9 @@ pub(crate) async fn object_post_handler(
                 "type": obj_type.api_name(),
                 "name": name.trim().to_uppercase(),
             });
+            if desc_defaulted {
+                v["description_defaulted"] = serde_json::json!(true);
+            }
             if let Some(src) = first_source.filter(|s| !s.trim().is_empty()) {
                 let outcome = crate::objects::write_object_source(
                     &sys,
@@ -979,6 +1041,8 @@ pub(crate) async fn object_post_handler(
                     activate,
                     rfc,
                     doc.as_deref(),
+                    true,
+                    None,
                 )
                 .await?;
                 crate::objects::drain_pool_after_write(&sys, obj_type);
@@ -1044,6 +1108,7 @@ pub(crate) struct ObjectReplaceBody {
     /// 对象不存在时自动创建（空对象 + new_string 作为初始内容）
     #[serde(default)]
     create: Option<bool>,
+    /// 自动创建时的对象描述；func 普通编辑时另作描述后补用（同 PUT source）
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]

@@ -874,6 +874,10 @@ pub struct WriteOutcome {
     /// 是否已把函数模块设为 remote-enabled（rfc_enabled:true 时出现）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rfc_enabled: Option<bool>,
+    /// 函数描述后补结果（func 写入传 description 时出现：true = 元数据 PUT
+    /// 成功；false = 失败，warnings 里带原因）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_set: Option<bool>,
     /// 注册表自动登记的 alias（remote-enabled 函数写入成功后出现；
     /// 登记失败不出现，只在 warnings 里说明）
     #[serde(skip_serializing_if = "Option::is_none")]

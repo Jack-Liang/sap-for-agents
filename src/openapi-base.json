@@ -1744,7 +1744,7 @@
                 "properties": {
                   "description": {
                     "type": "string",
-                    "description": "Object title / short text (required by SAP)"
+                    "description": "Object title / short text — business meaning, never the object name itself. Mandatory outside $TMP (400 CREATE_DESC_REQUIRED / CREATE_DESC_NAME_ONLY); empty + $TMP defaults to the object name (response carries description_defaulted). With source: tabl/stru/cds DDL must carry @EndUserText.label, class/intf public METHODS must carry ABAP Doc shorttext (400 DDL_LABEL_REQUIRED / METHOD_DOC_REQUIRED)"
                   },
                   "devclass": {
                     "type": "string",

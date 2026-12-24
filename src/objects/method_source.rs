@@ -405,6 +405,11 @@ pub struct MethodPutBody {
     in_class: Option<String>,
     #[serde(default)]
     include: Option<String>,
+    /// 方法短文本：upsert 到定义区声明上方的 ABAP Doc
+    /// `<p class="shorttext">` 段（ADT 成员描述的唯一载体）。仅主源码路径
+    /// （include 缺省）支持——短文本属于 DEFINITION 区。
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default = "default_true")]
     activate: bool,
     #[serde(default)]
@@ -434,6 +439,22 @@ pub(crate) async fn put_method_handler(
             message: "source 与 body 二选一：source=完整 METHOD 块；body=仅方法体（自动包头尾）"
                 .into(),
             key: "METHOD_INPUT_AMBIGUOUS".into(),
+        });
+    }
+    let desc = body
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // 短文本写在 DEFINITION 区声明上方——implementations/testclasses include
+    // 里没有声明行，无处安放
+    if desc.is_some() && inc.is_some() {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "description 仅支持主源码路径（include 缺省）——方法短文本写在定义区声明上方"
+                .into(),
+            key: "METHOD_DESC_SCOPE_UNSUPPORTED".into(),
         });
     }
 
@@ -484,7 +505,22 @@ pub(crate) async fn put_method_handler(
     // 替换块 → 全文回写
     let mut updated: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
     updated.splice(start..=end, new_block.split('\n').map(str::to_string));
-    let new_source = updated.join("\n");
+    let mut new_source = updated.join("\n");
+    // description：声明上方 upsert ABAP Doc 短文本（同一份全文一次写入）
+    let mut description_set = false;
+    if let Some(d) = desc {
+        new_source = crate::objects::abap_doc::upsert_shorttext_doc(&new_source, &method, d)
+            .ok_or_else(|| RfcError {
+                code: -1,
+                status: 400,
+                message: format!(
+                    "定义区未找到方法 {method} 的 METHODS/CLASS-METHODS 独立声明\
+                     ——description 不支持逗号列表形态的声明（请拆成独立 METHODS 行）"
+                ),
+                key: "METHOD_DECLARATION_NOT_FOUND".into(),
+            })?;
+        description_set = true;
+    }
 
     let outcome = objects::write_object_source_in(
         &sys,
@@ -497,17 +533,23 @@ pub(crate) async fn put_method_handler(
         false,
         None,
         inc,
+        true,
+        None,
     )
     .await?;
-    let outcome_json = serde_json::to_value(&outcome).unwrap_or(serde_json::json!({}));
-    Ok(axum::Json(serde_json::json!({
+    let outcome_json = serde_json::to_value(&outcome).unwrap_or_default();
+    let mut resp = serde_json::json!({
         "class": name,
         "method": method,
         "include": inc,
         "replaced_lines": end - start + 1,
         "body_wrapped": body_wrapped,
         "write": outcome_json,
-    })))
+    });
+    if description_set {
+        resp["description_set"] = serde_json::json!(true);
+    }
+    Ok(axum::Json(resp))
 }
 
 // ========================================================================
