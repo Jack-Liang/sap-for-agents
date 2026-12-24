@@ -1,4 +1,4 @@
-## [v1.1.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.1.0) — 描述门禁 + 审计降噪 + 安全加固 + UI 体系化二期（2026-12-24）
+## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 首个正式版：描述门禁 + 安全加固 + 审计降噪 + UI 体系化 + 全面对标 abap-adt-mcp（2026-12-24）
 
 **⚠️ 行为变化（升级前必读）**：写入端点新增**描述门禁**——$TMP 之外建对象必须带 `description`（照抄对象名的懒描述被拒），tabl/stru/cds 的 DDL 必须带 `@EndUserText.label`，类/接口 public 区方法声明必须带 ABAP Doc 短文本；此前能成功的写入现在会收到 `400 CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED`（均带自愈 hint）。`$TMP` 本地对象、`SAP_READ_ONLY` 部署与 import/restore 路径不受影响。语义分析类代理此前建的无描述存量对象，编辑时会被要求"边修边补"。审计新增 `SAP_AUDIT_EXCLUDE`（部署者显式排除观察者噪音路径）。
 
@@ -44,7 +44,7 @@
 - **CI 双红根因修复**：`.gitignore` 的裸 `debug/` 误伤 `src/diagnostics/debug/`——`tests.rs` 从未进 git，CI 编译 E0583「module tests not found」（本地绿 CI 红），v1.0.0 tag 的 Release 构建也因此失败。目录已入库，忽略规则收敛到 `target/`。
 - **工具链钉版对齐**：ci.yml 的 dtolnay action 显式传入 rust-toolchain.toml 的 channel（该 action 并不读 toml 文件，缺省是滚动 stable——与本地钉版漂移即"本地绿 CI 红"；release.yml 同款模式），免去 stable+1.100 双份下载。
 
-## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 全面对标 abap-adt-mcp：质量评审/开发效率/调试增强/护栏合规/免桥 abapGit/RAP 生成器 + 命名令牌权限 + UI 体系化（2026-12-23）
+### 全面对标 abap-adt-mcp（2026-12-23 · 本小节为原 v1.0.0 定版内容，对应预发布提交 5a5efc2）
 
 **v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。
 
