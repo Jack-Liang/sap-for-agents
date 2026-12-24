@@ -682,11 +682,19 @@ async fn adt_proxy_handler(
 async fn docs_handler(
     req: axum::http::Request<axum::body::Body>,
 ) -> impl axum::response::IntoResponse {
-    // 四页同壳（v1.0.0 UI 统一）：docs 页同样注入导航（Redoc 渲染区在下方）
+    // 五页同壳（v1.0 UI 归一）：docs 页走共享 Material 外壳（同款导航/页脚 +
+    // 设计系统），占位符由 render_page 统一填充
     let lang = if lang_prefers_zh(&req) { "zh" } else { "en" };
+    let title = if lang == "zh" {
+        "API 参考"
+    } else {
+        "API Reference"
+    };
+    let html =
+        crate::ui::render_page(lang, "docs", title, true, include_str!("ui/docs.html")).await;
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        crate::ui::inject_nav(include_str!("ui/docs.html"), "docs", lang),
+        html,
     )
 }
 
@@ -728,10 +736,20 @@ async fn audit_middleware(
         .extensions()
         .get::<crate::systems::Scope>()
         .map(|s| s.0.name.clone());
+    // 调用者身份（P7 令牌模型：auth 中间件塞入的 Caller）与直连地址
+    // （ConnectInfo——不读 X-Forwarded-For：可伪造，审计以 TCP 对端为准；
+    // 反代场景如实记录代理地址，来源真实性交给反代自身的访问日志）
+    let caller = req.extensions().get::<crate::users::Caller>();
+    let (caller_name, caller_role) = caller
+        .map(|c| (Some(c.name.clone()), Some(c.role.as_str())))
+        .unwrap_or((None, None));
+    let ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip().to_string());
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
     let duration_ms = started.elapsed().as_millis() as u64;
-    // IP：X-Forwarded-For 优先（反代场景），否则直连地址
     crate::audit::append(serde_json::json!({
         "ts": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -743,7 +761,9 @@ async fn audit_middleware(
         "system": system,
         "status": resp.status().as_u16(),
         "duration_ms": duration_ms,
-        // caller 字段为 P7 令牌身份预留（权限模型落地后填 token name）
+        "caller": caller_name,
+        "role": caller_role,
+        "ip": ip,
     }));
     resp
 }
@@ -837,6 +857,8 @@ pub async fn run(
         "   端点速览: POST /api/rfc | GET /api/functions/:name | POST /api/functions/search"
     );
     tracing::info!("           GET /api/functions/:name/doc | GET /api/ddic/type/:name | GET /api/ddic/field/:t/:f");
+    // 限流键空间 GC（governor keyed store 无自动淘汰——见 runtime 注释）
+    crate::runtime::spawn_rate_limiter_gc();
     axum::serve(
         listener,
         app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -1044,11 +1066,20 @@ async fn agents_handler() -> axum::response::Response {
 /// HTML 模板见 src/ui/home.en.html（编译期 include_str! 嵌入，不依赖磁盘文件）。
 /// 从请求 Host 头动态推导访问地址，链接自动匹配用户实际访问的 host:port。
 async fn index_handler(req: axum::http::Request<axum::body::Body>) -> axum::response::Html<String> {
-    // 从 Host 头取访问地址（如 127.0.0.1:3000 或 192.168.1.5:3000）
+    // 从 Host 头取访问地址（如 127.0.0.1:3000 或 192.168.1.5:3000）。
+    // Host 头是外部输入且原样进 HTML（href/示例文本位）——白名单校验
+    // 字符集（主机名/端口/IPv6 字面量），非法即回落默认值：防反射 XSS
+    // 与反代缓存投毒（与 setup.rs 的「外部输入一律转义后进 HTML」同纪律）
     let host = req
         .headers()
         .get(axum::http::header::HOST)
         .and_then(|h| h.to_str().ok())
+        .filter(|h| {
+            !h.is_empty()
+                && h.len() <= 253
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+        })
         .unwrap_or("127.0.0.1:3000");
     let base = format!("http://{host}");
     let agents_url = format!("{base}/agents.md");
@@ -1063,27 +1094,23 @@ async fn index_handler(req: axum::http::Request<axum::body::Body>) -> axum::resp
     // 语言选择：?lang=zh → 中文，?lang=<其他> → 英文；未带 lang 时按 Accept-Language
     // （含 zh 开头 → 中文）；默认英文。与 README/AGENTS 双语策略一致（英文为主）。
     let prefer_zh = lang_prefers_zh(&req);
-    let template = if prefer_zh {
-        crate::ui::inject_nav(include_str!("ui/home.zh.html"), "home", "zh")
+    // 内容片段（导航/页脚/设计系统由统一外壳 render_page 装配，页脚版本徽标
+    // 与更新提示占位符也由它填充——本 handler 只替换片段自有的占位符）
+    let fragment: String = if prefer_zh {
+        include_str!("ui/home.zh.html").to_string()
     } else {
-        crate::ui::inject_nav(include_str!("ui/home.en.html"), "home", "en")
+        include_str!("ui/home.en.html").to_string()
     };
-    // 页脚更新提示：仅当 GitHub 上确有更新时显示（version 模块缓存）
-    let (hint_vis, latest_ver, latest_url) = match crate::version::update_hint().await {
-        Some((v, u)) => ("inline-block", v, u),
-        None => ("none", String::new(), "#".to_string()),
-    };
-    let html = template
+    let body = fragment
         .replace("{{BASE_URL}}", &base)
         .replace("{{AGENTS_URL}}", &agents_url)
-        .replace("{{AUTH_BANNER_VISIBILITY}}", auth_visibility)
-        // 页脚版本徽标：版本 + 构建提交号（点击进 /api/version 自描述）
-        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{COMMIT}}", crate::version::git_commit())
-        // 页脚新版本提示（无更新时隐藏）
-        .replace("{{UPDATE_HINT_VISIBILITY}}", hint_vis)
-        .replace("{{LATEST_VERSION}}", &latest_ver)
-        .replace("{{LATEST_URL}}", &latest_url);
+        .replace("{{AUTH_BANNER_VISIBILITY}}", auth_visibility);
+    let (lang, title) = if prefer_zh {
+        ("zh", "SAP NWRFC REST 网关")
+    } else {
+        ("en", "SAP NWRFC REST Gateway")
+    };
+    let html = crate::ui::render_page(lang, "home", title, false, &body).await;
     axum::response::Html(html)
 }
 
@@ -1111,20 +1138,27 @@ fn lang_prefers_zh(req: &axum::http::Request<axum::body::Body>) -> bool {
     }
 }
 
-/// `GET /setup` —— 首次启动引导页（公开，双语）。页面自包含：JS 实时拉
-/// `/api/setup` 状态、自动填入本机访问地址、提供「复制给 AI 助手」的交接
-/// 文字；未配置模式下双击运行会自动打开本页（见 [`open_in_browser`]）。
+/// `GET /setup` —— 首次启动引导页（公开，双语）。片段经统一外壳装配：
+/// JS 实时拉 `/api/setup` 状态、自动填入本机访问地址、提供「复制给 AI 助手」
+/// 的交接文字；未配置模式下双击运行会自动打开本页（见 [`open_in_browser`]）。
 async fn setup_page_handler(
     req: axum::http::Request<axum::body::Body>,
 ) -> impl axum::response::IntoResponse {
-    let template = if lang_prefers_zh(&req) {
-        crate::ui::inject_nav(include_str!("ui/setup.zh.html"), "console", "zh")
+    let prefer_zh = lang_prefers_zh(&req);
+    let fragment: &str = if prefer_zh {
+        include_str!("ui/setup.zh.html")
     } else {
-        crate::ui::inject_nav(include_str!("ui/setup.en.html"), "console", "en")
+        include_str!("ui/setup.en.html")
     };
+    let (lang, title) = if prefer_zh {
+        ("zh", "配置台")
+    } else {
+        ("en", "Configuration Console")
+    };
+    let html = crate::ui::render_page(lang, "console", title, false, fragment).await;
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        template,
+        html,
     )
 }
 
@@ -1186,7 +1220,18 @@ async fn function_invoke_handler(
         message: r.body_text(),
         key: "JSON_INVALID".into(),
     })?;
-    // 函数名以路径为准（body 里的 func_name 被覆盖）
+    // 函数名以路径为准（body 里的 func_name 被覆盖）。
+    // 非 JSON 对象（数组/标量）直接 400——`Value` 的 IndexMut 只接受
+    // object/null，对象体之外赋值会 panic（客户端拿到连接重置而非错误契约）
+    if !body.is_object() {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: "请求体必须是 JSON 对象（func_name 由路径注入，body 只填 inputs 等字段）"
+                .into(),
+            key: "JSON_INVALID".into(),
+        });
+    }
     let unknowns = crate::api::unknown_request_keys(&body);
     body["func_name"] = serde_json::json!(func);
     let req: InvokeRequest = serde_json::from_value(body).map_err(|e| RfcError {

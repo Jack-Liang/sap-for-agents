@@ -31,10 +31,19 @@ jobs:
       # actions 按 commit SHA 固定（可变 tag 是供应链风险）；SHA 对应 v7
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust toolchain (stable + clippy)
-        # SHA 对应 stable（dtolnay/rust-toolchain 按分支滚动，SHA 锁定快照）
+      # 工具链钉版：从 rust-toolchain.toml 解析 channel 显式传给 action
+      # （dtolnay action 不读 rust-toolchain.toml，缺省输入是滚动的 stable
+      # ——与本地钉版漂移时会出现「本地绿 CI 红」；release.yml 同款模式）。
+      # 显式传入也免去 stable + 1.100 双份下载。
+      - name: Resolve pinned toolchain
+        id: pin
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain (pinned + clippy)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
+          toolchain: ${{ steps.pin.outputs.channel }}
           components: clippy
 
       - name: Cache cargo
@@ -113,7 +122,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # 工具链钉版：从 rust-toolchain.toml 解析 channel 显式传给 action
+      # （dtolnay action 不读 rust-toolchain.toml，缺省输入是滚动的 stable
+      # ——与本地钉版漂移时会出现「本地绿 CI 红」；release.yml 同款模式）。
+      # 显式传入也免去 stable + 1.100 双份下载。
+      - name: Resolve pinned toolchain
+        id: pin
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain (pinned, with rustfmt)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: ${{ steps.pin.outputs.channel }}
       - name: Check formatting
         run: cargo fmt --check

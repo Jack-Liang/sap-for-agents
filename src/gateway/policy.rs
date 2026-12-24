@@ -61,23 +61,36 @@ impl Policy {
 }
 
 /// 通配匹配：`*` 任意串、`?` 单字符（大小写不敏感——SAP 对象名惯例）。
+///
+/// 迭代 DP（`dp[j]` = pattern 前 i 个字符能否匹配 value 前 j 个字符），
+/// O(n·m) 时间 / O(m) 空间：朴素递归实现深度随值长度增长（值来自请求，
+/// 2MB body 里的超长表名/传输号可在 tokio worker 的 2MB 栈上直接栈溢出
+/// 打死整个进程），多 `*` 模式的失败匹配还是指数回溯——2026-12 审查 P1
+/// 修复，语义与原实现完全一致。
 pub(crate) fn glob_match(pattern: &str, value: &str) -> bool {
     let p = pattern.to_uppercase();
     let v = value.to_uppercase();
-    glob_inner(p.as_bytes(), v.as_bytes())
-}
-
-fn glob_inner(p: &[u8], v: &[u8]) -> bool {
-    match (p.first(), v.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => {
-            // * 吃 0..=n 个字符
-            glob_inner(&p[1..], v) || (!v.is_empty() && glob_inner(p, &v[1..]))
+    let (p, v) = (p.as_bytes(), v.as_bytes());
+    let mut dp = vec![false; v.len() + 1];
+    dp[0] = true; // 空 pattern 匹配空 value
+    for &pc in p.iter() {
+        if pc == b'*' {
+            // * 可吃 0..=n 个字符：dp_new[j] = dp_new[j-1] || dp_old[j]
+            for j in 1..=v.len() {
+                dp[j] = dp[j] || dp[j - 1];
+            }
+        } else {
+            // 普通字符 / ?：新行整行由上一行推导（next[0] 恒 false——
+            // 非星前缀不可能匹配空 value）
+            let mut next = vec![false; v.len() + 1];
+            for j in 0..v.len() {
+                let ok = (pc == b'?') || (pc == v[j]);
+                next[j + 1] = dp[j] && ok;
+            }
+            dp = next;
         }
-        (Some(b'?'), Some(_)) => glob_inner(&p[1..], &v[1..]),
-        (Some(a), Some(b2)) if a == b2 => glob_inner(&p[1..], &v[1..]),
-        _ => false,
     }
+    dp[v.len()]
 }
 
 fn policy_denied(gate: &str, mut message: String) -> RfcError {
@@ -102,6 +115,16 @@ pub(crate) fn ensure_table_allowed(sys: &SystemHandle, table: &str) -> Result<()
         return Ok(());
     };
     let name = table.trim().trim_matches('/').to_uppercase();
+    // 入参限长（防御纵深）：SAP 表名最长 16，DDIC 对象名 ≤ 30——超长名
+    // 只可能来自恶意/异常请求，早早拒绝而不是送进匹配器
+    if name.len() > 64 {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("表名长度超限（{} > 64 字符）", name.len()),
+            key: "TABLE_NAME_INVALID".into(),
+        });
+    }
     let allowed_empty = policy.allowed_tables.is_empty();
     if !allowed_empty {
         if policy.allowed_tables.iter().any(|p| glob_match(p, &name)) {
@@ -212,6 +235,15 @@ pub(crate) fn ensure_transport_allowed(
     let Some(tr) = transport.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(()); // 不带 transport 的本地写不走此门
     };
+    // 传输号固定 10 位（A4HK900123）——超长入参早早拒绝
+    if tr.len() > 20 {
+        return Err(RfcError {
+            code: -1,
+            status: 400,
+            message: format!("传输号长度超限（{} > 20 字符）", tr.len()),
+            key: "TRANSPORT_INVALID".into(),
+        });
+    }
     if policy.allowed_transports.iter().any(|p| glob_match(p, tr)) {
         Ok(())
     } else {
@@ -269,6 +301,9 @@ pub(crate) async fn resolve_package(
     .await
     .unwrap_or(None);
     if let Ok(mut memo) = PKG_MEMO.lock() {
+        // 回填时摊销清扫过期条目（此前过期项永不删除——长期运行的
+        // 对象面部署下无界累积）
+        memo.retain(|_, (at, _)| at.elapsed() < PKG_MEMO_TTL);
         memo.insert(key, (std::time::Instant::now(), pkg.clone()));
     }
     pkg
@@ -370,6 +405,24 @@ mod tests {
         assert!(!glob_match("Z*", "CL_LOCAL"));
         assert!(glob_match("USR?2", "USR02"));
         assert!(!glob_match("USR?2", "USR012"));
+    }
+
+    #[test]
+    fn glob_match_dp_semantics() {
+        // 多星 / 多问号 / 空 value 的完整语义（DP 重写后的回归锁）
+        assert!(glob_match("*", ""));
+        assert!(glob_match("*", "ANYTHING"));
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "X"));
+        assert!(glob_match("A*B*C", "AxxBxxC"));
+        assert!(glob_match("A*B*C", "ABC"));
+        assert!(!glob_match("A*B*C", "AxxCxB"));
+        assert!(glob_match("*Z*", "XXXXZXXXX"));
+        assert!(glob_match("Z??*Z", "ZAB_ZZ"));
+        assert!(!glob_match("Z??*Z", "ZA")); // ? 无字符可吃
+                                             // 失败匹配在多星模式下也是多项式时间（原递归实现是指数回溯）
+        let long_val = "A".repeat(4000);
+        assert!(!glob_match("A*A*A*A*B", &long_val));
     }
 
     #[test]

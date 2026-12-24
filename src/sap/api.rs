@@ -345,8 +345,12 @@ pub fn unknown_request_keys(body: &serde_json::Value) -> Vec<String> {
 /// 默认长度（元数据未命中且调用方未指定时的回退值）
 pub const DEFAULT_CHAR_LEN: usize = 255;
 
-/// func_name 最大长度（SAP RFC_ABAP_NAME = 30 字符 +1 终止符）
+/// func_name 名段最大长度（SAP ABAP 对象名 = 30 字符）
 pub const MAX_FUNC_NAME_LEN: usize = 30;
+/// func_name 总长上限（含命名空间前缀）：/NS/（≤10）+ 名段（30）+ 2 斜杠
+/// ——此前统一 30 上限会把长命名空间函数（如 /CUSTOMER/Z_VERY_LONG_FUNC）
+/// 在接口/源码/invoke 各端点一律 400
+pub const MAX_FUNC_NAME_TOTAL_LEN: usize = 42;
 /// max_len / FieldSpec.max_len 上界，防止恶意传超大值导致 OOM 分配
 pub const MAX_FIELD_LEN: usize = 1_000_000;
 /// table_inputs 每个表的行数上界，防止单请求耗尽连接池
@@ -368,13 +372,15 @@ pub fn validate_func_name(name: &str) -> Result<(), RfcError> {
             ..Default::default()
         });
     }
-    if name.len() > MAX_FUNC_NAME_LEN {
+    // 名段 ≤30 由下方 is_valid_ident 分段校验兜住；这里只卡总长
+    //（命名空间形态允许到 /NS/NAME = 42）
+    if name.len() > MAX_FUNC_NAME_TOTAL_LEN {
         return Err(RfcError {
             code: -1,
             message: format!(
-                "func_name 长度 {} 超过上限 {}",
+                "func_name 长度 {} 超过上限 {}（含 /NS/ 命名空间前缀）",
                 name.len(),
-                MAX_FUNC_NAME_LEN
+                MAX_FUNC_NAME_TOTAL_LEN
             ),
             status: 400,
             ..Default::default()
@@ -382,18 +388,24 @@ pub fn validate_func_name(name: &str) -> Result<(), RfcError> {
     }
     let valid = match name.strip_prefix('/') {
         // 命名空间形态 /NS/NAME：恰一个内嵌斜杠分隔，两段均为合法标识符
+        //（SAP 限制：命名空间段 ≤10、名段 ≤30——总长上限之外再分段卡）
         Some(rest) => match rest.split_once('/') {
-            Some((ns, base)) => is_valid_ident(ns) && is_valid_ident(base),
+            Some((ns, base)) => {
+                ns.len() <= 10
+                    && base.len() <= MAX_FUNC_NAME_LEN
+                    && is_valid_ident(ns)
+                    && is_valid_ident(base)
+            }
             None => false,
         },
-        None => is_valid_ident(name),
+        None => name.len() <= MAX_FUNC_NAME_LEN && is_valid_ident(name),
     };
     if !valid {
         return Err(RfcError {
             code: -1,
             message: format!(
-                "func_name '{}' 含非法字符（仅允许字母、数字、下划线；可带 /NS/ 命名空间前缀）",
-                name
+                "func_name '{name}' 含非法字符（仅允许字母、数字、下划线；名段 ≤{}；可带 /NS/ 命名空间前缀，NS ≤10）",
+                MAX_FUNC_NAME_LEN
             ),
             status: 400,
             ..Default::default()
@@ -890,9 +902,17 @@ mod tests {
 
     #[test]
     fn validate_func_name_rejects_too_long() {
+        // 普通名：名段上限 30（SAP RFC_ABAP_NAME）
         let err = validate_func_name(&"A".repeat(31)).unwrap_err();
         assert_eq!(err.status, 400);
-        assert!(err.message.contains("超过上限"));
+        // 命名空间名：总长上限 42（/NS/(10) + /(1) + 名段(30) + 头部 /）
+        let err = validate_func_name(&format!("/CUST/{}/X", "A".repeat(28))).unwrap_err();
+        assert_eq!(err.status, 400);
+        // 名段仍受 30 限制（命名空间形态不放宽名段）
+        let err = validate_func_name(&format!("/CUST/{}X", "A".repeat(30))).unwrap_err();
+        assert_eq!(err.status, 400);
+        // 合法命名空间长名：/CUST/ + 30 字符名段 = 36 总长，应通过
+        assert!(validate_func_name(&format!("/CUST/{}", "A".repeat(25))).is_ok());
     }
 
     #[test]

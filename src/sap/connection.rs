@@ -2,6 +2,7 @@ use crate::error::{check_rc, RfcError};
 use crate::ffi::*;
 use crate::function::RfcFunction;
 use crate::string_utils::str_to_sap_uc;
+use std::os::raw::c_uint;
 
 /// RFC 连接对象，拥有连接所有权，离开作用域自动关闭
 pub struct RfcConnection {
@@ -93,7 +94,7 @@ impl RfcConnection {
             // 调用 C API 建立连接
             let handle = RfcOpenConnection(
                 rfc_params.as_ptr(),
-                rfc_params.len() as i32,
+                rfc_params.len() as c_uint,
                 &mut error_info,
             );
 

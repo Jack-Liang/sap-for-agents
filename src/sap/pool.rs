@@ -278,13 +278,19 @@ impl RfcConnectionPool {
                     }
                 }
             };
-            // 2) 执行
-            match f(&c) {
-                Ok(r) => {
+            // 2) 执行（panic 防护：闭包 panic（编组/解析层的任何 bug）栈展开时
+            //    必须把连接丢弃、池计数减回并唤醒等待者——否则每次 panic 永久
+            //    少一个池容量，慢性饿死成 POOL_EXHAUSTED 且重启前不可恢复。
+            //    cargo profile 特意保留 unwind（handler panic 由 tokio 任务
+            //    隔离兜住），panic 是被认可会发生的事件，池必须扛住它。
+            //    panic 语义不变：resume_unwind 继续展开，由上层 JoinHandle 兜住。）
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&c)));
+            match outcome {
+                Ok(Ok(r)) => {
                     self.release(c, conn_epoch);
                     return Ok(r);
                 }
-                Err(e) if should_discard(&e) => {
+                Ok(Err(e)) if should_discard(&e) => {
                     tracing::warn!(
                         code = e.code, key = %e.key, attempt,
                         "SAP 连接失败，丢弃并新建重试"
@@ -299,10 +305,16 @@ impl RfcConnectionPool {
                     std::thread::sleep(RETRY_BACKOFF);
                     // conn 保持 None → 下轮新建
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     // 非通信错误（参数错/ABAP 业务异常）：连接仍健康，归还
                     self.release(c, conn_epoch);
                     return Err(e);
+                }
+                Err(panic_payload) => {
+                    tracing::error!("SAP 调用闭包 panic——连接已丢弃，池计数已纠偏");
+                    drop(c);
+                    self.dec_total_and_notify();
+                    std::panic::resume_unwind(panic_payload);
                 }
             }
         }
@@ -329,8 +341,36 @@ impl RfcConnectionPool {
             key: "SYSTEM_UNREACHABLE".into(),
             message: format!("目标系统当前不可达，请稍后重试（连接失败: {}）", e.message),
         })?;
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.total += 1;
+        // 重试轮同样受 max_size 约束（此前无条件 +1：SAP 故障风暴 + 并发重试
+        // 可瞬间建出 2×max_size 条连接，恢复后经 release 全部入 idle 栈——
+        // 池长期维持超限容量，SAP 许可连接数与 pool_total 语义全部失真）
+        let over_cap = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(e) => {
+                    drop(conn);
+                    return Err(poison_err("连接池锁", e));
+                }
+            };
+            if guard.total >= self.max_size {
+                true
+            } else {
+                guard.total += 1;
+                false
+            }
+        };
+        if over_cap {
+            drop(conn);
+            self.cv.notify_one();
+            return Err(RfcError {
+                code: -1,
+                status: 503,
+                key: "POOL_EXHAUSTED".into(),
+                message: format!(
+                    "连接池已耗尽（池上限 {}，重试轮不再超限新建）；调大 SAP_POOL_SIZE 或减少并发",
+                    self.max_size
+                ),
+            });
         }
         self.cv.notify_one();
         Ok(conn)

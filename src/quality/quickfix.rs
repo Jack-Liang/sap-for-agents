@@ -479,6 +479,24 @@ pub(crate) fn apply_deltas(
     }
     // 起点降序（同起点时长者优先替换，避免嵌套时错位——上游按绝对偏移排序同理）
     edits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    // 区间两两相交检测（排序后相邻比较即可）：部分重叠的 delta 自底向上
+    // splice 会乱序应用——先替换大区间后字符串变短，后应用的 replace_range
+    // 超出新长度直接 panic，或切进已替换内容静默拼坏源码。delta 来自 SAP
+    // 返回的外部数据，相交即整批拒绝（让人工处理），好过 panic 或写坏。
+    for w in edits.windows(2) {
+        let (hi, lo) = (&w[0], &w[1]);
+        if lo.1 > hi.0 {
+            return Err(RfcError {
+                code: -1,
+                status: 422,
+                message: format!(
+                    "quickfix delta 区间相交（{}..{} 与 {}..{}）——不支持的嵌套/重叠编辑，请人工处理",
+                    lo.0, lo.1, hi.0, hi.1
+                ),
+                key: "QUICKFIX_RANGE_INVALID".into(),
+            });
+        }
+    }
     let mut out = norm;
     for (start, end, content) in edits {
         out.replace_range(start..end, content);
@@ -500,6 +518,10 @@ fn uri_matches(delta_uri: &str, edited_uri: &str) -> bool {
 
 /// (line 1-based, col 0-based) → LF 文本里的绝对偏移（越界即错——错位 splice
 /// 会静默破坏源码，宁可失败让调用方重读）。
+///
+/// 列按 **字符** 计数（ADT fragment 的列语义是字符偏移）：按字节算在含
+/// umlaut/中文的行上会把合法列越界拒绝（误报 422），或拼在错误字节位置
+/// 静默破坏源码。
 fn offset_of(text: &str, line: u32, col: u32) -> Result<usize, RfcError> {
     if line == 0 {
         return Err(bad_range("行号从 1 开始（收到 0）"));
@@ -509,13 +531,21 @@ fn offset_of(text: &str, line: u32, col: u32) -> Result<usize, RfcError> {
     for l in text.split('\n') {
         if cur_line == line {
             let target = col as usize;
-            if target > l.len() {
+            let mut char_count = 0usize;
+            let mut byte_off = 0usize;
+            for c in l.chars() {
+                if char_count == target {
+                    break;
+                }
+                byte_off += c.len_utf8();
+                char_count += 1;
+            }
+            if target > char_count {
                 return Err(bad_range(format!(
-                    "列 {col} 超出行 {line} 的长度 {}",
-                    l.len()
+                    "列 {col} 超出行 {line} 的长度 {char_count}（字符数）"
                 )));
             }
-            return Ok(offset + target);
+            return Ok(offset + byte_off);
         }
         offset += l.len() + 1; // +1 = 换行符
         cur_line += 1;
@@ -825,6 +855,43 @@ mod tests {
         assert_eq!(lines[1], "XXYYbb", "0..4→XX 与 4..8→YY 拼接后应无错位");
         assert_eq!(lines[0], "aaaa");
         assert_eq!(lines[2], "cccc");
+    }
+
+    #[test]
+    fn overlapping_deltas_are_rejected_not_spliced() {
+        // 部分重叠（0..6 与 3..8）：自底向上 splice 会乱序应用——修复前
+        // 大区间替换后字符串变短，后应用的 replace_range panic 或拼坏源码；
+        // 现在整批 422 拒绝
+        let src = "abcdefghij\n";
+        let deltas = vec![
+            QuickfixDelta {
+                uri: "/x".into(),
+                range: (1, 0, 1, 6),
+                content: "BIG".into(),
+            },
+            QuickfixDelta {
+                uri: "/x".into(),
+                range: (1, 3, 1, 8),
+                content: "SMALL".into(),
+            },
+        ];
+        let err = apply_deltas(src, &deltas, "/x").unwrap_err();
+        assert_eq!(err.status, 422);
+        assert_eq!(err.key, "QUICKFIX_RANGE_INVALID");
+    }
+
+    #[test]
+    fn offset_of_counts_columns_in_chars_not_bytes() {
+        // 含中文的行：列语义是字符偏移（ADT fragment），按字节算会错位
+        let src = "中文注释\n第二行\n";
+        // 行 1：列 2 = 第三个字符（'注'）——字节偏移 6，字符偏移 2
+        assert_eq!(offset_of(src, 1, 2).unwrap(), 6);
+        // 行 1：列 4 = 行尾（4 个字符），字节偏移 12
+        assert_eq!(offset_of(src, 1, 4).unwrap(), 12);
+        // 列 5 越界（按字符数判断）
+        assert!(offset_of(src, 1, 5).is_err());
+        // 多字节行行为不变（行 2 = "第二行"，列 3 = 行尾 = 13 + 3×3 字节）
+        assert_eq!(offset_of(src, 2, 3).unwrap(), 22);
     }
 
     #[test]

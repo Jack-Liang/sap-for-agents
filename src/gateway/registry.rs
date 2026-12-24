@@ -746,11 +746,28 @@ async fn registry_get_handler(
 }
 
 async fn registry_put_handler(
+    axum::extract::State(state): axum::extract::State<crate::runtime::SharedState>,
     axum::extract::Path(alias): axum::extract::Path<String>,
     body: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<serde_json::Value>, RfcError> {
     let alias = alias_from_path(&alias)?;
     let body = parse_put_body(body)?;
+    // system 字段写入时即校验（此前任意字符串照单全收——拼错的系统名要等
+    // 平坦调用 409 SYSTEM_MISMATCH 才暴露；错误在写入时就该被发现）
+    if let Some(sys) = body.system.as_deref().filter(|s| !s.trim().is_empty()) {
+        if state.resolve(sys).is_none() {
+            return Err(RfcError {
+                code: -1,
+                status: 400,
+                message: format!(
+                    "条目 system '{}' 在当前部署中不存在（可用: {}）",
+                    sys,
+                    state.names().join(", ")
+                ),
+                key: "SYSTEM_UNKNOWN".into(),
+            });
+        }
+    }
     let (entry, created) = put_entry(&alias, &body)?;
     Ok(Json(
         serde_json::json!({ "created": created, "entry": entry }),
@@ -777,9 +794,10 @@ struct PurgeQuery {
     purge: Option<bool>,
 }
 
-/// 注册表子路由。合并进 server::app 的 /api 鉴权层内（不依赖连接池）。
+/// 注册表子路由。合并进 server::app 的 /api 鉴权层内（PUT 需要读系统
+/// 清单校验条目的 system 字段——状态类型钉为 SharedState）。
 /// axum 0.8 语法：{*alias}（alias 可含 / 的 team/name 前缀）。
-pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
+pub fn router() -> Router<crate::runtime::SharedState> {
     Router::new()
         .route("/api/registry", get(registry_list_handler))
         .route(
@@ -1059,9 +1077,67 @@ mod tests {
         String::from_utf8_lossy(&bytes).to_string()
     }
 
+    /// 单系统测试注册表（PUT 的 system 字段校验需要读系统清单；
+    /// 全 lazy 池——无 SAP SDK 可构造）
+    fn test_state() -> crate::runtime::SharedState {
+        let cfg = crate::config::AppConfig {
+            conn_params: vec![],
+            listen_addr: "127.0.0.1:3000".into(),
+            pool_size: 1,
+            pool_idle_validate: std::time::Duration::from_secs(30),
+            api_key: None,
+            request_timeout: std::time::Duration::from_secs(5),
+            drain_secs: 5,
+            rate_limit_rps: None,
+            adt_base_url: None,
+            adt_user: String::new(),
+            adt_passwd: String::new(),
+            read_only: false,
+            registry_file: "test-registry.json".into(),
+            oauth_state_file: std::env::temp_dir().join("sap-oauth-test-state.json"),
+            runtime_mode: false,
+            abapgit_plugin: true,
+            update_check: false,
+            systems_file: std::env::temp_dir().join("sap-for-agents-test-systems.toml"),
+            gateway_file: std::env::temp_dir().join("sap-for-agents-test-gateway.toml"),
+            setup_enabled: true,
+            setup_force: false,
+            open_browser: false,
+            lang: "EN".into(),
+        };
+        let specs = vec![crate::systems::SystemSpec {
+            name: "a4h".into(),
+            is_default: true,
+            adt_only: false,
+            conn_params: vec![
+                ("ASHOST", "h".to_string()),
+                ("SYSNR", "00".to_string()),
+                ("CLIENT", "001".to_string()),
+                ("USER", "u".to_string()),
+                ("PASSWD", "p".to_string()),
+            ],
+            auth: crate::systems::AuthConfig {
+                primary: crate::systems::AuthPrimary::Basic {
+                    user: "u".into(),
+                    passwd: "p".into(),
+                },
+                snc: None,
+            },
+            adt: None,
+            pool_size: None,
+            idle_validate: None,
+            request_timeout: None,
+            read_only: None,
+            policy: None,
+            passwd_ref: None,
+            adt_passwd_ref: None,
+        }];
+        std::sync::Arc::new(crate::systems::build_registry(specs, &cfg))
+    }
+
     async fn call(req: axum::http::Request<axum::body::Body>) -> (u16, String) {
         use tower::ServiceExt;
-        let app: Router = router();
+        let app: Router = router().with_state(test_state());
         let resp = app.oneshot(req).await.unwrap();
         let status = resp.status().as_u16();
         (status, body_string(resp.into_body()).await)

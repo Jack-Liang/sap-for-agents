@@ -368,11 +368,15 @@ fn effective_cap(limit: Option<u32>, entry_max_rows: Option<u32>) -> usize {
 async fn flat_invoke_handler(
     axum::extract::State(state): axum::extract::State<SharedState>,
     scoped: Option<axum::extract::Extension<crate::systems::Scope>>,
+    // Caller 扩展（auth 中间件在令牌认证成功时塞入）——平坦调用按条目 system
+    // 路由，不经 Sap 提取器，白名单在这里手动落实
+    caller: Option<axum::extract::Extension<crate::users::Caller>>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::extract::Path(alias): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<InvokeQuery>,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, RfcError> {
+    let caller = caller.map(|axum::extract::Extension(c)| c);
     let alias = alias.strip_suffix('/').unwrap_or(&alias).to_string();
     // 404 语义：条目不存在 / 已墓碑（对象已删）。墓碑给出明确提示而非裸 404。
     let entry = crate::registry::get_entry(&alias)?;
@@ -419,6 +423,10 @@ async fn flat_invoke_handler(
         message: r.body_text(),
         key: "JSON_INVALID".into(),
     })?;
+
+    // 令牌系统白名单（与 Sap 提取器同规）：条目路由的目标系统也必须在
+    // token 的 systems 清单内
+    crate::users::ensure_system_allowed(caller.as_ref(), &sys.name)?;
 
     // 接口元数据（FII 实时通道，短 TTL 缓存吸收突发——见 MetadataCache::fii）
     // → 契约；同时取 SDK 描述符视图的参数集（漂移守卫用——SDK 缓存进程级，

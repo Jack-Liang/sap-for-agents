@@ -141,8 +141,13 @@ pub async fn aunit_run_handler(
         return run_aunit_with_coverage(adt, &body.objects, body.include_statements).await;
     }
 
+    // 超时钳制（≤600s）：与插件桥同规——无界超时长占 ADT 会话与请求
     let deadline = Instant::now()
-        + Duration::from_secs(body.timeout_secs.unwrap_or(AUNIT_DEFAULT_TIMEOUT).max(1));
+        + Duration::from_secs(
+            body.timeout_secs
+                .unwrap_or(AUNIT_DEFAULT_TIMEOUT)
+                .clamp(1, 600),
+        );
 
     // ① 建单 → Location: …/abapunit/runs/{id}
     let xml = build_aunit_run_xml(&body.objects)?;
@@ -1893,41 +1898,9 @@ fn split_first_element(xml: &str, element: &str) -> Option<String> {
 /// （attr 查找 needle 是后缀子串，`adtcore:uri=` 含 `uri=` 照常命中）。
 /// XML 文本中裸 `<` 非法（必为 &lt;），按字符扫描安全。
 fn strip_ns(xml: &str) -> String {
-    let b = xml.as_bytes();
-    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':');
-    let mut out = String::with_capacity(xml.len());
-    let mut i = 0usize;
-    while i < b.len() {
-        if b[i] == b'<' && b.get(i + 1) == Some(&b'/') {
-            // 闭标签 </prefix:name
-            let mut j = i + 2;
-            while j < b.len() && is_name(b[j]) {
-                j += 1;
-            }
-            let name = &xml[i + 2..j];
-            let local = name.rsplit(':').next().unwrap_or(name);
-            out.push_str("</");
-            out.push_str(local);
-            i = j;
-        } else if b[i] == b'<' && b.get(i + 1).is_some_and(|c| is_name(*c)) {
-            // 开标签 <prefix:name
-            let mut j = i + 1;
-            while j < b.len() && is_name(b[j]) {
-                j += 1;
-            }
-            let name = &xml[i + 1..j];
-            let local = name.rsplit(':').next().unwrap_or(name);
-            out.push('<');
-            out.push_str(local);
-            i = j;
-        } else {
-            // 普通字符（含 <?xml 声明、属性区、文本）——逐字符拷贝
-            let ch = xml[i..].chars().next().unwrap_or('<');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
+    // 复用 quickfix::strip_ns（此前两份逐字重复——checks 注释自己写着
+    // 「复用 quickfix.rs」却没真的复用；单点维护语义）
+    crate::quickfix::strip_ns(xml)
 }
 
 fn child_text(seg: &str, tag: &str) -> String {

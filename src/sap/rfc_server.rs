@@ -166,12 +166,32 @@ unsafe fn add_parameter(desc: RFC_FUNCTION_DESC_HANDLE, p: &ParamDef) -> Result<
 ///
 /// 流程：取函数名 → 读入参 → POST webhook → 回填出参 → 返回 RC。
 /// 返回非 RFC_OK 时，SDK 向 SAP 回传 SYSTEM_FAILURE。
+///
+/// panic 防护：本函数穿越 `extern "system"` FFI 边界——内部任何 panic 的
+/// unwind 按 Rust 现行语义都是**整个进程 abort**（一个 SAP 入站调用失败
+/// 打死网关）。catch_unwind 把 panic 转成 RFC_EXTERNAL_FAILURE 回传 SAP，
+/// 与业务 Err 分支同一出口。
 extern "system" fn generic_handler(
     _rfc_handle: RFC_CONNECTION_HANDLE,
     func_handle: RFC_FUNCTION_HANDLE,
     err_info: *mut RFC_ERROR_INFO,
 ) -> RFC_RC {
-    match handle_call(func_handle) {
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle_call(func_handle)));
+    let result = match outcome {
+        Ok(r) => r,
+        Err(panic_payload) => {
+            let msg = panic_message(&panic_payload);
+            tracing::error!(msg = %msg, "server 回调 panic（已拦截，不穿透 FFI 边界）");
+            Err(RfcError {
+                code: -1,
+                status: 500,
+                message: format!("回调 panic: {msg}"),
+                key: "CALLBACK_PANIC".into(),
+            })
+        }
+    };
+    match result {
         Ok(()) => RFC_OK,
         Err(e) => {
             tracing::error!(code = e.code, msg = %e.message, "server 回调处理失败");
@@ -185,6 +205,17 @@ extern "system" fn generic_handler(
             }
             RFC_EXTERNAL_FAILURE
         }
+    }
+}
+
+/// 从 panic payload 提取可读消息（&str/String/其他）。
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
 
@@ -379,7 +410,7 @@ fn write_outputs(
                         func_handle as *mut c_void,
                         name_uc.as_ptr(),
                         val_uc.as_ptr(),
-                        val.encode_utf16().count() as i32,
+                        val.encode_utf16().count() as std::os::raw::c_uint,
                         &mut err,
                     )
                 }

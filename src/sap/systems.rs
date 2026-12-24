@@ -212,6 +212,9 @@ pub struct SystemSpec {
     /// 持有**解密后**的密码，直接落 toml 会把 `${VAR}` 约定打穿成明文
     /// （2026-11-05 审计 P1）。带引用时 `spec_to_table` 用引用代替解析值。
     pub passwd_ref: Option<String>,
+    /// ADT 覆盖凭据的落盘引用形态（env 合成系统：SAP_ADT_PASSWD 的
+    /// ${VAR} 引用——插值后的明文不落 toml；None = 无引用，落原值）
+    pub adt_passwd_ref: Option<String>,
     /// ADT-only 系统（v0.23）：无 RFC 坐标（ashost / conn.ASHOST / conn.MSHOST
     /// 全缺）——BTP/ABAP Cloud 形态，只服务 `/api/adt/**`；RFC 调用在
     /// `run_blocking` 入口被干净拒绝（`RFC_NOT_AVAILABLE`），就绪探针改打 ADT。
@@ -497,6 +500,9 @@ pub(crate) fn interpolate(value: &str, ctx: &str) -> Result<String, String> {
     if !value.contains("${") {
         return Ok(value.to_string());
     }
+    // 含 ${} 的值通常是密码/密钥——错误信息一律不回显原文（只给长度），
+    // 否则配置错误时明文密钥会出现在 HTTP 响应与日志里
+    let hidden = format!("<值已隐藏，长度 {}>", value.len());
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find("${") {
@@ -504,13 +510,13 @@ pub(crate) fn interpolate(value: &str, ctx: &str) -> Result<String, String> {
         let after = &rest[start + 2..];
         let end = after
             .find('}')
-            .ok_or_else(|| format!("{} 插值语法错误（缺少 '}}'）: {}", ctx, value))?;
+            .ok_or_else(|| format!("{} 插值语法错误（缺少 '}}'）: {}", ctx, hidden))?;
         let var = &after[..end];
         if var.is_empty() {
-            return Err(format!("{} 插值变量名为空: {}", ctx, value));
+            return Err(format!("{} 插值变量名为空: {}", ctx, hidden));
         }
         let val = std::env::var(var)
-            .map_err(|_| format!("{} 引用的环境变量 {} 未设置（{}）", ctx, var, value))?;
+            .map_err(|_| format!("{} 引用的环境变量 {} 未设置（值已隐藏）", ctx, var))?;
         out.push_str(&val);
         rest = &after[end + 1..];
     }
@@ -712,6 +718,7 @@ pub(crate) fn build_spec(name: &str, raw: &RawSystem) -> Result<SystemSpec, Stri
         read_only: raw.read_only,
         policy: raw.policy.clone(),
         passwd_ref: None,
+        adt_passwd_ref: None,
         adt_only,
     })
 }
@@ -771,6 +778,10 @@ fn synth_from_env(cfg: &AppConfig) -> SystemSpec {
         policy: None,
         // 落盘引用形态：env 密码来自 SAP_PASSWD，落 toml 时保留 ${VAR} 引用
         passwd_ref: Some("${SAP_PASSWD}".into()),
+        // ADT 覆盖密码来自 SAP_ADT_PASSWD 时同样保留 ${VAR} 引用（明文不落 toml）
+        adt_passwd_ref: (!cfg.adt_passwd.is_empty()
+            && std::env::var("SAP_ADT_PASSWD").as_deref() == Ok(cfg.adt_passwd.as_str()))
+        .then(|| "${SAP_ADT_PASSWD}".into()),
         adt_only: false,
     }
 }
@@ -1717,7 +1728,15 @@ pub async fn probe_system(sys: Arc<SystemHandle>) {
     let s = sys.clone();
     let info = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || s.pool.with_connection(|conn| conn.system_info())),
+        // acquire 预算与 5s 探测窗对齐：spawn_blocking 不可取消，"握手挂起"型
+        // 死系统此前每轮探测要占阻塞线程满 120s ACQUIRE_TIMEOUT × 重试轮——
+        // 多个坏系统并存时会成批挤占 tokio 阻塞池（512 上限），饿死业务调用
+        tokio::task::spawn_blocking(move || {
+            s.pool
+                .with_connection_opts(true, Some(Duration::from_secs(5)), |conn| {
+                    conn.system_info()
+                })
+        }),
     )
     .await;
     match info {
@@ -1857,7 +1876,7 @@ where
             return Ok(Sap(scope.0.clone()));
         }
         let registry = <Arc<SystemRegistry> as axum::extract::FromRef<S>>::from_ref(state);
-        registry.default().map(Sap).ok_or_else(|| RfcError {
+        let handle = registry.default().ok_or_else(|| RfcError {
             code: -1,
             status: 503,
             message: "网关尚未配置任何 SAP 系统（未配置模式）。\
@@ -1865,7 +1884,14 @@ where
                           POST /api/setup/system 写入并热加载；或手工创建 sap_systems.toml 后重启"
                 .into(),
             key: "SYSTEM_NOT_CONFIGURED".into(),
-        })
+        })?;
+        // 白名单同样约束无前缀请求（打到默认系统）——此前默认分支跳过检查，
+        // systems=["dev"] 的令牌经 /api/rfc 即可触达默认系统（P0 修复：
+        // 文档承诺「token 只许碰 systems 清单内的系统」，两个 URL 形态都必须落实）
+        if let Some(caller) = parts.extensions.get::<crate::users::Caller>() {
+            crate::users::ensure_system_allowed(Some(caller), &handle.name)?;
+        }
+        Ok(Sap(handle))
     }
 }
 

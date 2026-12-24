@@ -470,6 +470,7 @@ fn mk_spec(name: &str, conn_params: Vec<(&'static str, String)>) -> SystemSpec {
         request_timeout: None,
         read_only: None,
         passwd_ref: None,
+        adt_passwd_ref: None,
     }
 }
 

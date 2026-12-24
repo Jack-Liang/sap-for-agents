@@ -1775,7 +1775,8 @@ fn spec_to_raw(spec: &SystemSpec) -> RawSystem {
                 .basic_ref()
                 .map(|(u, p)| crate::systems::BasicRaw {
                     user: u.to_string(),
-                    passwd: p.to_string(),
+                    // ${VAR} 引用优先（同 spec_to_table——明文不落盘）
+                    passwd: spec.adt_passwd_ref.clone().unwrap_or_else(|| p.to_string()),
                 }),
             sso2: None,
             plugin: None,
@@ -2103,7 +2104,12 @@ fn spec_to_table(spec: &SystemSpec, is_default: bool) -> toml::Value {
             if let Some((u, p)) = aa.primary.basic_ref() {
                 let mut bt = toml::map::Map::new();
                 bt.insert("user".into(), toml::Value::from(u.to_string()));
-                bt.insert("passwd".into(), toml::Value::from(p.to_string()));
+                // 密码优先用 ${VAR} 引用形态（env 合成系统：SAP_ADT_PASSWD
+                // 的插值明文不落 toml——与主 auth 的 passwd_ref 同纪律）
+                bt.insert(
+                    "passwd".into(),
+                    toml::Value::from(spec.adt_passwd_ref.clone().unwrap_or_else(|| p.to_string())),
+                );
                 a.insert("basic".into(), toml::Value::Table(bt));
             }
             if let Some(snc) = &aa.snc {

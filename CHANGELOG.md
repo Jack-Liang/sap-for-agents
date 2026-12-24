@@ -2,6 +2,37 @@
 
 - **日志文件 ANSI 乱码修复**：`tracing_subscriber::fmt()` 默认发终端颜色码但不检测 stdout 是否为 TTY——监督器/守护进程把 stdout 重定向进文件后，日志在编辑器里成了一片 `Esc[2m`。现在 stdout 非 TTY 自动关 ANSI；`NO_COLOR`（非空值，no-color.org 约定）在 TTY 下也生效。前台终端运行的颜色输出不受影响。
 
+### UI：统一外壳 + 无刷新站点路由（正式版前 UI 体系化二期）
+
+- **一套外壳，五页同源**：`/`、`/setup`、`/logs`、`/docs` 全部经 `render_shell` 装配——共享设计系统 head（`assets/tailwind_head.html` 是唯一源）、统一页头（品牌 + 五站点入口 + 语言切换 + 状态胶囊 + 移动端横向入口行）、统一页脚（GitHub 链接 + `v{版本} · {commit}` 徽标 + 更新提示）。home/setup 从"自包含大页各自内嵌一份设计系统"降为纯内容片段，三份拷贝的漂移风险清零。
+- **切页不再跳**：外壳内置 SPA-lite 路由——拦截站内页面链接（/ /setup /logs /docs），fetch 目标页 → 淡出换 `<main>`/导航 → 淡入 + `history.pushState`；后退/前进（popstate）同样无刷新。首载/直链/无 JS 仍是服务端完整渲染（渐进增强）。路由 fetch 带 8s 中断兜底（挂起的请求不再卡死后续换页，超时回退整页导航）。
+- **状态胶囊引擎**：单一来源并行探 `/ready` + `/api/systems`，驱动胶囊三态（就绪绿 · N 系统 / 降级琥珀 · M 不可达 / 未配置 / 探针失败红），并广播 `sfa:status` 事件供页面片段订阅——首页连接降级横幅（✓/✗ 全量系统清单）与配置台共用引擎的探测结果，探测只做一份。fetch 带 8s 兜底；SPA 换页挂载时立即用最近状态重绘胶囊（不等 30s 下一拍）。片段脚本经 `window.SFA_cleanup` 约定自清理（定时器/文档级监听器），反复进出配置台不再叠加轮询。
+
+### 安全与正确性加固（v1.0.0 正式版前全量代码审查修复）
+
+三层并行深审（网关核心 / SAP 连接与 FFI / 业务域）发现的 P0/P1 全部修复，P2 择要落地（462 tests）：
+
+- **P0 令牌系统白名单绕过**：`Sap` 提取器只在 `/api/s/{system}` 作用域分支校验 `systems` 清单，无前缀请求（打到默认系统）完全跳过——`systems=["dev"]` 的令牌直打 `/api/rfc` 即可触达任意默认系统。现在两个 URL 形态同规；同根因的 `POST /api/invokes/{alias}`（按条目 system 路由）与 MCP 工具的 `system` 参数一并补齐校验。
+- **MCP 只读分级缺口**：`write_source / edit_code / create_object / delete_object` 四个最重的写工具缺内联 `ensure_not_read_only`——read_only 系统经 MCP 仍可改源码/删对象（与工具描述矛盾）。
+- **FFI/池 panic 韧性**：连接池闭包 panic 不再永久腐蚀池计数（此前每次 panic 容量 -1，慢性饿死成 POOL_EXHAUSTED 且重启前不可恢复）；阻塞 gauge panic 时补偿减计；`extern "system"` 回调（SDK dispatch 线程 → Rust）包 `catch_unwind`——panic 穿透 FFI 边界是进程 abort，现在转 `RFC_EXTERNAL_FAILURE` 回传 SAP。
+- **FFI 绑定与头文件逐项对齐**：`RfcOpenConnection`/`RfcSetString`/`RfcGetString` 的长度参数 `c_int → c_uint`（sapnwrfc.h 为 unsigned）。
+- **调试面**：会话创建 check-then-act 竞态修复（占位 CAS——并发重复 POST 不再双开 SAP 有状态会话互相拆台）；22 处 `lock().unwrap()` 换毒锁恢复（一次毒化不再报废整个调试子系统）；变量写入的 query 参数误用 `xml_escape` 改 `%URL` 编码。
+- **多字节 panic**：`method_source` 的 `code[..6]/[9]` 字节切片在中文注释行上 panic（方法读写整条 500）——统一改为 `as_bytes().get(..n)` 安全形态；`cloud_readiness` 的 `to_uppercase` 变长偏移切原始串同修。
+- **包导出 BFS**：深度计数修正（此前数的是出队次数——子包超过 9 个的真实包树被静默截断）。
+- **审计卫生**：脱敏递归进数组（`{"rows":[{"password":…}]}` 不再明文落审计文件）；审计行补 `caller`/`role`/`ip` 身份字段（X-Forwarded-For 误导注释移除——以 TCP 对端为准）。
+- **策略通配匹配**：朴素递归改迭代 DP（O(n·m)）——超长表名/传输号可在 tokio worker 2MB 栈上栈溢出打死进程、多 `*` 失败匹配指数回溯，一并消除；表名/传输号入口限长。
+- **令牌文件结构化读写**：`sap_users.toml` 弃手拼 TOML（`\` 只转义 `"`——token 以 `\` 结尾时整个文件解析失败；name 不转义可注入任意 TOML 块），改全量解析 → 内存增删 → 序列化回读自检 → 0600 tmp+rename 原子替换，进程内互斥；create/delete 统一精确匹配语义。
+- **凭据卫生**：env 合成系统的 ADT 覆盖密码落盘保留 `${SAP_ADT_PASSWD}` 引用（明文不写穿 toml，与主 auth 的 `passwd_ref` 同纪律）；`${VAR}` 插值错误信息不再回显密码原文；首页 `{{BASE_URL}}` 的 Host 头白名单校验（防反射 XSS/缓存投毒）。
+- **慢性泄漏清理**：请求路径上的 `.leak()`（traces 钻取/logpoint 轮询/validate 高频端点/会话 Cookie 头）全部改借用底稿；限流器键空间每 6h 重建（governor keyed store 无自动淘汰）；TADIR 包解析 memo 过期项摊销清扫。
+- **zip 与超时边界**：包/单对象导入解压累计 256MB 上限（zip bomb）；插件下载带超时 + 8MB 限长 + 条目解压上限；插件桥与 aunit 的 `timeout_secs` 钳制 ≤600s（无界超时长占阻塞线程 = 可被单请求冻结全站 RFC）。
+- **MCP 工具输出上限**：单次工具结果 >512KB 降级为截断预览 + `truncated` 标记（read_table 万行/大 diff 不再直灌响应翻倍体积）。
+- **错误契约**：504 超时/阻塞任务失败/表行数超限补显式 key（`SAP_TIMEOUT`/`BLOCKING_TASK_FAILED`/`TABLE_ROWS_EXCEEDED`）；`RfcError` 空 key 兜底 `INTERNAL`；`/api/functions/{name}/invoke` 对非对象 JSON 体 400（此前 panic 成连接重置）；registry PUT 的 `system` 字段写入时即校验；函数名长度规则命名空间感知（`/NS/NAME` 总长 42、名段仍 ≤30——长命名空间函数此前一律 400）。
+
+### CI / 发布工程
+
+- **CI 双红根因修复**：`.gitignore` 的裸 `debug/` 误伤 `src/diagnostics/debug/`——`tests.rs` 从未进 git，CI 编译 E0583「module tests not found」（本地绿 CI 红），v1.0.0 tag 的 Release 构建也因此失败。目录已入库，忽略规则收敛到 `target/`。
+- **工具链钉版对齐**：ci.yml 的 dtolnay action 显式传入 rust-toolchain.toml 的 channel（该 action 并不读 toml 文件，缺省是滚动 stable——与本地钉版漂移即"本地绿 CI 红"；release.yml 同款模式），免去 stable+1.100 双份下载。
+
 ## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 全面对标 abap-adt-mcp：质量评审/开发效率/调试增强/护栏合规/免桥 abapGit/RAP 生成器 + 命名令牌权限 + UI 体系化（2026-12-23）
 
 **v1.0.0 起 `/api/**` 为稳定契约**：破坏性变更仅出现在 minor 版本，提前一个版本告警。MCP 工具 33→48；六个内置 MCP prompts（create-object/safe-edit/review-transport/fix-atc/clean-core-check/debug-dump）。

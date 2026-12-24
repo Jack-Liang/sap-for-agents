@@ -44,6 +44,13 @@ static SLOTS: Mutex<BTreeMap<String, Arc<Slot>>> = Mutex::new(BTreeMap::new());
 
 struct Slot {
     run: Mutex<Option<Arc<Run>>>,
+    /// 建会话占位（check-then-act 竞态防护）：`DebugSession::open` 是两次
+    /// 网络往返的 await——此前检查放锁后再建，同一系统并发 POST 会双双
+    /// 通过检查、各开一条 SAP 有状态会话，后者覆盖前者，前一条泄漏
+    /// （keepalive/catch 任务与 SAP 资源滞留到 30min TTL，其 teardown 还会
+    /// 按 user 摘掉全局 listener，把后一条正常会话拆成"永远 listening"）。
+    /// agent 超时重试恰是典型触发场景——占位必须在 await 前落定。
+    creating: std::sync::atomic::AtomicBool,
     /// 断点台账（用户态身份：user+ideId+terminalId；跨会话存续——
     /// P0 实证断点不绑会话，agent 流程"先设断点→再建会话"成立）
     bps: Mutex<Vec<Bp>>,
@@ -234,6 +241,7 @@ fn slot_for(system: &str) -> Result<Arc<Slot>, RfcError> {
         .or_insert_with(|| {
             Arc::new(Slot {
                 run: Mutex::new(None),
+                creating: std::sync::atomic::AtomicBool::new(false),
                 bps: Mutex::new(Vec::new()),
                 bp_chan: Arc::new(tokio::sync::Mutex::new(None)),
             })
@@ -255,7 +263,7 @@ fn update_sessions_gauge() {
 // ========================================================================
 
 fn set_phase(run: &Run, phase: Phase, note: Option<String>) {
-    let mut st = run.st.lock().unwrap();
+    let mut st = run.st.lock().unwrap_or_else(|e| e.into_inner());
     st.phase = phase;
     st.note = note;
 }
@@ -377,7 +385,7 @@ async fn catch_loop(run: Arc<Run>, listen_secs: u64) {
             // 并锁一次推进全部状态（含相位）——旧实现 3+2 把锁各一窗，
             // 中间的撕裂窗口能让 status 端点读到杂交快照
             {
-                let mut st = run.st.lock().unwrap();
+                let mut st = run.st.lock().unwrap_or_else(|e| e.into_inner());
                 st.stack = frames;
                 st.position = pos.or(Some(position));
                 st.frame = cursor;
@@ -502,7 +510,7 @@ async fn step_and_refresh(
     });
     let cursor = frames.first().map(|f| f.index).unwrap_or(0);
     {
-        let mut st = run.st.lock().unwrap();
+        let mut st = run.st.lock().unwrap_or_else(|e| e.into_inner());
         st.stack = frames.clone();
         st.position = pos.clone();
         st.frame = cursor;
@@ -858,7 +866,7 @@ fn take_run(system: &str, sid: &str) -> Result<Arc<Run>, RfcError> {
     }
     let out = Arc::clone(r);
     drop(run);
-    out.st.lock().unwrap().last_used = Instant::now();
+    out.st.lock().unwrap_or_else(|e| e.into_inner()).last_used = Instant::now();
     Ok(out)
 }
 
@@ -869,7 +877,7 @@ async fn run_chan(run: &Arc<Run>) -> tokio::sync::MutexGuard<'_, DebugSession> {
 
 fn require_stopped(run: &Run) -> Result<(), RfcError> {
     let (phase, note) = {
-        let st = run.st.lock().unwrap();
+        let st = run.st.lock().unwrap_or_else(|e| e.into_inner());
         (st.phase, st.note.clone())
     };
     if phase == Phase::Stopped {
@@ -1109,7 +1117,7 @@ pub(crate) async fn bp_set_handler(
         .cloned()
         .collect();
     let rejected: Vec<&Bp> = placed.iter().filter(|b| b.error.is_some()).collect();
-    *slot.bps.lock().unwrap() = ok.clone();
+    *slot.bps.lock().unwrap_or_else(|e| e.into_inner()) = ok.clone();
     Ok(axum::Json(json!({
         "count": ok.len(),
         "breakpoints": ok,
@@ -1121,7 +1129,7 @@ pub(crate) async fn bp_set_handler(
 
 pub(crate) async fn bp_list_handler(sap: Sap) -> Result<axum::response::Response, RfcError> {
     let slot = slot_for(sap.name.as_str())?;
-    let ledger = slot.bps.lock().unwrap().clone();
+    let ledger = slot.bps.lock().unwrap_or_else(|e| e.into_inner()).clone();
     // 尝试向 SAP 复核（GET 常回空体——空体时回台账）
     let r = with_bp_chan!(
         &sap,
@@ -1162,7 +1170,7 @@ pub(crate) async fn bp_list_handler(sap: Sap) -> Result<axum::response::Response
         if list.is_empty() {
             ledger
         } else {
-            *slot.bps.lock().unwrap() = list.clone();
+            *slot.bps.lock().unwrap_or_else(|e| e.into_inner()) = list.clone();
             list
         }
     } else {
@@ -1175,7 +1183,7 @@ pub(crate) async fn bp_clear_handler(sap: Sap) -> Result<axum::response::Respons
     let user = adt_user(&sap)?;
     let slot = slot_for(sap.name.as_str())?;
     with_bp_chan!(&sap, &slot, chan, bp_replace(chan, &user, &[], false).await)?;
-    slot.bps.lock().unwrap().clear();
+    slot.bps.lock().unwrap_or_else(|e| e.into_inner()).clear();
     Ok(axum::Json(json!({ "cleared": true })).into_response())
 }
 
@@ -1184,7 +1192,7 @@ pub(crate) async fn bp_delete_handler(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::response::Response, RfcError> {
     let slot = slot_for(sap.name.as_str())?;
-    let cur = slot.bps.lock().unwrap().clone();
+    let cur = slot.bps.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let keep: Vec<BpTarget> = cur
         .iter()
         .filter(|b| b.id != id && !b.id.is_empty())
@@ -1216,7 +1224,7 @@ pub(crate) async fn bp_delete_handler(
         chan,
         bp_replace(chan, &user, &keep, false).await
     )?;
-    *slot.bps.lock().unwrap() = placed
+    *slot.bps.lock().unwrap_or_else(|e| e.into_inner()) = placed
         .iter()
         .filter(|b| b.error.is_none())
         .cloned()
@@ -1260,6 +1268,7 @@ pub(crate) async fn session_create_handler(
             .or_insert_with(|| {
                 Arc::new(Slot {
                     run: Mutex::new(None),
+                    creating: std::sync::atomic::AtomicBool::new(false),
                     bps: Mutex::new(Vec::new()),
                     bp_chan: Arc::new(tokio::sync::Mutex::new(None)),
                 })
@@ -1278,16 +1287,45 @@ pub(crate) async fn session_create_handler(
             ));
         }
     }
-
-    let sid = new_sid();
-    let run_ep = ep.clone();
-    let chan = DebugSession::open(ep).await.map_err(|e| {
-        slot_err(
-            502,
-            "ADT_DEBUG_SESSION_FAILED",
-            format!("调试会话建立失败: {}", e.message),
+    // 占位 CAS：在 await 之前落定"本系统正在建会话"，并发第二个 POST 直接 409
+    if slot
+        .creating
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
         )
-    })?;
+        .is_err()
+    {
+        return Err(slot_err(
+            409,
+            "DEBUG_SESSION_CREATING",
+            "该系统的调试会话正在建立中——稍后 GET /api/debug/sessions 查看结果",
+        ));
+    }
+    // 任何提前退出路径都要回滚占位（Panicky/错误路径不留死占位）
+    let create_result = async {
+        let sid = new_sid();
+        let run_ep = ep.clone();
+        let chan = DebugSession::open(ep).await.map_err(|e| {
+            slot_err(
+                502,
+                "ADT_DEBUG_SESSION_FAILED",
+                format!("调试会话建立失败: {}", e.message),
+            )
+        })?;
+        Ok::<_, RfcError>((sid, run_ep, chan))
+    }
+    .await;
+    let (sid, run_ep, chan) = match create_result {
+        Ok(v) => v,
+        Err(e) => {
+            slot.creating
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(e);
+        }
+    };
     let user = chan_user(&chan);
     let run = Arc::new(Run {
         sid: sid.clone(),
@@ -1307,6 +1345,8 @@ pub(crate) async fn session_create_handler(
         created: Instant::now(),
     });
     *slot.run.lock().map_err(|_| poisoned())? = Some(Arc::clone(&run));
+    slot.creating
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     update_sessions_gauge();
 
     // keepalive + TTL 清扫（每会话一个轻任务；忙时跳过，超时自拆）
@@ -1329,7 +1369,7 @@ pub(crate) async fn session_create_handler(
                 }
             }
         });
-        run.st.lock().unwrap().keepalive = Some(handle);
+        run.st.lock().unwrap_or_else(|e| e.into_inner()).keepalive = Some(handle);
     }
 
     // catch 后台任务
@@ -1356,7 +1396,11 @@ fn chan_user(chan: &DebugSession) -> String {
 }
 
 fn phase_str(run: &Run) -> &'static str {
-    run.st.lock().unwrap().phase.as_str()
+    run.st
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .phase
+        .as_str()
 }
 
 fn new_sid() -> String {
@@ -1383,7 +1427,13 @@ use std::time::SystemTime;
 ///    detach 只会挂在死上下文上。detach 用 try_lock——拿不到就说明会话忙，
 ///    listener 已删、无需强等。每请求 10s 短超时，close 最坏 ~20s 必返回。
 async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
-    if let Some(h) = run.st.lock().unwrap().keepalive.take() {
+    if let Some(h) = run
+        .st
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keepalive
+        .take()
+    {
         h.abort();
     }
     // 拿一条「另一条连接」：优先槽内断点通道，失败/缺失则新开
@@ -1420,7 +1470,7 @@ async fn teardown(sap_name: &str, run: &Run) -> Result<(), RfcError> {
     }
 
     // debuggee 侧：仅 Stopped 且能立刻拿到会话时才 detach
-    let phase = run.st.lock().unwrap().phase;
+    let phase = run.st.lock().unwrap_or_else(|e| e.into_inner()).phase;
     if phase == Phase::Stopped {
         if let Ok(chan) = run.chan.try_lock() {
             let det = chan
@@ -1491,7 +1541,7 @@ fn remove_slot(system: &str, sid: &str) {
     // std Mutex 不可重入：持锁嵌套 = 自死锁（2026-11-19 close 挂死 + 网关
     // 整体假死的根因：死等线程逐步吃光全部 tokio worker）。
     {
-        let mut m = SLOTS.lock().unwrap();
+        let mut m = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
         let remove = m
             .get(system)
             .and_then(|s| s.run.lock().ok())
@@ -1510,7 +1560,7 @@ pub(crate) async fn session_status_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let run = take_run(sap.name.as_str(), &sid)?;
     let (phase, pos, note, stack_len) = {
-        let st = run.st.lock().unwrap();
+        let st = run.st.lock().unwrap_or_else(|e| e.into_inner());
         (
             st.phase,
             st.position.clone(),
@@ -1573,7 +1623,12 @@ pub(crate) async fn session_stack_handler(
 ) -> Result<axum::response::Response, RfcError> {
     let run = take_run(sap.name.as_str(), &sid)?;
     require_stopped(&run)?;
-    let frames = run.st.lock().unwrap().stack.clone();
+    let frames = run
+        .st
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stack
+        .clone();
     Ok(axum::Json(json!({ "count": frames.len(), "frames": frames })).into_response())
 }
 
@@ -1586,11 +1641,11 @@ pub(crate) async fn session_variables_handler(
     require_stopped(&run)?;
     let mut chan = run_chan(&run).await;
     if let Some(f) = q.frame {
-        if f != run.st.lock().unwrap().frame {
+        if f != run.st.lock().unwrap_or_else(|e| e.into_inner()).frame {
             switch_frame(&mut chan, &run, f).await?;
         }
     }
-    let frame_now = run.st.lock().unwrap().frame;
+    let frame_now = run.st.lock().unwrap_or_else(|e| e.into_inner()).frame;
     let (kids, vars) = list_variables(&mut chan, q.parent.as_deref()).await?;
     Ok(axum::Json(json!({
         "frame": frame_now,
@@ -1608,7 +1663,12 @@ async fn switch_frame(
     run: &Arc<Run>,
     target: u64,
 ) -> Result<(), RfcError> {
-    let frames = run.st.lock().unwrap().stack.clone();
+    let frames = run
+        .st
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stack
+        .clone();
     let f = frames.iter().find(|x| x.index == target).ok_or_else(|| {
         slot_err(
             404,
@@ -1647,7 +1707,7 @@ async fn switch_frame(
             ),
         ));
     }
-    run.st.lock().unwrap().frame = target;
+    run.st.lock().unwrap_or_else(|e| e.into_inner()).frame = target;
     Ok(())
 }
 
@@ -1669,9 +1729,12 @@ pub(crate) async fn variable_write_handler(
     require_stopped(&run)?;
     let value = body.value;
     let mut chan = run_chan(&run).await;
+    // URL query 参数必须百分号编码（此前误用 xml_escape——只转义 <>&"，
+    // 变量名含空格/#/%/& 时 query 被截断或拆参；watchpoint 用的才是对的
+    // urlencode）。ADT fragment 内部的 XML 编码由 request 层负责。
     let q = format!(
         "debugger?method=setVariableValue&variableName={}",
-        xml_escape(&name)
+        urlencode(&name)
     );
     let r = chan
         .request(

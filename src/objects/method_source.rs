@@ -198,7 +198,15 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
 /// 一行是否为 METHOD 头（返回方法名与是否 AMDP 变体）。
 pub(crate) fn method_header(line: &str) -> Option<(String, bool)> {
     let code = strip_line_comment(line).trim();
-    if code.len() < 8 || !code[..6].eq_ignore_ascii_case("METHOD") {
+    // ASCII 前缀匹配必须走字节切片安全形态（get(..6)）：`code[..6]` 在多字节
+    // 字符行上会 panic（"byte index 6 is not a char boundary"——中文 ABAP
+    // 注释/非 ASCII 代码行让方法读写整条 500）。pipeline.rs
+    // normalize_function_source 已修过同类问题，拆分后此处漂移回了旧写法。
+    if !code
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"METHOD"))
+    {
         return None;
     }
     let rest = code[6..].trim_start();
@@ -230,7 +238,12 @@ pub(crate) fn method_header(line: &str) -> Option<(String, bool)> {
 /// 一行是否为 ENDMETHOD（行内注释剥离后以 ENDMETHOD. 开头）。
 pub(crate) fn is_end_method(line: &str) -> bool {
     let code = strip_line_comment(line).trim_start();
-    code.len() >= 10 && code[..9].eq_ignore_ascii_case("ENDMETHOD")
+    // 字节切片安全形态（同 method_header——多字节行上 code[..9] 会 panic）
+    code.len() > 9
+        && code
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"ENDMETHOD"))
 }
 
 /// 一行是否为 `CLASS <名> IMPLEMENTATION.`（局部/测试类实现块头）。
@@ -284,7 +297,12 @@ pub(crate) fn find_method_block(
                 match code.find('.') {
                     Some(dot) => {
                         let tail = code[dot..].trim_start_matches('.').trim_start();
-                        tail.len() >= 10 && tail[..9].eq_ignore_ascii_case("ENDMETHOD")
+                        // 字节切片安全形态（同上）
+                        tail.len() > 9
+                            && tail
+                                .as_bytes()
+                                .get(..9)
+                                .is_some_and(|b| b.eq_ignore_ascii_case(b"ENDMETHOD"))
                     }
                     None => false,
                 }
@@ -522,6 +540,34 @@ mod tests {
 
   METHOD empty_inline. ENDMETHOD.
 ENDCLASS."#;
+
+    /// 多字节字符行（中文注释紧邻关键字字节边界）——回归锁：字节切片
+    /// 不安全形态在此类行上 panic（"byte index 6 is not a char boundary"）
+    const MULTIBYTE_SRC: &str = r#"CLASS zcl_cn IMPLEMENTATION.
+  * 这是一段中文注释，第二与第三个汉字恰好跨越第 6 与第 9 字节边界
+  METHOD 中文场景.
+    RETURN. " 行内中文注释 不炸
+  ENDMETHOD.
+ENDCLASS."#;
+
+    #[test]
+    fn multibyte_lines_do_not_panic() {
+        // 逐行扫描全文（与 find_method_block 同路径）：修复前这里必 panic
+        let lines: Vec<&str> = MULTIBYTE_SRC.split('\n').collect();
+        for l in &lines {
+            let _ = method_header(l);
+            let _ = is_end_method(l);
+        }
+        let (s, e) = find_method_block(&lines, "中文场景", None).unwrap();
+        assert_eq!(lines[e].trim(), "ENDMETHOD.");
+        assert!(lines[s].contains("中文场景"));
+        // 非方法行一律不误判
+        assert!(
+            method_header("* 这是一段中文注释，第二与第三个汉字恰好跨越第 6 与第 9 字节边界")
+                .is_none()
+        );
+        assert!(!is_end_method("  RETURN. 行内中文注释"));
+    }
 
     #[test]
     fn finds_plain_namespaced_and_amdp_blocks() {

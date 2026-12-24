@@ -2282,7 +2282,16 @@ pub async fn objects_grep_handler(
             match res {
                 Ok(r) if (200..300).contains(&r.status) => {
                     searched_objects += 1;
-                    let src = String::from_utf8_lossy(&r.body).replace("\r\n", "\n");
+                    let mut src = String::from_utf8_lossy(&r.body).replace("\r\n", "\n");
+                    // 单对象源码上限（1MB）：grep 最多 200 对象并发拉全量源码，
+                    // 超大对象会成倍占用内存——截断后只在已取部分内匹配
+                    //（真实源码几乎不会触顶）
+                    const MAX_GREP_SOURCE: usize = 1024 * 1024;
+                    if src.len() > MAX_GREP_SOURCE {
+                        if let Some(cut) = src.get(..MAX_GREP_SOURCE) {
+                            src = cut.to_string();
+                        }
+                    }
                     let remain = max_matches.saturating_sub(all_matches.len());
                     if remain == 0 {
                         truncated = true;

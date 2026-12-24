@@ -629,7 +629,20 @@ fn github_zip_url(git_url: &str, git_ref: &str) -> Option<String> {
 }
 
 async fn fetch_zip(url: &str) -> Result<Vec<u8>, RfcError> {
-    let resp = reqwest::get(url).await.map_err(|e| RfcError {
+    // 带超时 + 下载限长的客户端（裸 reqwest::get 无超时——远端挂起会占住
+    // 请求直到网关级超时；先整段下载再检查 8MB 上限也会把超大文件整吞进内存）
+    const MAX_ZIP_BYTES: usize = 8 * 1024 * 1024;
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| RfcError {
+            code: -1,
+            status: 502,
+            message: format!("HTTP 客户端构建失败: {e}"),
+            key: "PLUGIN_FETCH_FAILED".into(),
+        })?;
+    let resp = client.get(url).send().await.map_err(|e| RfcError {
         code: -1,
         status: 502,
         message: format!("zip 下载失败（{url}）: {e}"),
@@ -643,12 +656,36 @@ async fn fetch_zip(url: &str) -> Result<Vec<u8>, RfcError> {
             key: "PLUGIN_FETCH_FAILED".into(),
         });
     }
+    // Content-Length 预检 + 落地复核（无长度的 chunked 响应由客户端
+    // 120s 总超时兜底，不会无限占用）
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_ZIP_BYTES {
+            return Err(RfcError {
+                code: -1,
+                status: 422,
+                message: format!(
+                    "插件 zip 超过 {}MB 上限（Content-Length {}）",
+                    MAX_ZIP_BYTES / 1024 / 1024,
+                    len
+                ),
+                key: "PLUGIN_FETCH_FAILED".into(),
+            });
+        }
+    }
     let bytes = resp.bytes().await.map_err(|e| RfcError {
         code: -1,
         status: 502,
         message: format!("zip 读取失败: {e}"),
         key: "PLUGIN_FETCH_FAILED".into(),
     })?;
+    if bytes.len() > MAX_ZIP_BYTES {
+        return Err(RfcError {
+            code: -1,
+            status: 422,
+            message: format!("插件 zip 超过 {}MB 上限", MAX_ZIP_BYTES / 1024 / 1024),
+            key: "PLUGIN_FETCH_FAILED".into(),
+        });
+    }
     Ok(bytes.to_vec())
 }
 
@@ -682,6 +719,11 @@ fn unzip_plugin(zip_bytes: &[u8]) -> Result<(String, Vec<(String, String)>), Rfc
         if name.ends_with("plugin.json") {
             let mut s = String::new();
             use std::io::Read;
+            // 解压膨胀上限（zip bomb）：条目声明大小超过 16MB 拒收——
+            // 插件全是文本，真实清单只有几 KB
+            if f.size() > 16 * 1024 * 1024 {
+                return Err(bad(format!("条目 {name} 解压后超 16MB 上限")));
+            }
             f.read_to_string(&mut s).map_err(|e| bad(format!("{e}")))?;
             prefix = name
                 .strip_suffix("plugin.json")
@@ -726,6 +768,9 @@ fn unzip_plugin(zip_bytes: &[u8]) -> Result<(String, Vec<(String, String)>), Rfc
         }
         let mut s = String::new();
         use std::io::Read;
+        if f.size() > 16 * 1024 * 1024 {
+            return Err(bad(format!("条目 {rel} 解压后超 16MB 上限")));
+        }
         f.read_to_string(&mut s)
             .map_err(|_| bad(format!("条目 {rel} 不是 UTF-8 文本")))?;
         files.push((rel.to_string(), s));
@@ -1021,7 +1066,9 @@ async fn call_handler(
     if let Some(auth) = &body.auth {
         payload["auth"] = auth.clone();
     }
-    let timeout = body.timeout_secs.unwrap_or(default_timeout).max(1);
+    // 超时钳制（≤600s）：超时会按 timeout 占住池连接与阻塞线程（tokio
+    // 阻塞池 512 上限——无界超时 = 可被单请求冻结全站 RFC）
+    let timeout = body.timeout_secs.unwrap_or(default_timeout).clamp(1, 600);
     let mut out = crate::bridge::call_fm(
         &sys,
         &p.bridge_fm(),

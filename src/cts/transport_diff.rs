@@ -608,9 +608,22 @@ pub(crate) async fn transport_diff_handler(
                 continue;
             };
 
-            // ③ 双侧源码 + unified diff
-            let from_src = read_version_source(adt, &from.content_uri).await?;
-            let to_src = read_version_source(adt, &to.content_uri).await?;
+            // ③ 双侧源码 + unified diff（单侧版本读失败 → 记 skipped 继续，
+            // 与同文件其余步骤「单对象失败不中断整个 diff」的口径一致——
+            // 此前 `?` 会让一个坏版本打断整个传输的审查）
+            let (from_src, to_src) = match tokio::join!(
+                read_version_source(adt, &from.content_uri),
+                read_version_source(adt, &to.content_uri)
+            ) {
+                (Ok(f), Ok(t)) => (f, t),
+                (Err(e), _) | (_, Err(e)) => {
+                    skipped.push(serde_json::json!({
+                        "pgmid": pgmid, "type": typ, "name": name,
+                        "reason": format!("版本源码读取失败: {}", e.message),
+                    }));
+                    continue;
+                }
+            };
             let diff = TextDiff::from_lines(&from_src, &to_src);
             let mut added = 0usize;
             let mut removed = 0usize;

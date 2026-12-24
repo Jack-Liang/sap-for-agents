@@ -2,7 +2,7 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 
-use std::os::raw::{c_int, c_void};
+use std::os::raw::{c_int, c_uint, c_void};
 
 // 基础类型映射
 pub type SAP_UC = u16; // SAP 宽字符（UTF-16）
@@ -106,7 +106,9 @@ extern "system" {
     // 连接管理
     pub fn RfcOpenConnection(
         connectionParams: *const RFC_CONNECTION_PARAMETER,
-        paramCount: c_int,
+        // sapnwrfc.h: unsigned —— 绑定层与头文件逐项对齐（x86-64 调用约定下
+        // int/unsigned 寄存器等价不致炸，但类型如实才是 ABI 契约）
+        paramCount: c_uint,
         errorInfo: *mut RFC_ERROR_INFO,
     ) -> RFC_CONNECTION_HANDLE;
 
@@ -137,7 +139,7 @@ extern "system" {
         dataHandle: *mut c_void,
         name: *const SAP_UC,
         value: *const SAP_UC,
-        valueLen: c_int,
+        valueLen: c_uint, // sapnwrfc.h: unsigned
         errorInfo: *mut RFC_ERROR_INFO,
     ) -> RFC_RC;
 
@@ -145,8 +147,8 @@ extern "system" {
         dataHandle: *mut c_void,
         name: *const SAP_UC,
         value: *mut SAP_UC,
-        maxLen: c_int,
-        actualLen: *mut c_int,
+        maxLen: c_uint,         // sapnwrfc.h: unsigned
+        actualLen: *mut c_uint, // sapnwrfc.h: unsigned
         errorInfo: *mut RFC_ERROR_INFO,
     ) -> RFC_RC;
 

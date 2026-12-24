@@ -459,6 +459,8 @@ pub(crate) async fn create_request_handler(
     let object_uri = format!("http://www.sap.com/adt/runtime/traces/objecttypes/{ot}");
     // parametersId 归一化（不带前缀补全）
     let pid = normalize_parameters_id(&b.parameters_id);
+    // 借用底稿 String（此前 .leak() 每请求泄漏一次；qs 在 send 完成前有效即可）
+    let executions_str = executions.to_string();
 
     let qs: Vec<(&str, &str)> = vec![
         ("server", b.server.as_deref().unwrap_or("*")),
@@ -468,7 +470,7 @@ pub(crate) async fn create_request_handler(
         ("processType", process_uri.as_str()),
         ("objectType", object_uri.as_str()),
         ("expires", &expires),
-        ("maximalExecutions", executions.to_string().leak()),
+        ("maximalExecutions", executions_str.as_str()),
         ("parametersId", pid.as_str()),
     ];
 
@@ -661,14 +663,17 @@ pub(crate) async fn statements_handler(
     require_cap(&sap, "traces").await?;
     let rel = trace_rel(&id, "statements")?;
     let mut qs: Vec<(&str, &str)> = Vec::new();
-    if let Some(i) = q.id {
-        qs.push(("id", i.to_string().leak()));
+    // 借用底稿（此前 .leak() 每请求泄漏——钻取是循环调用场景，线性增长）
+    let id_str = q.id.map(|i| i.to_string());
+    let thr_str = q.auto_drill_down_threshold.map(|t| t.to_string());
+    if let Some(i) = &id_str {
+        qs.push(("id", i.as_str()));
     }
     if let Some(true) = q.with_details {
         qs.push(("withDetails", "true"));
     }
-    if let Some(t) = q.auto_drill_down_threshold {
-        qs.push(("autoDrillDownThreshold", t.to_string().leak()));
+    if let Some(t) = &thr_str {
+        qs.push(("autoDrillDownThreshold", t.as_str()));
     }
     let xml = fetch_text(&sap, &rel, &qs, AGG_CALLTREE_ACCEPT, "读取语句聚合树失败").await?;
     let xml = crate::quickfix::strip_ns(&xml);

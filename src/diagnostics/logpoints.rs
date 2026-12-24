@@ -191,7 +191,9 @@ pub(crate) async fn create_handler(
         .as_deref()
         .map(|c| format!(" condition=\"{}\"", esc(c)))
         .unwrap_or_default();
-    let expires_secs = b.expires_hours.unwrap_or(24) * 3600;
+    // 有效期钳制（30 天上限）：裸 u64 乘法此前可被超大 expires_hours 溢出
+    // （debug 构建 panic，release 构建回绕出荒诞 activeUntil 送 SAP）
+    let expires_secs = b.expires_hours.unwrap_or(24).min(24 * 30) * 3600;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -361,8 +363,10 @@ pub(crate) async fn logs_handler(
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     require_cap(&sap, "logpoints").await?;
     let mut qs: Vec<(&str, &str)> = Vec::new();
-    if let Some(m) = q.max_count {
-        qs.push(("maxCount", m.to_string().leak() as &str));
+    // 借用底稿（此前 .leak() 每请求泄漏——logs 轮询是循环调用场景）
+    let max_count_str = q.max_count.map(|m| m.to_string());
+    if let Some(m) = &max_count_str {
+        qs.push(("maxCount", m.as_str()));
     }
     // 日志挂在 location href 下：/dlp/logpoints/{id}/logs/keys（id 已是
     // location 形态的末段——直接拼 keys 端点，404 时给可操作提示）

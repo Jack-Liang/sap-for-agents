@@ -603,6 +603,29 @@ async fn debug_resp_json(resp: axum::response::Response) -> Result<Value, RfcErr
 }
 
 fn tool_ok(payload: Value, structured: bool) -> Value {
+    // 总大小上限（512KB）：read_table 10000 行 / grep 1000 匹配 / 大 diff
+    // 都能直灌工具结果——text + structuredContent 双通道还会翻倍，一次
+    // 超大结果就能把 MCP 响应顶到几十 MB。超限结果降级为截断预览 + 标记
+    let serialized = payload.to_string();
+    const MAX_TOOL_OUTPUT: usize = 512 * 1024;
+    let payload = if serialized.len() > MAX_TOOL_OUTPUT {
+        json!({
+            "truncated": true,
+            "note": format!(
+                "工具结果 {}KB 超过 {}KB 上限——请缩小查询范围（limit/max/分页）后重试",
+                serialized.len() / 1024,
+                MAX_TOOL_OUTPUT / 1024
+            ),
+            "preview": &serialized[..serialized
+                .char_indices()
+                .map(|(i, _)| i)
+                .take_while(|i| *i <= MAX_TOOL_OUTPUT / 8)
+                .last()
+                .unwrap_or(0)],
+        })
+    } else {
+        payload
+    };
     let mut out = json!({
         "content": [{ "type": "text", "text": payload.to_string() }],
         "isError": false
@@ -644,8 +667,12 @@ fn supports_structured(version: &str) -> bool {
 pub async fn mcp_handler(
     axum::extract::State(state): axum::extract::State<SharedState>,
     headers: axum::http::HeaderMap,
+    // Caller 扩展由 auth 中间件在令牌认证成功时塞入（免鉴权部署为 None）——
+    // 传给工具层做令牌系统白名单校验
+    caller: Option<axum::extract::Extension<crate::users::Caller>>,
     body: Result<axum::Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    let caller = caller.map(|axum::extract::Extension(c)| c);
     let Ok(axum::Json(msg)) = body else {
         return rpc_error(Value::Null, -32700, "Parse error: body is not valid JSON");
     };
@@ -719,7 +746,7 @@ pub async fn mcp_handler(
                     // caller 字段为 P7 令牌身份预留
                 }));
             }
-            match call_tool(state, name, args).await {
+            match call_tool(state, name, args, caller.clone()).await {
                 Ok(payload) => rpc_result(id, tool_ok(payload, structured)),
                 Err(e) => rpc_result(id, tool_err(&e)),
             }
@@ -732,12 +759,16 @@ pub async fn mcp_handler(
 // 工具执行：复用 server/discovery/executor 既有入口
 // ========================================================================
 
-/// 便捷：阻塞线程内跑一个元数据查询（走 run_blocking = 池 + 重试 + 超时）
+/// 便捷：阻塞线程内跑一个元数据查询（走 run_blocking = 池 + 重试 + 超时）。
+/// `caller` 来自 /mcp 入口的 Caller 扩展——令牌系统白名单在 MCP 侧与 REST
+/// 侧同规（token 只许碰 systems 清单内的系统；此前工具的 `system` 参数
+/// 完全绕过白名单，systems=["dev"] 的令牌可指定 "prd" 打到任意系统）。
 fn tool_system(
     state: &SharedState,
     args: &Value,
+    caller: Option<&crate::users::Caller>,
 ) -> Result<std::sync::Arc<crate::systems::SystemHandle>, RfcError> {
-    match args.get("system").and_then(|v| v.as_str()) {
+    let handle = match args.get("system").and_then(|v| v.as_str()) {
         Some(s) => state.resolve(s).ok_or_else(|| RfcError {
             code: -1,
             status: 404,
@@ -747,26 +778,33 @@ fn tool_system(
                 state.names().join(", ")
             ),
             key: "SYSTEM_UNKNOWN".into(),
-        }),
+        })?,
         None => state.default().ok_or_else(|| RfcError {
             code: -1,
             status: 503,
             message: "网关尚未配置任何 SAP 系统（未配置模式）。引导式配置见 GET /api/setup".into(),
             key: "SYSTEM_NOT_CONFIGURED".into(),
-        }),
-    }
+        })?,
+    };
+    crate::users::ensure_system_allowed(caller, &handle.name)?;
+    Ok(handle)
 }
 
 /// 工具执行：复用 server/discovery/executor 既有入口；SAP 类工具可选
 /// `system` 参数选择目标系统（缺省 = 默认系统）。
-async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value, RfcError> {
+async fn call_tool(
+    state: SharedState,
+    name: &str,
+    args: Value,
+    caller: Option<crate::users::Caller>,
+) -> Result<Value, RfcError> {
     // v1.0.0 新功能面（P1-P9 镜像）——命中即走，不进旧 match
     if v1_tool_names().contains(&name) {
-        return call_v1_tool(state, name, args).await;
+        return call_v1_tool(state, name, args, caller).await;
     }
     match name {
         "search_functions" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let pattern = req_str(&args, "pattern")?;
             let group = args
                 .get("group")
@@ -786,7 +824,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "count": out.len(), "functions": out }))
         }
         "get_function_interface" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let fname = req_str(&args, "name")?.to_uppercase();
             crate::api::validate_func_name(&fname)?;
             let resp_name = fname.clone();
@@ -798,7 +836,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "name": resp_name, "params": view.params }))
         }
         "get_function_doc" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let fname = req_str(&args, "name")?.to_uppercase();
             crate::api::validate_func_name(&fname)?;
             let lang = args
@@ -814,7 +852,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(serde_json::to_value(out).unwrap_or(json!({})))
         }
         "invoke_rfc" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             // args 本身就是 InvokeRequest（多带的工具字段被忽略）
             let mut req: crate::api::InvokeRequest =
                 serde_json::from_value(args).map_err(|e| RfcError {
@@ -838,7 +876,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             })
         }
         "read_function_source" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let fname = req_str(&args, "name")?.to_uppercase();
             crate::api::validate_func_name(&fname)?;
             let prologue = args
@@ -864,7 +902,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(out)
         }
         "read_program_source" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let pname = req_str(&args, "name")?.to_uppercase();
             let resp_name = pname.clone();
             let d_sys = std::sync::Arc::clone(&sys);
@@ -875,7 +913,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "name": resp_name, "count": out.len(), "lines": out }))
         }
         "get_ddic_type" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let tname = req_str(&args, "name")?.to_uppercase();
             let resp_name = tname.clone();
             let meta_sys = std::sync::Arc::clone(&sys);
@@ -890,7 +928,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "name": resp_name, "fields": fields }))
         }
         "get_ddic_field" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let table = req_str(&args, "table")?.to_uppercase();
             let field = req_str(&args, "field")?.to_uppercase();
             let lang = args
@@ -906,7 +944,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(serde_json::to_value(out).unwrap_or(json!({})))
         }
         "read_table" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let table = req_str(&args, "table")?.to_uppercase();
             let fields: Vec<String> = args
                 .get("fields")
@@ -956,7 +994,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "table": resp_table, "count": rows.len(), "rows": rows }))
         }
         "objects_search" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let q: crate::explore::SearchQuery =
                 parse_args("objects_search", strip_protocol_keys(&args))?;
             let resp = crate::explore::objects_search_handler(
@@ -967,7 +1005,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "grep_source" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let body: crate::navigate::GrepBody =
                 parse_args("grep_source", strip_protocol_keys(&args))?;
             let resp = crate::navigate::objects_grep_handler(
@@ -978,7 +1016,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "read_table_osql" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let body: crate::explore::OsqlBody =
                 parse_args("read_table_osql", strip_protocol_keys(&args))?;
             let resp = crate::explore::table_osql_handler(
@@ -989,7 +1027,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "list_dumps" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let limit = args
                 .get("limit")
@@ -1001,7 +1039,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "count": out.len(), "dumps": out }))
         }
         "get_dump_detail" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let key = req_str(&args, "key")?;
             let detail = crate::dumps::fetch_detail(adt, &key).await?;
@@ -1009,7 +1047,11 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
         }
         "write_source" | "edit_code" | "create_object" => {
             use crate::objects::ObjectType;
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
+            // 只读分级（与 run_abap/cts/refactor 等写工具同规）：这四个最重的
+            // 写工具此前漏了内联拦——read_only 系统经 MCP 仍可改源码/建对象，
+            // 与工具描述「Blocked on read-only systems」直接矛盾（P1 修复）
+            ensure_not_read_only(&sys, "write_source / edit_code / create_object")?;
             let tool = name; // 工具名（下方 name 会被对象名遮蔽）
             let otype = req_str(&args, "type")?;
             let name = req_str(&args, "name")?.to_uppercase();
@@ -1185,7 +1227,9 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
         }
         "delete_object" => {
             use crate::objects::ObjectType;
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
+            // 只读分级（同 write_source 分支）：删对象在 read_only 系统上必须拒绝
+            ensure_not_read_only(&sys, "delete_object")?;
             let otype = req_str(&args, "type")?;
             let name = req_str(&args, "name")?.to_uppercase();
             let group_hint = args.get("group").and_then(|v| v.as_str()).map(String::from);
@@ -1231,7 +1275,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(crate::version::gateway_info(&state).await)
         }
         "where_used" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let fname = req_str(&args, "name")?.to_uppercase();
             crate::api::validate_func_name(&fname)?;
             let max = args
@@ -1249,7 +1293,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
         }
         "syntax_check" => {
             use crate::objects::ObjectType;
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let otype = req_str(&args, "type")?;
             let name = req_str(&args, "name")?.to_uppercase();
@@ -1278,7 +1322,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             Ok(json!({ "type": otype, "name": name, "count": issues.len(), "issues": issues }))
         }
         "run_abap" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             // REST 侧由路径守卫拦（*/abap/run 创建即写），MCP 同规内联拦
             ensure_not_read_only(&sys, "abap run（临时 classrun 类创建即写）")?;
             let body: crate::run::RunBody = parse_args("run_abap", strip_protocol_keys(&args))?;
@@ -1290,7 +1334,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "run_aunit" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             // junit4/raw 是 CI 透传格式（非 JSON 响应），MCP 恒用解析后的 JSON；
             // 剥掉 format 让其回落默认 json
             let mut a = strip_protocol_keys(&args);
@@ -1306,7 +1350,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "run_atc" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let body: crate::checks::AtcBody = parse_args("run_atc", strip_protocol_keys(&args))?;
             let resp = crate::checks::atc_run_handler(
                 crate::systems::Sap(std::sync::Arc::clone(&sys)),
@@ -1316,7 +1360,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "cts_manage" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
             let action = req_str(&args, "action")?;
             let resp = match action.as_str() {
@@ -1383,7 +1427,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "debug_manage" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let action = req_str(&args, "action")?;
             let resp = match action.as_str() {
                 "bp_set" => {
@@ -1424,7 +1468,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "debug_inspect" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let action = req_str(&args, "action")?;
             let sid = req_str(&args, "sid")?;
             // 只读分级与 HTTP 中间件同规：变量写被 read_only 系统拦
@@ -1476,7 +1520,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
         }
         "navigate_object" => {
             use crate::objects::ObjectType;
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let action = req_str(&args, "action")?;
             let otype = req_str(&args, "type")?;
@@ -1562,7 +1606,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             }
         }
         "batch_activate" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             if sys.read_only || crate::settings::current().read_only {
                 return Err(RfcError {
                     code: -1,
@@ -1595,13 +1639,13 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             crate::navigate::activate_objects_batch(&sys, &items, retry).await
         }
         "format_abap" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
             let source = req_str(&args, "source")?;
             crate::navigate::format_abap_source(adt, &source).await
         }
         "repo_manage" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
             let action = req_str(&args, "action")?;
             // strip 协议级键后按 body 形状透传（handler 自带 deny_unknown_fields）
@@ -1656,7 +1700,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
             debug_resp_json(resp).await
         }
         "repo_sync" => {
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             let sap = crate::systems::Sap(std::sync::Arc::clone(&sys));
             let action = req_str(&args, "action")?;
             let package = req_str(&args, "package")?;
@@ -1706,7 +1750,7 @@ async fn call_tool(state: SharedState, name: &str, args: Value) -> Result<Value,
         }
         _ => {
             // 瘦插件 MCP 镜像（热发现的插件每 op 一个工具）
-            let sys = tool_system(&state, &args)?;
+            let sys = tool_system(&state, &args, caller.as_ref())?;
             match crate::thin_plugins::mcp_dispatch(sys, name, &args).await {
                 Some(result) => result,
                 None => Err(RfcError {
@@ -1802,7 +1846,12 @@ fn v1_tool_names() -> &'static [&'static str] {
 }
 
 /// None = 工具名不在 v1 面（调用方回退旧 match）。
-async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Value, RfcError> {
+async fn call_v1_tool(
+    state: SharedState,
+    name: &str,
+    args: Value,
+    caller: Option<crate::users::Caller>,
+) -> Result<Value, RfcError> {
     if !v1_tool_names().contains(&name) {
         return Err(RfcError {
             code: -1,
@@ -1811,7 +1860,7 @@ async fn call_v1_tool(state: SharedState, name: &str, args: Value) -> Result<Val
             key: "TOOL_UNKNOWN".into(),
         });
     }
-    let sys = match tool_system(&state, &args) {
+    let sys = match tool_system(&state, &args, caller.as_ref()) {
         Ok(s) => s,
         Err(e) => return Err(e),
     };

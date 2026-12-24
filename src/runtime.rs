@@ -115,6 +115,23 @@ pub(crate) fn rate_limit_rps() -> Option<u32> {
     *RATE_LIMIT_RPS.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 限流键空间 GC（每 6 小时重建一次限流器）：governor 的 keyed store 无
+/// 自动淘汰——公网部署上每个唯一 IP 永久占一条状态单元，被扫描数周后可
+/// 累积数十万条目（慢性无界增长）。定期换新实例即有界（重建瞬间的突发
+/// 计数丢失无碍——每秒配额本来就是短窗语义）。未启用限流时 no-op。
+pub fn spawn_rate_limiter_gc() {
+    tokio::spawn(async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+        loop {
+            interval.tick().await;
+            let rps = *RATE_LIMIT_RPS.read().unwrap_or_else(|e| e.into_inner());
+            if rps.is_some() {
+                init_rate_limiter(rps);
+            }
+        }
+    });
+}
+
 /// 限流阈值（由 [`init_rate_limiter`] 一并写入）。
 static RATE_LIMIT_RPS: std::sync::RwLock<Option<u32>> = std::sync::RwLock::new(None);
 
@@ -158,7 +175,8 @@ pub(crate) fn timeout_error(timeout: Duration) -> RfcError {
         code: -1,
         status: 504,
         message: format!("SAP 调用超时（{}s）", timeout.as_secs()),
-        ..Default::default()
+        // 显式 key（此前空串——以 key 分支的调用方拿不到可判定的错误类型）
+        key: "SAP_TIMEOUT".into(),
     }
 }
 
@@ -198,7 +216,7 @@ pub(crate) async fn finish_blocking_join<R: Send + 'static>(
         Ok(inner) => inner.map_err(|e| RfcError {
             code: -1,
             message: format!("阻塞任务失败: {}", e),
-            key: String::new(),
+            key: "BLOCKING_TASK_FAILED".into(),
             ..Default::default()
         })?,
         Err(_elapsed) => {
@@ -243,33 +261,41 @@ where
         // 无法从外面取消——堆积只能靠这个 gauge 暴露（tokio 阻塞池 512 线程
         // 耗尽 = 全部 RFC 工作冻结，含 /ready 与探测）
         gauge!("sap_blocking_tasks_current", "system" => hook_sys.name.clone()).increment(1);
-        let r = pool.with_connection_opts(retry_enabled, Some(timeout), |conn| {
-            let r = f(conn);
-            if r.is_ok() && hook_sys.sysid().is_none() {
-                match conn.system_info() {
-                    Ok(info) => {
-                        if let Err(owner) = hook_sys.record_sysid(&info.sysid) {
-                            tracing::error!(
+        // panic 防护：闭包 panic 时减计也要执行（池侧已纠偏连接计数；gauge
+        // 若不补偿则永久虚高，正好掩盖它本来要暴露的"阻塞任务堆积"信号）。
+        // panic 语义不变：resume_unwind 继续展开，由 JoinHandle 错误分支兜住。
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.with_connection_opts(retry_enabled, Some(timeout), |conn| {
+                let r = f(conn);
+                if r.is_ok() && hook_sys.sysid().is_none() {
+                    match conn.system_info() {
+                        Ok(info) => {
+                            if let Err(owner) = hook_sys.record_sysid(&info.sysid) {
+                                tracing::error!(
+                                    system = %hook_sys.name,
+                                    conflict_with = %owner,
+                                    sysid = %info.sysid,
+                                    "SYSID 冲突，系统已隔离（SDK 描述符缓存按 SYSID 分区）"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            tracing::debug!(
                                 system = %hook_sys.name,
-                                conflict_with = %owner,
-                                sysid = %info.sysid,
-                                "SYSID 冲突，系统已隔离（SDK 描述符缓存按 SYSID 分区）"
+                                msg = %e.message,
+                                "连接属性读取失败，SYSID 登记推迟到下次调用"
                             );
                         }
                     }
-                    Err(e) => {
-                        tracing::debug!(
-                            system = %hook_sys.name,
-                            msg = %e.message,
-                            "连接属性读取失败，SYSID 登记推迟到下次调用"
-                        );
-                    }
                 }
-            }
-            r
-        });
+                r
+            })
+        }));
         gauge!("sap_blocking_tasks_current", "system" => hook_sys.name.clone()).decrement(1);
-        r
+        match outcome {
+            Ok(r) => r,
+            Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+        }
     });
     finish_blocking_join(join, timeout).await
 }

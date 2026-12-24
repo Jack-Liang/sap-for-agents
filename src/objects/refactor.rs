@@ -322,7 +322,14 @@ xmlns:adtcore=\"http://www.sap.com/adt/core\">{}</generic:genericRefactoring>\
             "application/*",
             &extra,
             None,
-            None,
+            // CSRF token 与会话同源：establish_stateful 返回的 token 不能丢弃
+            // （回退共享缓存会话会拿到另一个 session 的 token，ICF 以
+            // Service cannot be reached 拒绝）；非 execute 步无会话传 None
+            if _token.is_empty() {
+                None
+            } else {
+                Some(_token.as_str())
+            },
         )
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
@@ -422,7 +429,7 @@ xmlns:generic=\"{NS_GENERIC}\">\
     if step == "preview" {
         qs.push(("rel", REL_EXTRACT));
     }
-    let (_t, cookies) = if step == "execute" {
+    let (_token, cookies) = if step == "execute" {
         adt.establish_stateful(REFACTOR_PATH).await?
     } else {
         (String::new(), Vec::new())
@@ -447,7 +454,14 @@ xmlns:generic=\"{NS_GENERIC}\">\
             "application/*",
             &extra,
             None,
-            None,
+            // CSRF token 与会话同源：establish_stateful 返回的 token 不能丢弃
+            // （回退共享缓存会话会拿到另一个 session 的 token，ICF 以
+            // Service cannot be reached 拒绝）；非 execute 步无会话传 None
+            if _token.is_empty() {
+                None
+            } else {
+                Some(_token.as_str())
+            },
         )
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();
@@ -521,7 +535,7 @@ xmlns:changepackage=\"http://www.sap.com/adt/refactoring/changepackagerefactorin
     if step == "preview" {
         qs.push(("rel", REL_CHGPKG));
     }
-    let (_t, cookies) = if step == "execute" {
+    let (_token, cookies) = if step == "execute" {
         adt.establish_stateful(REFACTOR_PATH).await?
     } else {
         (String::new(), Vec::new())
@@ -546,7 +560,14 @@ xmlns:changepackage=\"http://www.sap.com/adt/refactoring/changepackagerefactorin
             "application/*",
             &extra,
             None,
-            None,
+            // CSRF token 与会话同源：establish_stateful 返回的 token 不能丢弃
+            // （回退共享缓存会话会拿到另一个 session 的 token，ICF 以
+            // Service cannot be reached 拒绝）；非 execute 步无会话传 None
+            if _token.is_empty() {
+                None
+            } else {
+                Some(_token.as_str())
+            },
         )
         .await?;
     let text = String::from_utf8_lossy(&resp.body).to_string();

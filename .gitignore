@@ -1,7 +1,8 @@
 # Rust build artifacts
+# （debug/release 是 target/ 的子目录，本就随 target/ 一并忽略——裸目录名
+# 会误伤源码树里同名目录：src/diagnostics/debug/ 的 tests.rs 曾因此从未
+# 进 git，CI 编译报 E0583「module tests not found」，2026-12-23 修复）
 target/
-debug/
-release/
 
 # IDE
 .vscode/

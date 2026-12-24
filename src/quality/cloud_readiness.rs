@@ -70,9 +70,11 @@ static MEM_CACHE: LazyLock<tokio::sync::RwLock<BTreeMap<String, (u64, RepoIndex)
 
 /// 仓库 JSON 索引：`{tadirObject}:{name 大写}` → 条目。
 /// 上游"宽松读取"：文件是对象数组/对象嵌数组都收（每个数组成员当条目）。
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RepoIndex {
     entries: BTreeMap<String, RepoEntry>,
+    /// 纯名 → 全键辅助索引（懒构建——lookup 纯名兜底从 O(n) 扫描变 O(1)）
+    by_name: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -100,11 +102,11 @@ impl RepoIndex {
                 return Some(e);
             }
         }
-        // 纯名兜底（同名单类型罕见；第一个命中即收）
-        self.entries
-            .iter()
-            .find(|(k, _)| k.ends_with(&format!(":{upper}")))
-            .map(|(_, e)| e)
+        // 纯名兜底：解析期构建的辅助索引 O(1)（此前每次线性扫描 entries——
+        // source 扫描数百标识符 × 数万条目 = 每请求秒级 CPU）
+        self.by_name
+            .get(&upper)
+            .and_then(|k| self.entries.get(k.as_str()))
     }
 }
 
@@ -181,7 +183,15 @@ pub(crate) fn parse_repo_index(body: &str) -> RepoIndex {
             },
         );
     }
-    RepoIndex { entries }
+    // 纯名 → 首个全键索引（同名单类型罕见，第一个命中即收——与原线性
+    // 扫描的「第一个命中即收」语义一致）
+    let mut by_name = std::collections::HashMap::new();
+    for k in entries.keys() {
+        if let Some((_, name)) = k.rsplit_once(':') {
+            by_name.entry(name.to_string()).or_insert_with(|| k.clone());
+        }
+    }
+    RepoIndex { entries, by_name }
 }
 
 /// 取仓库索引（内存 → 磁盘 → 下载；失败回退陈旧缓存；离线模式纯缓存）。
@@ -357,15 +367,16 @@ pub(crate) fn scan_source_identifiers(source: &str) -> Vec<(String, String)> {
             from = from + p + prefix.len();
         }
     }
-    // CALL FUNCTION 'X'
+    // CALL FUNCTION 'X'（切 upper 而非 source——to_uppercase 会变长
+    // （ß→SS 等），upper 的坐标切原始串会错位甚至越界 panic）
     let mut from = 0;
     while let Some(p) = upper[from..].find("CALL FUNCTION") {
-        let rest = &source[from + p + 13..];
+        let rest = &upper[from + p + 13..];
         let token = rest
             .trim_start()
             .trim_start_matches('\'')
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '/')
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '/')
             .collect::<String>();
         if !token.is_empty() {
             push("FUNC", &token);

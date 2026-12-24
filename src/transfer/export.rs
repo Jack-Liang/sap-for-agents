@@ -305,13 +305,14 @@ fn collect_inventory(
     use crate::discovery as d;
     let mut out = Inventory::default();
     let mut queue = std::collections::VecDeque::new();
-    queue.push_back((root.to_string(), String::new()));
+    queue.push_back((root.to_string(), String::new(), 0usize));
     let mut seen: HashSet<String> = HashSet::new();
-    let mut depth = 0usize;
-    while let Some((pkg, parent)) = queue.pop_front() {
-        depth += 1;
+    while let Some((pkg, parent, depth)) = queue.pop_front() {
+        // 深度随 BFS 层级传递（此前 depth 计的是出队次数——整个导出树最多
+        // 处理 10 个包节点就静默丢包，任何子包超过 9 个的真实包树都被截断；
+        // 防环由 seen 承担，depth 只防异常深包树）
         if depth > MAX_PACKAGE_DEPTH {
-            tracing::warn!(package = %pkg, "子包深度超过上限，剩余子包跳过");
+            tracing::warn!(package = %pkg, depth, "子包深度超过上限，该子包及其后代跳过");
             continue;
         }
         if !seen.insert(pkg.clone()) {
@@ -411,7 +412,7 @@ fn collect_inventory(
         if recurse {
             for child in d::read_tdevc_children(meta, conn, &pkg)? {
                 if !child.devclass.trim().is_empty() {
-                    queue.push_back((child.devclass, pkg.clone()));
+                    queue.push_back((child.devclass, pkg.clone(), depth + 1));
                 }
             }
         }

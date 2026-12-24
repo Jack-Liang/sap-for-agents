@@ -99,6 +99,8 @@ async fn validate_handler(
         });
     };
     let name = b.name.trim().to_uppercase();
+    // 借用底稿（此前 .leak() 每请求泄漏一次；validate 是 agent 高频端点）
+    let package = b.package.trim().to_uppercase();
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let resp = adt
         .request_raw(
@@ -108,7 +110,7 @@ async fn validate_handler(
                 ("objname", name.as_str()),
                 ("objtype", objtype),
                 ("description", b.description.as_deref().unwrap_or("")),
-                ("packagename", b.package.trim().to_uppercase().leak()),
+                ("packagename", package.as_str()),
             ],
             None,
             None,
@@ -256,6 +258,9 @@ pub(crate) async fn test_include_handler(
     ensure_writable(&sap)?;
     let name = name.trim().to_uppercase();
     let transport = body.and_then(|b| b.0.transport);
+    // 策略护栏（与写管线同规）：包白名单 / 传输白名单此前在这条写路径上缺席
+    crate::policy::ensure_object_write_allowed(&sap.arc(), &ObjectType::Class, &name, "").await?;
+    crate::policy::ensure_transport_allowed(&sap, transport.as_deref())?;
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     // 有状态会话（锁与会话同源——复用写管线的 establish）
     let base = ObjectType::Class.base_rel(&name.to_lowercase(), "");
@@ -265,8 +270,10 @@ pub(crate) async fn test_include_handler(
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("; ");
+    // 借用底稿（此前 .leak() 每请求泄漏整个 Cookie 头——弱机密 + 会话标识
+    // 长期驻留堆内；extra 在 request_raw 完成前有效即可）
     let extra: Vec<(&str, &str)> = vec![
-        ("Cookie", cookie_hdr.leak()),
+        ("Cookie", cookie_hdr.as_str()),
         ("X-sap-adt-sessiontype", "stateful"),
     ];
     let body_xml = r#"<?xml version="1.0" encoding="UTF-8"?><class:abapClassInclude xmlns:class="http://www.sap.com/adt/oo/classes" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="dummy" class:includeType="testclasses"/>"#;
@@ -447,7 +454,10 @@ pub(crate) async fn textelements_put_handler(
     let name = name.trim().to_uppercase();
     let rel = textelements_rel(&t, &name, &cat)?;
     let b = body.0;
-    // 写走 lock 编排（复用写管线的会话机制——textelements 是对象资源）
+    // 策略护栏（与写管线同规）：包白名单 / 传输白名单此前在这条写路径上缺席
+    //（注释里说"复用写管线"，实际门一个没挂——P4.12 的护栏在此成漏网之鱼）
+    crate::policy::ensure_object_write_allowed(&sap.arc(), &t, &name, "").await?;
+    crate::policy::ensure_transport_allowed(&sap, b.transport.as_deref())?;
     let adt = sap.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
     let base_rel = t.base_rel(&name.to_lowercase(), "");
     let (_token, cookies) = adt.establish_stateful(&base_rel).await?;
@@ -456,8 +466,10 @@ pub(crate) async fn textelements_put_handler(
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("; ");
+    // 借用底稿（此前 .leak() 每请求泄漏整个 Cookie 头——弱机密 + 会话标识
+    // 长期驻留堆内；extra 在 request_raw 完成前有效即可）
     let extra: Vec<(&str, &str)> = vec![
-        ("Cookie", cookie_hdr.leak()),
+        ("Cookie", cookie_hdr.as_str()),
         ("X-sap-adt-sessiontype", "stateful"),
     ];
     let mut qs: Vec<(&str, &str)> = Vec::new();

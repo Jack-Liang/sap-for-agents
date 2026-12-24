@@ -669,6 +669,7 @@ fn test_state_at(listen_addr: &str) -> SharedState {
             read_only: None,
             policy: None,
             passwd_ref: None,
+            adt_passwd_ref: None,
         },
         SystemSpec {
             name: "prd".into(),
@@ -693,6 +694,7 @@ fn test_state_at(listen_addr: &str) -> SharedState {
             read_only: Some(true),
             policy: None,
             passwd_ref: None,
+            adt_passwd_ref: None,
         },
     ];
     let reg: SystemRegistry = crate::systems::build_registry(specs, &cfg);

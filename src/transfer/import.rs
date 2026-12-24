@@ -758,10 +758,14 @@ fn import_err(key: &str, msg: &str) -> RfcError {
 
 /// zip 解包为 {路径: UTF-8 文本}。非 UTF-8 / 目录条目跳过（目录无内容）。
 fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, String>, RfcError> {
+    // 解压膨胀上限（zip bomb）：32MB 压缩体可声明数 GB 明细——累计已读
+    // 超过 256MB 即拒收（导入包是文本源码，真实包远小于此）
+    const MAX_DECOMPRESSED: u64 = 256 * 1024 * 1024;
     let cursor = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor)
         .map_err(|e| import_err("IMPORT_ZIP_INVALID", &format!("zip 解析失败: {}", e)))?;
     let mut files = BTreeMap::new();
+    let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut f = archive
             .by_index(i)
@@ -777,6 +781,16 @@ fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, String>, RfcError> {
             .map_err(|e| import_err("IMPORT_ZIP_INVALID", &format!("zip 条目名解码失败: {}", e)))?;
         let mut content = String::new();
         use std::io::Read as _;
+        total += f.size();
+        if total > MAX_DECOMPRESSED {
+            return Err(import_err(
+                "IMPORT_ZIP_INVALID",
+                &format!(
+                    "zip 解压总量超过 {}MB 上限（疑似 zip bomb）",
+                    MAX_DECOMPRESSED / 1024 / 1024
+                ),
+            ));
+        }
         f.read_to_string(&mut content).map_err(|e| {
             import_err(
                 "IMPORT_ZIP_INVALID",

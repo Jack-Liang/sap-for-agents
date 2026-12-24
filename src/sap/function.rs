@@ -8,7 +8,7 @@
 use crate::error::{check_rc, RfcError};
 use crate::ffi::*;
 use crate::string_utils::{sap_uc_to_string, str_to_sap_uc};
-use std::os::raw::{c_int, c_void};
+use std::os::raw::{c_int, c_uint, c_void};
 
 /// 自适应字符串读取：先用 `max_len` 试读，若 SDK 报 `RFC_BUFFER_TOO_SMALL`，
 /// 则用返回的 `actual_len` 重新分配缓冲区再读一次，避免调用方必须精确预估长度。
@@ -22,13 +22,13 @@ pub(crate) unsafe fn read_string_adaptive(
 ) -> Result<String, RfcError> {
     let mut error_info = std::mem::zeroed::<RFC_ERROR_INFO>();
     let mut buf = vec![0u16; max_len + 1];
-    let mut actual_len: c_int = 0;
+    let mut actual_len: c_uint = 0; // sapnwrfc.h: unsigned
 
     let rc = RfcGetString(
         data_handle,
         name_uc,
         buf.as_mut_ptr(),
-        buf.len() as c_int,
+        buf.len() as c_uint,
         &mut actual_len,
         &mut error_info,
     );
@@ -37,12 +37,12 @@ pub(crate) unsafe fn read_string_adaptive(
         // 真实长度比预估大：按 actual_len 重新分配，再读一次
         let mut big = vec![0u16; actual_len as usize + 1];
         let mut error_info2 = std::mem::zeroed::<RFC_ERROR_INFO>();
-        let mut actual_len2: c_int = 0;
+        let mut actual_len2: c_uint = 0;
         let rc2 = RfcGetString(
             data_handle,
             name_uc,
             big.as_mut_ptr(),
-            big.len() as c_int,
+            big.len() as c_uint,
             &mut actual_len2,
             &mut error_info2,
         );
@@ -141,7 +141,7 @@ impl RfcFunction {
                 value_uc.as_ptr(),
                 // 长度单位是 UTF-16 代码单元：非 BMP 字符（部分 HR 人名生僻字）
                 // 占 2 个单元，chars().count() 会少算一半导致静默截断。
-                value.encode_utf16().count() as c_int,
+                value.encode_utf16().count() as c_uint,
                 &mut error_info,
             );
             check_rc(rc, &error_info)
@@ -358,7 +358,7 @@ impl RfcRow {
                 value_uc.as_ptr(),
                 // 长度单位是 UTF-16 代码单元：非 BMP 字符（部分 HR 人名生僻字）
                 // 占 2 个单元，chars().count() 会少算一半导致静默截断。
-                value.encode_utf16().count() as c_int,
+                value.encode_utf16().count() as c_uint,
                 &mut error_info,
             );
             check_rc(rc, &error_info)

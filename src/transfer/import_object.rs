@@ -772,6 +772,9 @@ async fn import_object_handler(
             message: format!("zip 解析失败: {e}"),
             key: "IMPORT_ZIP_INVALID".into(),
         })?;
+        // 解压膨胀上限（zip bomb，与包导入同规 256MB）
+        const MAX_DECOMPRESSED: u64 = 256 * 1024 * 1024;
+        let mut total: u64 = 0;
         for i in 0..archive.len() {
             let mut f = archive.by_index(i).map_err(|e| RfcError {
                 code: -1,
@@ -781,6 +784,18 @@ async fn import_object_handler(
             })?;
             if f.is_dir() {
                 continue;
+            }
+            total += f.size();
+            if total > MAX_DECOMPRESSED {
+                return Err(RfcError {
+                    code: -1,
+                    status: 400,
+                    message: format!(
+                        "zip 解压总量超过 {}MB 上限（疑似 zip bomb）",
+                        MAX_DECOMPRESSED / 1024 / 1024
+                    ),
+                    key: "IMPORT_ZIP_INVALID".into(),
+                });
             }
             let mut content = Vec::new();
             std::io::Read::read_to_end(&mut f, &mut content).map_err(|e| RfcError {
@@ -1785,8 +1800,17 @@ async fn import_fugr(
             Err(e) => fm_problems.push(format!("FM {fm} 写源失败: {}", e.message)),
         }
     }
-    *activated = "activated".into();
-    if !fm_problems.is_empty() {
+    // 如实汇报：此前无条件回 "activated"——FM 失败/未激活场景与契约枚举
+    // 矛盾，agent 会据跳过修复动作
+    if fm_problems.is_empty() {
+        *activated = if activate_flag {
+            "activated"
+        } else {
+            "inactive"
+        }
+        .into();
+    } else {
+        *activated = "activation_failed".into();
         return Err(fm_problems);
     }
     Ok(())

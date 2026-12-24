@@ -44,10 +44,10 @@ pub struct TokenEntry {
     /// admin | write | read
     pub role: String,
     /// 可选系统白名单（空 = 不限）
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<String>,
     /// 可选过期日 yyyy-MM-dd（UTC）
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
 }
 
@@ -95,6 +95,69 @@ impl Role {
 // ========================================================================
 
 static TOKENS: LazyLock<RwLock<Vec<TokenEntry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// 文件读改写互斥：create/delete 都是「全量解析 → 内存增删 → 全量重写」，
+/// 无锁时并发调用互相丢更新（后写覆盖前写）。进程内一把锁即可（文件本身
+/// 由网关独占管理）。
+static USERS_FILE_LOCK: LazyLock<std::sync::Mutex<()>> =
+    LazyLock::new(|| std::sync::Mutex::new(()));
+
+/// 从磁盘读令牌文件 → 结构化条目（文件缺失 = 空表）。
+fn read_entries(path: &std::path::Path) -> Result<Vec<TokenEntry>, RfcError> {
+    let body = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(RfcError {
+                code: -1,
+                status: 500,
+                message: format!("令牌文件读取失败 ({}): {e}", path.display()),
+                key: "USERS_FILE_UNREADABLE".into(),
+            });
+        }
+    };
+    let parsed: UsersFile = toml::from_str(&body).map_err(|e| RfcError {
+        code: -1,
+        status: 500,
+        message: format!("令牌文件解析失败 ({}): {e}", path.display()),
+        key: "USERS_FILE_CORRUPT".into(),
+    })?;
+    Ok(parsed.entries)
+}
+
+/// 结构化条目 → toml 文本 → 回读校验 → tmp 私有写（unix 0600）→ 原子 rename。
+/// 序列化产物先解析回来再落盘：杜绝脏写（写坏了 reload 失败、令牌面静默清空）。
+fn write_entries(path: &std::path::Path, entries: &[TokenEntry]) -> Result<(), RfcError> {
+    let body = toml::to_string(&UsersFile {
+        entries: entries.to_vec(),
+    })
+    .map_err(|e| RfcError {
+        code: -1,
+        status: 500,
+        message: format!("令牌文件序列化失败: {e}"),
+        key: "USERS_FILE_UNWRITABLE".into(),
+    })?;
+    let _: UsersFile = toml::from_str(&body).map_err(|e| RfcError {
+        code: -1,
+        status: 500,
+        message: format!("令牌文件序列化产物自检失败（拒绝脏写）: {e}"),
+        key: "USERS_FILE_UNWRITABLE".into(),
+    })?;
+    let tmp = path.with_extension("toml.tmp");
+    crate::config::write_private_file(&tmp, &body).map_err(|e| RfcError {
+        code: -1,
+        status: 500,
+        message: format!("令牌文件写入失败: {e}"),
+        key: "USERS_FILE_UNWRITABLE".into(),
+    })?;
+    std::fs::rename(&tmp, path).map_err(|e| RfcError {
+        code: -1,
+        status: 500,
+        message: format!("令牌文件替换失败: {e}"),
+        key: "USERS_FILE_UNWRITABLE".into(),
+    })?;
+    Ok(())
+}
 
 /// 令牌文件路径。`SAP_USERS_FILE` 显式优先；未设时缺省 `./sap_users.toml`
 /// ——**存在即加载**（AGENTS.md 约定，真机核对 2026-12-23：原实现只认
@@ -406,8 +469,12 @@ pub(crate) async fn create_token_handler(
         });
     }
     {
-        let table = TOKENS.read().unwrap_or_else(|e| e.into_inner());
-        if table.iter().any(|e| e.name == name) {
+        // 结构化读改写（锁内基于磁盘快照查重——内存表是磁盘的超集，
+        // 但写入基于同一份快照才能避免并发窗口内的 check-then-act 竞态）
+        let _g = USERS_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = users_path_for_write();
+        let mut entries = read_entries(&path)?;
+        if entries.iter().any(|e| e.name == name) {
             return Err(RfcError {
                 code: -1,
                 status: 409,
@@ -415,47 +482,21 @@ pub(crate) async fn create_token_handler(
                 key: "TOKEN_NAME_EXISTS".into(),
             });
         }
-    }
-    // 文件追加（单一事实来源）→ 热载
-    let path = users_path_for_write();
-    let mut entry = format!(
-        "\n[[tokens]]\nname = \"{}\"\ntoken = \"{}\"\nrole = \"{}\"\n",
-        name,
-        b.token.replace('"', "\\\""),
-        b.role
-    );
-    if !b.systems.is_empty() {
-        let list: Vec<String> = b.systems.iter().map(|s| format!("\"{s}\"")).collect();
-        entry.push_str(&format!("systems = [{}]\n", list.join(", ")));
-    }
-    if let Some(d) = &b.expires {
-        entry.push_str(&format!("expires = \"{d}\"\n"));
-    }
-    {
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| RfcError {
-                code: -1,
-                status: 500,
-                message: format!("令牌文件打开失败（{}）: {e}", path.display()),
-                key: "USERS_FILE_UNWRITABLE".into(),
-            })?;
-        f.write_all(entry.as_bytes()).map_err(|e| RfcError {
-            code: -1,
-            status: 500,
-            message: format!("令牌文件写入失败: {e}"),
-            key: "USERS_FILE_UNWRITABLE".into(),
-        })?;
+        entries.push(TokenEntry {
+            name: name.clone(),
+            token: b.token.clone(),
+            role: b.role.clone(),
+            systems: b.systems.clone(),
+            expires: b.expires.clone(),
+        });
+        write_entries(&path, &entries)?;
     }
     let count = reload()?;
     Ok(axum::Json(serde_json::json!({
         "created": name,
         "role": b.role,
         "tokens_loaded": count,
-        "note": "文件已追加并热载；token 原值不再回传（列表里只看打码形态）",
+        "note": "文件已写入（原子替换）并热载；token 原值不再回传（列表里只看打码形态）",
     })))
 }
 
@@ -464,54 +505,29 @@ pub(crate) async fn delete_token_handler(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     require_admin(&caller)?;
-    let path = users_path_for_write();
-    let body = std::fs::read_to_string(&path).map_err(|e| RfcError {
-        code: -1,
-        status: 500,
-        message: format!("令牌文件读取失败: {e}"),
-        key: "USERS_FILE_UNREADABLE".into(),
-    })?;
-    // 按 [[tokens]] 块切分，滤掉 name 匹配的块（简单文本手术——toml 数组表
-    // 的顺序无关紧要，追加语义不受影响）
-    let mut out = String::new();
-    let mut removed = false;
-    for block in body.split("[[tokens]]") {
-        let name_line = block
-            .lines()
-            .find(|l| l.trim().starts_with("name ="))
-            .map(|l| {
-                l.trim()
-                    .trim_start_matches("name =")
-                    .trim()
-                    .trim_matches('"')
-            })
-            .unwrap_or("");
-        if !block.trim().is_empty() && name_line.eq_ignore_ascii_case(&name) {
-            removed = true;
-            continue;
-        }
-        if !block.trim().is_empty() {
-            out.push_str("[[tokens]]");
-            out.push_str(block);
-        }
+    let removed_name;
+    {
+        // 结构化读改写（与 create 同一把锁、同一份磁盘快照）；name 精确匹配
+        // ——与 create 查重同一大小写语义（此前 delete 大小写不敏感而
+        // create 精确，先建 Bot 再删 bot 会误删 Bot 的块）
+        let _g = USERS_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = users_path_for_write();
+        let mut entries = read_entries(&path)?;
+        let Some(idx) = entries.iter().position(|e| e.name == name) else {
+            let known: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+            return Err(RfcError {
+                code: -1,
+                status: 404,
+                message: format!("令牌 {name:?} 不存在（现有: {known:?}）"),
+                key: "TOKEN_NOT_FOUND".into(),
+            });
+        };
+        removed_name = entries.remove(idx).name;
+        write_entries(&path, &entries)?;
     }
-    if !removed {
-        return Err(RfcError {
-            code: -1,
-            status: 404,
-            message: format!("令牌 {name:?} 不存在"),
-            key: "TOKEN_NOT_FOUND".into(),
-        });
-    }
-    std::fs::write(&path, out).map_err(|e| RfcError {
-        code: -1,
-        status: 500,
-        message: format!("令牌文件写回失败: {e}"),
-        key: "USERS_FILE_UNWRITABLE".into(),
-    })?;
     let count = reload()?;
     Ok(axum::Json(serde_json::json!({
-        "deleted": name,
+        "deleted": removed_name,
         "tokens_loaded": count,
     })))
 }

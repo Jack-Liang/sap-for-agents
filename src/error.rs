@@ -117,10 +117,17 @@ pub fn derive_hint(status: u16, key: &str, message: &str) -> Option<String> {
 impl IntoResponse for RfcError {
     fn into_response(self) -> Response {
         let hint = derive_hint(self.status, &self.key, &self.message);
+        // 空 key 兜底为 INTERNAL——以 key 做分支的调用方需要每条错误都有
+        // 可判定的类型（历史上有三类错误漏填 key，调用方拿到 "" 无法分支）
+        let key = if self.key.trim().is_empty() {
+            "INTERNAL".to_string()
+        } else {
+            self.key
+        };
         let body = ErrorResponse {
             error: ErrorBody {
                 code: self.status,
-                key: self.key,
+                key,
                 message: self.message,
                 hint,
             },

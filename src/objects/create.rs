@@ -568,9 +568,14 @@ async fn create_object_rfc(
                                     conn,
                                     "TADIR",
                                     &["OBJECT".to_string(), "OBJ_NAME".to_string()],
+                                    // g_chk 来自请求——先白名单校验再拼接
+                                    //（组名只能是字母数字与 / 命名空间前缀）
                                     &crate::discovery::where_lines(&format!(
                                         "OBJECT = 'FUGR' AND OBJ_NAME = '{}'",
                                         g_chk
+                                            .chars()
+                                            .filter(|c| c.is_ascii_alphanumeric() || *c == '/')
+                                            .collect::<String>()
                                     )),
                                     1,
                                     '\u{1}',
@@ -1354,11 +1359,13 @@ fmodule:processingType=\"rfc\"{extra}>\
         // 原位翻转后整篇回写，保留系统期望的全部属性。
         let flipped = meta.replace("processingType=\"normal\"", "processingType=\"rfc\"");
         if flipped == meta {
-            // 没有 normal 属性可翻转（异常形态）：原样回写让系统报错说话
-            meta.clone()
-        } else {
-            flipped
+            // 没有 normal 属性可翻转（属性单引号/顺序等异常形态）：显式报错——
+            // 此前原样回写会静默「成功」，rfc_enabled 实际没生效还照常注册 alias
+            return Err(format!(
+                "FM 元数据无 processingType=\"normal\" 可翻转（契约形态异常，Content-Type {meta_ct}）——remote-enabled 未设置"
+            ));
         }
+        flipped
     };
     let mut query: Vec<(&str, &str)> = vec![("lockHandle", lock_handle)];
     if let Some(t) = transport.filter(|t| !t.trim().is_empty()) {

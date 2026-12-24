@@ -79,7 +79,7 @@ where
                     MAX_TABLE_ROWS
                 ),
                 status: 400,
-                ..Default::default()
+                key: "TABLE_ROWS_EXCEEDED".into(),
             });
         }
     }

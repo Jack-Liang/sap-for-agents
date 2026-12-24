@@ -97,6 +97,12 @@ fn redact_value(v: &serde_json::Value) -> serde_json::Value {
             }
         }
         serde_json::Value::Object(_) => redact_args(v),
+        // 数组逐元素递归脱敏——此前整段序列化后按长度截断，数组内的
+        // 嵌套对象（如 {"rows":[{"password":…}]}）不经过敏感键过滤，
+        // 明文密钥会直接落审计文件
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(redact_value).collect())
+        }
         other => {
             let raw = other.to_string();
             if raw.len() > 200 {
@@ -118,12 +124,17 @@ mod tests {
             "objectSourceUrl": "/sap/bc/adt/oo/classes/zx/source/main",
             "password": "hunter2",
             "replacements": "x".repeat(500),
-            "nested": {"token": "abc", "plain": "ok"}
+            "nested": {"token": "abc", "plain": "ok"},
+            "rows": [{"password": "leak", "plain": "ok"}, "short"]
         });
         let red = redact_args(&args);
         assert_eq!(red["password"], "[REDACTED]");
         assert_eq!(red["nested"]["token"], "[REDACTED]");
         assert_eq!(red["nested"]["plain"], "ok");
+        // 数组内的敏感键同样脱敏（递归）
+        assert_eq!(red["rows"][0]["password"], "[REDACTED]");
+        assert_eq!(red["rows"][0]["plain"], "ok");
+        assert_eq!(red["rows"][1], "short");
         assert_eq!(
             red["objectSourceUrl"],
             "/sap/bc/adt/oo/classes/zx/source/main"
