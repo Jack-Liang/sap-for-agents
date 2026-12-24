@@ -60,3 +60,13 @@ gw_*
 cache/
 audit.jsonl
 gateway.log
+
+# 令牌文件（named tokens + roles——含明文 API token，v1.0 P7，绝不入库）
+sap_users.toml
+
+# 证书/私钥（ADT mTLS 等本地凭据，路径写在 sap_systems.toml / auth 块，不入库）
+*.pem
+*.key
+*.crt
+*.pfx
+*.p12
