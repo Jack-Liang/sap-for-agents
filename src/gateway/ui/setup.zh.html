@@ -1,239 +1,128 @@
-<!doctype html>
-<html lang="zh-CN" class="light">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>配置台 · sap-for-agents</title>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&family=Geist:wght@400&display=swap" rel="stylesheet"/>
-<script>
-tailwind.config = {
-    darkMode: "class",
-    theme: {
-        extend: {
-            colors: {
-                "on-background": "#191c1e",
-                "surface-bright": "#f7f9fb",
-                "surface-container-low": "#f2f4f6",
-                "primary-container": "#06b6d4",
-                "surface-container-lowest": "#ffffff",
-                "primary": "#00687a",
-                "primary-fixed": "#acedff",
-                "surface-container": "#eceef0",
-                "outline": "#6d797d",
-                "on-surface-variant": "#3d494c",
-                "secondary": "#8127cf",
-                "on-secondary": "#ffffff",
-                "outline-variant": "#bcc9cd",
-                "error": "#ba1a1a",
-                "background": "#f7f9fb",
-                "surface-container-high": "#e6e8ea",
-                "on-primary": "#ffffff",
-                "surface": "#f7f9fb",
-                "surface-container-highest": "#e0e3e5"
-            },
-            spacing: {
-                "margin-mobile": "16px",
-                "xs": "4px",
-                "sm": "8px",
-                "md": "16px",
-                "lg": "24px",
-                "xl": "32px",
-                "gutter": "24px",
-                "margin-desktop": "48px"
-            },
-            fontFamily: {
-                "display-lg": ["Space Grotesk", "sans-serif"],
-                "headline-md": ["Space Grotesk", "sans-serif"],
-                "body-lg": ["Geist", "sans-serif"],
-                "body-md": ["Geist", "sans-serif"],
-                "code-md": ["JetBrains Mono", "monospace"],
-                "code-sm": ["JetBrains Mono", "monospace"]
-            },
-            fontSize: {
-                "code-md": ["13px", { lineHeight: "20px", fontWeight: "400" }],
-                "body-sm": ["13px", { lineHeight: "18px", fontWeight: "400" }],
-                "body-lg": ["16px", { lineHeight: "24px", fontWeight: "400" }],
-                "display-lg": ["40px", { lineHeight: "1.1", letterSpacing: "-0.02em", fontWeight: "700" }],
-                "body-md": ["15px", { lineHeight: "22px", fontWeight: "400" }],
-                "headline-md": ["24px", { lineHeight: "32px", letterSpacing: "-0.01em", fontWeight: "600" }]
-            }
-        }
-    }
-};
-</script>
-<style>
-    /* 与 index.html 同一视觉语言：蓝图网格 + 渐变光晕 + 毛玻璃卡片 */
-    .blueprint-bg {
-        background-image:
-            linear-gradient(to right, rgba(109, 121, 125, 0.06) 1px, transparent 1px),
-            linear-gradient(to bottom, rgba(109, 121, 125, 0.06) 1px, transparent 1px);
-        background-size: 24px 24px;
-    }
-    .mesh-gradient {
-        background:
-            radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.10) 0%, transparent 40%),
-            radial-gradient(circle at 85% 90%, rgba(156, 72, 234, 0.10) 0%, transparent 40%);
-    }
-    .bento-card {
-        background: rgba(255, 255, 255, 0.8);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(226, 232, 240, 0.6);
-        border-radius: 0.5rem;
-        padding: 24px;
-    }
-    .field-label { display:block; font-size:12px; color:#3d494c; margin-bottom:4px; font-family:'JetBrains Mono',monospace; }
-    .field-input { width:100%; font-size:13px; padding:7px 10px; border:1px solid rgba(188,201,205,.7); border-radius:6px; background:#fff; }
-    .field-input:focus { outline:2px solid rgba(6,182,212,.4); border-color:#06b6d4; }
-    .btn { padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; font-family:'JetBrains Mono',monospace; cursor:pointer; transition:opacity .15s, background .15s; }
-    .btn-primary { background:#00687a; color:#fff; } .btn-primary:hover { opacity:.9; }
-    .btn-ghost { border:1px solid rgba(188,201,205,.8); color:#00687a; background:#fff; } .btn-ghost:hover { background:#eceef0; }
-    .btn-danger { border:1px solid #f3b4b4; color:#ba1a1a; background:#fff; } .btn-danger:hover { background:#fdf0f0; }
-    .badge { font-size:11px; padding:1px 8px; border-radius:9999px; font-family:'JetBrains Mono',monospace; }
-</style>
-</head>
-<body class="font-body-md min-h-screen flex flex-col blueprint-bg mesh-gradient">
+<!-- /setup 片段（zh）——render_shell 提供设计系统/统一导航/统一页脚；本片段只写
+     正文与控制台脚本。JS 实时拉 /api/setup 状态、自动填入本机访问地址、提供
+     「复制给 AI 助手」的交接文字；未配置模式下双击运行会自动打开本页。
+     状态胶囊由外壳引擎驱动（本脚本不碰 status-dot/status-text）；
+     轮询定时器与 document/window 监听器经 window.SFA_cleanup 登记——
+     SPA 路由换页时先清理，避免多套轮询叠加。 -->
 
-<nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-outline-variant/30">
-    <div class="flex justify-between items-center px-margin-mobile md:px-margin-desktop h-16 max-w-[1440px] mx-auto">
-        <a href="/" class="font-bold text-[20px] text-primary tracking-tighter" style="font-family:'Space Grotesk',sans-serif">sap-for-agents</a>
-        <div class="flex items-center gap-3">
-            <div class="flex items-center gap-1 text-[12px]" style="font-family:'JetBrains Mono',monospace">
-                <a href="/setup?lang=en" class="text-on-surface-variant hover:text-primary transition-colors">English</a>
-                <span class="text-on-surface-variant/50">/</span>
-                <a href="/setup?lang=zh" class="text-primary font-bold">中文</a>
-            </div>
-            <div class="flex items-center gap-1.5 px-2 py-0.5 bg-surface-container-high rounded-full" id="status-pill">
-                <span id="status-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-                <span id="status-text" class="text-[12px] text-on-surface-variant" style="font-family:'JetBrains Mono',monospace">检测中…</span>
-            </div>
+<section class="mb-8">
+    <h1 class="text-[34px] font-bold text-on-background mb-2 tracking-tighter" style="font-family:'Space Grotesk',sans-serif">配置台</h1>
+    <p class="text-body-lg text-on-surface-variant">运行期增删改 SAP 系统、切换默认——改完即生效，无需重启，不用碰配置文件。首次使用？把下面的交接文字发给你的 AI 助手，它会引导你完成。</p>
+</section>
+
+<!-- 写入锁定提示 -->
+<section class="bento-card mb-6 hidden" id="locked-note" style="border-color:#f3b4b4">
+    <div class="flex items-start gap-3">
+        <span class="w-3 h-3 rounded-full bg-red-500 mt-1"></span>
+        <div>
+            <h2 class="text-[16px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">配置写入已锁定</h2>
+            <p class="text-body-md text-on-surface-variant mt-1" id="locked-reason"></p>
         </div>
     </div>
-</nav>
+</section>
 
-<main class="flex-grow pt-24 pb-xl px-margin-mobile md:px-margin-desktop max-w-[1440px] mx-auto w-full">
-
-    <section class="mb-8">
-        <h1 class="text-[34px] font-bold text-on-background mb-2 tracking-tighter" style="font-family:'Space Grotesk',sans-serif">配置台</h1>
-        <p class="text-body-lg text-on-surface-variant">运行期增删改 SAP 系统、切换默认——改完即生效，无需重启，不用碰配置文件。首次使用？把下面的交接文字发给你的 AI 助手，它会引导你完成。</p>
-    </section>
-
-    <!-- 写入锁定提示 -->
-    <section class="bento-card mb-6 hidden" id="locked-note" style="border-color:#f3b4b4">
-        <div class="flex items-start gap-3">
-            <span class="w-3 h-3 rounded-full bg-red-500 mt-1"></span>
-            <div>
-                <h2 class="text-[16px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">配置写入已锁定</h2>
-                <p class="text-body-md text-on-surface-variant mt-1" id="locked-reason"></p>
-            </div>
+<!-- 系统面板（已配置） -->
+<section class="bento-card mb-6 hidden" id="systems-panel">
+    <div class="flex items-center justify-between mb-4">
+        <div class="flex items-center gap-3">
+            <span class="w-3 h-3 rounded-full bg-green-500"></span>
+            <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">系统</h2>
         </div>
-    </section>
+        <button class="btn btn-primary" id="add-toggle">+ 添加系统</button>
+    </div>
+    <div id="systems-grid" class="grid gap-3 md:grid-cols-2"></div>
+    <p class="text-[12px] text-on-surface-variant mt-3">无前缀路径（<code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/rfc</code> 等）打到 ★ 默认系统；指定系统用 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/s/{系统名}/…</code>。连接状态由探测循环约 60 秒刷新一次。</p>
+</section>
 
-    <!-- 系统面板（已配置） -->
-    <section class="bento-card mb-6 hidden" id="systems-panel">
-        <div class="flex items-center justify-between mb-4">
-            <div class="flex items-center gap-3">
-                <span class="w-3 h-3 rounded-full bg-green-500"></span>
-                <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">系统</h2>
-            </div>
-            <button class="btn btn-primary" id="add-toggle">+ 添加系统</button>
+<!-- 添加系统表单（隐藏，按钮切换） -->
+<section class="bento-card mb-6 hidden" id="add-card">
+    <h2 class="text-[18px] font-semibold text-on-background mb-3" style="font-family:'Space Grotesk',sans-serif">添加系统</h2>
+    <div class="grid grid-cols-2 gap-3">
+        <div><label class="field-label">name * <span class="text-on-surface-variant/60">小写 URL 标识，如 a4h</span></label><input class="field-input" id="add-name"/></div>
+        <div><label class="field-label">client</label><input class="field-input" id="add-client" placeholder="001"/></div>
+        <div><label class="field-label">ashost * <span class="text-on-surface-variant/60">（或 conn.MSHOST）</span></label><input class="field-input" id="add-ashost"/></div>
+        <div><label class="field-label">sysnr * <span class="text-on-surface-variant/60">（或 conn.MSHOST）</span></label><input class="field-input" id="add-sysnr" placeholder="00"/></div>
+        <div><label class="field-label">user *</label><input class="field-input" id="add-user" autocomplete="off"/></div>
+        <div><label class="field-label">passwd * <span class="text-on-surface-variant/60">支持 ${环境变量}</span></label><input class="field-input" id="add-passwd" type="password" autocomplete="new-password"/></div>
+        <div><label class="field-label">lang</label><input class="field-input" id="add-lang" placeholder="EN"/></div>
+        <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-default"/> 设为默认系统</label></div>
+    </div>
+    <details class="mt-3">
+        <summary class="text-[13px] font-semibold text-primary cursor-pointer select-none" style="font-family:'JetBrains Mono',monospace">高级（连接池 / ADT / 只读 / conn 透传）</summary>
+        <div class="grid grid-cols-2 gap-3 mt-3">
+            <div><label class="field-label">pool_size</label><input class="field-input" id="add-pool_size" inputmode="numeric"/></div>
+            <div><label class="field-label">request_timeout_secs</label><input class="field-input" id="add-request_timeout_secs" inputmode="numeric"/></div>
+            <div><label class="field-label">adt_base_url <span class="text-on-surface-variant/60">"" = 禁用</span></label><input class="field-input" id="add-adt_base_url"/></div>
+            <div><label class="field-label">adt_user</label><input class="field-input" id="add-adt_user"/></div>
+            <div><label class="field-label">adt_passwd</label><input class="field-input" id="add-adt_passwd" type="password" autocomplete="new-password"/></div>
+            <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-read_only"/> 只读</label></div>
+            <div class="col-span-2"><label class="field-label">conn（JSON 对象，如 {"MSHOST":"msg.host","GROUP":"SPACE"}）</label><input class="field-input" id="add-conn" placeholder='{"MSHOST":"…"}'/></div>
+            <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-skip-test"/> 跳过试连（离线预配置）</label></div>
         </div>
-        <div id="systems-grid" class="grid gap-3 md:grid-cols-2"></div>
-        <p class="text-[12px] text-on-surface-variant mt-3">无前缀路径（<code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/rfc</code> 等）打到 ★ 默认系统；指定系统用 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">/api/s/{系统名}/…</code>。连接状态由探测循环约 60 秒刷新一次。</p>
-    </section>
+    </details>
+    <div class="flex items-center gap-3 mt-4">
+        <button class="btn btn-primary" id="add-save">试连并保存</button>
+        <button class="btn btn-ghost" id="add-cancel">取消</button>
+        <span class="text-[13px]" id="add-msg"></span>
+    </div>
+    <p class="text-[12px] text-on-surface-variant mt-2">落盘前会先真实试连一次——连不上就不会写入配置文件，永远不会有"存进去一个坏系统"。</p>
+</section>
 
-    <!-- 添加系统表单（隐藏，按钮切换） -->
-    <section class="bento-card mb-6 hidden" id="add-card">
-        <h2 class="text-[18px] font-semibold text-on-background mb-3" style="font-family:'Space Grotesk',sans-serif">添加系统</h2>
-        <div class="grid grid-cols-2 gap-3">
-            <div><label class="field-label">name * <span class="text-on-surface-variant/60">小写 URL 标识，如 a4h</span></label><input class="field-input" id="add-name"/></div>
-            <div><label class="field-label">client</label><input class="field-input" id="add-client" placeholder="001"/></div>
-            <div><label class="field-label">ashost * <span class="text-on-surface-variant/60">（或 conn.MSHOST）</span></label><input class="field-input" id="add-ashost"/></div>
-            <div><label class="field-label">sysnr * <span class="text-on-surface-variant/60">（或 conn.MSHOST）</span></label><input class="field-input" id="add-sysnr" placeholder="00"/></div>
-            <div><label class="field-label">user *</label><input class="field-input" id="add-user" autocomplete="off"/></div>
-            <div><label class="field-label">passwd * <span class="text-on-surface-variant/60">支持 ${环境变量}</span></label><input class="field-input" id="add-passwd" type="password" autocomplete="new-password"/></div>
-            <div><label class="field-label">lang</label><input class="field-input" id="add-lang" placeholder="EN"/></div>
-            <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-default"/> 设为默认系统</label></div>
+
+<!-- 网关设置 -->
+<section class="bento-card mb-6" id="settings-panel">
+    <div class="flex items-center justify-between mb-3">
+        <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">网关设置</h2>
+        <div class="flex items-center gap-2">
+            <button class="btn btn-ghost" id="restart-btn">重启网关</button>
+            <button class="btn btn-primary" id="settings-save">保存修改</button>
         </div>
-        <details class="mt-3">
-            <summary class="text-[13px] font-semibold text-primary cursor-pointer select-none" style="font-family:'JetBrains Mono',monospace">高级（连接池 / ADT / 只读 / conn 透传）</summary>
-            <div class="grid grid-cols-2 gap-3 mt-3">
-                <div><label class="field-label">pool_size</label><input class="field-input" id="add-pool_size" inputmode="numeric"/></div>
-                <div><label class="field-label">request_timeout_secs</label><input class="field-input" id="add-request_timeout_secs" inputmode="numeric"/></div>
-                <div><label class="field-label">adt_base_url <span class="text-on-surface-variant/60">"" = 禁用</span></label><input class="field-input" id="add-adt_base_url"/></div>
-                <div><label class="field-label">adt_user</label><input class="field-input" id="add-adt_user"/></div>
-                <div><label class="field-label">adt_passwd</label><input class="field-input" id="add-adt_passwd" type="password" autocomplete="new-password"/></div>
-                <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-read_only"/> 只读</label></div>
-                <div class="col-span-2"><label class="field-label">conn（JSON 对象，如 {"MSHOST":"msg.host","GROUP":"SPACE"}）</label><input class="field-input" id="add-conn" placeholder='{"MSHOST":"…"}'/></div>
-                <div class="flex items-end pb-1"><label class="flex items-center gap-2 text-[13px] text-on-surface-variant"><input type="checkbox" id="add-skip-test"/> 跳过试连（离线预配置）</label></div>
-            </div>
-        </details>
-        <div class="flex items-center gap-3 mt-4">
-            <button class="btn btn-primary" id="add-save">试连并保存</button>
-            <button class="btn btn-ghost" id="add-cancel">取消</button>
-            <span class="text-[13px]" id="add-msg"></span>
-        </div>
-        <p class="text-[12px] text-on-surface-variant mt-2">落盘前会先真实试连一次——连不上就不会写入配置文件，永远不会有"存进去一个坏系统"。</p>
-    </section>
+    </div>
+    <div class="grid grid-cols-2 gap-3" id="hot-settings-grid"></div>
+    <h3 class="text-[14px] font-semibold text-on-background mt-4 mb-2">之后新建/编辑的系统生效 <span class="text-[12px] font-normal text-on-surface-variant">（改运行中系统请用其「编辑」表单）</span></h3>
+    <div class="grid grid-cols-2 gap-3" id="rebuild-settings-grid"></div>
+    <h3 class="text-[14px] font-semibold text-on-background mt-4 mb-2">需重启进程 <span class="text-[12px] font-normal text-on-surface-variant">（改 .env 后重启）</span></h3>
+    <div class="grid grid-cols-2 gap-3" id="restart-settings-grid"></div>
+    <p class="hidden text-[13px] text-red-700 mt-2" id="settings-lock"></p>
+    <div class="flex items-center gap-3 mt-4"><span class="text-[13px]" id="settings-msg"></span></div>
+</section>
 
+<!-- 可复制的交接文字（未配置时） -->
+<section class="bento-card mb-6 hidden" id="handoff-card">
+    <div class="flex items-center justify-between mb-3">
+        <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">首次配置：复制这段话发给你的 AI 助手</h2>
+        <button id="copy-btn" class="btn btn-primary">复制</button>
+    </div>
+    <pre id="handoff-text" class="text-[13px] leading-[20px] bg-surface-container-low border border-outline-variant/40 rounded p-4 overflow-x-auto whitespace-pre-wrap" style="font-family:'JetBrains Mono',monospace"></pre>
+    <p class="text-[12px] text-on-surface-variant mt-2">适用于本机运行的 AI 助手（Claude Code / Cursor / Copilot CLI 等）。网关地址已自动填入。</p>
+</section>
 
-    <!-- 网关设置 -->
-    <section class="bento-card mb-6" id="settings-panel">
-        <div class="flex items-center justify-between mb-3">
-            <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">网关设置</h2>
-            <div class="flex items-center gap-2">
-                <button class="btn btn-ghost" id="restart-btn">重启网关</button>
-                <button class="btn btn-primary" id="settings-save">保存修改</button>
-            </div>
-        </div>
-        <div class="grid grid-cols-2 gap-3" id="hot-settings-grid"></div>
-        <h3 class="text-[14px] font-semibold text-on-background mt-4 mb-2">之后新建/编辑的系统生效 <span class="text-[12px] font-normal text-on-surface-variant">（改运行中系统请用其「编辑」表单）</span></h3>
-        <div class="grid grid-cols-2 gap-3" id="rebuild-settings-grid"></div>
-        <h3 class="text-[14px] font-semibold text-on-background mt-4 mb-2">需重启进程 <span class="text-[12px] font-normal text-on-surface-variant">（改 .env 后重启）</span></h3>
-        <div class="grid grid-cols-2 gap-3" id="restart-settings-grid"></div>
-        <p class="hidden text-[13px] text-red-700 mt-2" id="settings-lock"></p>
-        <div class="flex items-center gap-3 mt-4"><span class="text-[13px]" id="settings-msg"></span></div>
-    </section>
+<!-- 接下来会发生什么（未配置时） -->
+<section class="bento-card mb-6 hidden" id="next-card">
+    <h2 class="text-[18px] font-semibold text-on-background mb-3" style="font-family:'Space Grotesk',sans-serif">接下来会发生什么</h2>
+    <ol class="space-y-2 text-body-md text-on-surface-variant list-decimal list-inside">
+        <li>你的助手会先问网关需要哪些字段，然后向你采集：SAP 主机、系统号、客户端、账号、密码，外加一个简短的小写系统名。</li>
+        <li>它把信息提交给网关——<strong class="text-on-background">网关先真实试连一次</strong>，连不上什么都不落盘，所以配置永远不会是坏的。</li>
+        <li>试连通过后系统立即上线（<strong class="text-on-background">无需重启</strong>），本页自动变成上面的系统管理面板。</li>
+    </ol>
+    <p class="text-[12px] text-on-surface-variant mt-3">提示：密码支持 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">${环境变量}</code> 引用形式，密钥留在你的环境里，不出现在对话记录中。</p>
+</section>
 
-    <!-- 可复制的交接文字（未配置时） -->
-    <section class="bento-card mb-6 hidden" id="handoff-card">
-        <div class="flex items-center justify-between mb-3">
-            <h2 class="text-[18px] font-semibold text-on-background" style="font-family:'Space Grotesk',sans-serif">首次配置：复制这段话发给你的 AI 助手</h2>
-            <button id="copy-btn" class="btn btn-primary">复制</button>
-        </div>
-        <pre id="handoff-text" class="text-[13px] leading-[20px] bg-surface-container-low border border-outline-variant/40 rounded p-4 overflow-x-auto whitespace-pre-wrap" style="font-family:'JetBrains Mono',monospace"></pre>
-        <p class="text-[12px] text-on-surface-variant mt-2">适用于本机运行的 AI 助手（Claude Code / Cursor / Copilot CLI 等）。网关地址已自动填入。</p>
-    </section>
-
-    <!-- 接下来会发生什么（未配置时） -->
-    <section class="bento-card mb-6 hidden" id="next-card">
-        <h2 class="text-[18px] font-semibold text-on-background mb-3" style="font-family:'Space Grotesk',sans-serif">接下来会发生什么</h2>
-        <ol class="space-y-2 text-body-md text-on-surface-variant list-decimal list-inside">
-            <li>你的助手会先问网关需要哪些字段，然后向你采集：SAP 主机、系统号、客户端、账号、密码，外加一个简短的小写系统名。</li>
-            <li>它把信息提交给网关——<strong class="text-on-background">网关先真实试连一次</strong>，连不上什么都不落盘，所以配置永远不会是坏的。</li>
-            <li>试连通过后系统立即上线（<strong class="text-on-background">无需重启</strong>），本页自动变成上面的系统管理面板。</li>
-        </ol>
-        <p class="text-[12px] text-on-surface-variant mt-3">提示：密码支持 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace">${环境变量}</code> 引用形式，密钥留在你的环境里，不出现在对话记录中。</p>
-    </section>
-
-    <!-- 手工方式（折叠） -->
-    <section class="bento-card mb-6">
-        <details>
-            <summary class="text-[15px] font-semibold text-on-background cursor-pointer select-none" style="font-family:'Space Grotesk',sans-serif">更喜欢用 API 或手工配置？（点开）</summary>
-            <div class="mt-4 space-y-3 text-body-md text-on-surface-variant">
-                <p>本页所有操作都是普通 HTTP（默认本机即可写入）：</p>
-                <pre class="text-[13px] leading-[20px] bg-surface-container-low border border-outline-variant/40 rounded p-4 overflow-x-auto" style="font-family:'JetBrains Mono',monospace">curl -X POST   http://127.0.0.1:3000/api/setup/system          -H "Content-Type: application/json" -d '{"name":"a4h",…}'
+<!-- 手工方式（折叠） -->
+<section class="bento-card mb-6">
+    <details>
+        <summary class="text-[15px] font-semibold text-on-background cursor-pointer select-none" style="font-family:'Space Grotesk',sans-serif">更喜欢用 API 或手工配置？（点开）</summary>
+        <div class="mt-4 space-y-3 text-body-md text-on-surface-variant">
+            <p>本页所有操作都是普通 HTTP（默认本机即可写入）：</p>
+            <pre class="text-[13px] leading-[20px] bg-surface-container-low border border-outline-variant/40 rounded p-4 overflow-x-auto" style="font-family:'JetBrains Mono',monospace">curl -X POST   http://127.0.0.1:3000/api/setup/system          -H "Content-Type: application/json" -d '{"name":"a4h",…}'
 curl           http://127.0.0.1:3000/api/setup/system/a4h      # 读单个系统（密码掩码不回显）
 curl -X PUT    http://127.0.0.1:3000/api/setup/system/a4h      -H "Content-Type: application/json" -d '{"passwd":"新密码"}'   # 半更新
 curl -X DELETE http://127.0.0.1:3000/api/setup/system/a4h      # 删除（最后一个系统需 ?force=true）
 curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type: application/json" -d '{"name":"a4h"}'     # 切默认</pre>
-                <p>也可以手工编辑 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace" id="cfg-file-path">sap_systems.toml</code> 后重启网关（未设 SAP_SYSTEMS_FILE 时位于网关启动目录，完整路径由本页自动填入）。</p>
-            </div>
-        </details>
-    </section>
-
-</main>
+            <p>也可以手工编辑 <code class="bg-surface-container px-1 rounded" style="font-family:'JetBrains Mono',monospace" id="cfg-file-path">sap_systems.toml</code> 后重启网关（未设 SAP_SYSTEMS_FILE 时位于网关启动目录，完整路径由本页自动填入）。</p>
+        </div>
+    </details>
+</section>
 
 <!-- 编辑弹窗 -->
 <div class="hidden fixed inset-0 z-[60] bg-black/40 flex items-start justify-center pt-24 px-6" id="edit-modal">
@@ -268,12 +157,6 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
         <p class="hidden text-[12px] text-amber-700 mt-1" id="edit-src-note"></p>
     </div>
 </div>
-
-<footer class="pb-8 text-center text-[12px] text-on-surface-variant/70">
-    <a href="/agents.md" class="hover:text-primary transition-colors">Agent 文档</a> ·
-    <a href="/openapi.json" class="hover:text-primary transition-colors">OpenAPI</a> ·
-    <a href="https://github.com/Jack-Liang/sap-for-agents" class="hover:text-primary transition-colors">GitHub</a>
-</footer>
 
 <script type="text/plain" id="handoff-tpl">我刚在本机启动了 sap-for-agents（SAP NWRFC → REST 网关），还没有配置任何 SAP 系统。网关地址：{{ORIGIN}}
 
@@ -321,27 +204,17 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
         return (res.json && res.json.error && res.json.error.message) || fallback || ('HTTP ' + res.status);
     }
 
-    // ---------- 状态胶囊 + 区块切换 ----------
+    // ---------- 区块切换 ----------
     function reasonText(st) {
         return st ? (st.disabled_reason || '') : '';
     }
 
-    var dot = $('status-dot'), text = $('status-text');
     function render() {
         var st = S.setup, sys = S.systems;
         var configured = st && st.configured;
         var writable = st && st.writable;
         if (st && st.config_file) { var cfp = $('cfg-file-path'); if (cfp) cfp.textContent = st.config_file; }
-        if (!st) { text.textContent = '网关不可达'; return; }
-        if (!configured) {
-            dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
-            text.textContent = writable ? '待配置' : '待配置（写入已锁定）';
-        } else {
-            var bad = (sys && sys.systems || []).some(function (s) { return s.quarantined; });
-            var down = (sys && sys.systems || []).some(function (s) { return !s.connected; });
-            dot.className = 'w-2 h-2 rounded-full ' + (bad ? 'bg-red-500' : down ? 'bg-amber-400' : 'bg-green-500');
-            text.textContent = '已配置 · ' + (sys ? sys.count : '?') + ' 个系统';
-        }
+        if (!st) return;
         $('locked-note').classList.toggle('hidden', !!writable);
         if (!writable) $('locked-reason').textContent = reasonText(st);
         $('systems-panel').classList.toggle('hidden', !configured);
@@ -487,6 +360,7 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                         }
                     });
                 }, 2000);
+                timers.push(timer);
             });
         }
         if (name === 'default') {
@@ -799,6 +673,7 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
                 }).catch(function () {});
                 if (tries > 30) { clearInterval(iv); $('settings-msg').textContent = '超时——若没有守护进程，请手动启动网关'; }
             }, 1000);
+            timers.push(iv);
         });
     }
 
@@ -809,10 +684,19 @@ curl -X PUT    http://127.0.0.1:3000/api/setup/default         -H "Content-Type:
     // 轮询只在页面可见时跑（后台标签页零请求）；回到标签页/窗口聚焦时
     // 立即拉一次——状态在「你看它」的那一刻就是新的。
     refresh(true);
-    setInterval(function () { if (!document.hidden) refresh(false); }, 10000);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(false); });
-    window.addEventListener('focus', function () { refresh(false); });
+    var iv = setInterval(function () { if (!document.hidden) refresh(false); }, 10000);
+    var onVis = function () { if (!document.hidden) refresh(false); };
+    var onFocus = function () { refresh(false); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    // SPA 路由换页清理：轮询定时器 / OAuth 授权轮询 / 文档级监听器一并撤除，
+    // 避免每次进入配置台叠一套轮询。
+    var timers = [];
+    window.SFA_cleanup = function () {
+        clearInterval(iv);
+        timers.forEach(clearInterval);
+        document.removeEventListener('visibilitychange', onVis);
+        window.removeEventListener('focus', onFocus);
+    };
 })();
 </script>
-</body>
-</html>

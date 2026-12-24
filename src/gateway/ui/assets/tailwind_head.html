@@ -1,0 +1,162 @@
+<!-- 共享 Material 3 设计系统（全部页面唯一的设计系统源）：
+     Tailwind CDN + 三字体 + tailwind.config 色板 + 通用页型样式。
+     render_shell 把它注入每个页面 <head>——home/setup/logs/docs 五页
+     同源同款，页面片段不再各自内嵌（消灭三份拷贝的漂移风险）。 -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@400;600;700&family=Geist:wght@400&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2300687a'/%3E%3Cpath d='M37 6 15 36h13l-5 22 26-32H35l6-20z' fill='%23acedff'/%3E%3C/svg%3E"/>
+<script>
+tailwind.config = {
+    darkMode: "class",
+    theme: {
+        extend: {
+            colors: {
+                "on-background": "#191c1e",
+                "tertiary-fixed-dim": "#bec6e0",
+                "surface-bright": "#f7f9fb",
+                "surface-variant": "#e0e3e5",
+                "secondary-fixed": "#f0dbff",
+                "surface-container-low": "#f2f4f6",
+                "primary-fixed-dim": "#4cd7f6",
+                "primary-container": "#06b6d4",
+                "tertiary": "#565e74",
+                "surface-container-highest": "#e0e3e5",
+                "surface-dim": "#d8dadc",
+                "surface-container-lowest": "#ffffff",
+                "tertiary-container": "#9ea6bf",
+                "inverse-primary": "#4cd7f6",
+                "on-tertiary-fixed": "#131b2e",
+                "primary": "#00687a",
+                "primary-fixed": "#acedff",
+                "surface-container": "#eceef0",
+                "outline": "#6d797d",
+                "on-tertiary": "#ffffff",
+                "on-tertiary-fixed-variant": "#3f465c",
+                "on-tertiary-container": "#343c50",
+                "surface-tint": "#00687a",
+                "on-primary-container": "#00424f",
+                "on-surface-variant": "#3d494c",
+                "on-primary-fixed": "#001f26",
+                "secondary-container": "#9c48ea",
+                "on-error-container": "#93000a",
+                "on-error": "#ffffff",
+                "outline-variant": "#bcc9cd",
+                "on-secondary-fixed-variant": "#6900b3",
+                "error-container": "#ffdad6",
+                "secondary": "#8127cf",
+                "on-secondary-fixed": "#2c0051",
+                "on-primary-fixed-variant": "#004e5c",
+                "on-surface": "#191c1e",
+                "on-secondary": "#ffffff",
+                "inverse-surface": "#2d3133",
+                "secondary-fixed-dim": "#ddb7ff",
+                "error": "#ba1a1a",
+                "background": "#f7f9fb",
+                "surface-container-high": "#e6e8ea",
+                "tertiary-fixed": "#dae2fd",
+                "on-primary": "#ffffff",
+                "on-secondary-container": "#fffbff",
+                "inverse-on-surface": "#eff1f3",
+                "surface": "#f7f9fb"
+            },
+            borderRadius: {
+                "DEFAULT": "0.125rem",
+                "lg": "0.25rem",
+                "xl": "0.5rem",
+                "full": "0.75rem"
+            },
+            spacing: {
+                "margin-mobile": "16px",
+                "xs": "4px",
+                "md": "16px",
+                "lg": "24px",
+                "sm": "8px",
+                "unit": "4px",
+                "xl": "32px",
+                "margin-desktop": "48px",
+                "gutter": "24px"
+            },
+            fontFamily: {
+                "display-lg": ["Space Grotesk", "sans-serif"],
+                "headline-md": ["Space Grotesk", "sans-serif"],
+                "headline-sm": ["Space Grotesk", "sans-serif"],
+                "body-lg": ["Geist", "sans-serif"],
+                "body-md": ["Geist", "sans-serif"],
+                "body-sm": ["Geist", "sans-serif"],
+                "code-md": ["JetBrains Mono", "monospace"],
+                "code-sm": ["JetBrains Mono", "monospace"],
+                "label-caps": ["JetBrains Mono", "monospace"]
+            },
+            fontSize: {
+                "code-md": ["13px", { "lineHeight": "20px", "fontWeight": "400" }],
+                "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+                "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                "display-lg": ["40px", { "lineHeight": "1.1", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+                "body-md": ["15px", { "lineHeight": "22px", "fontWeight": "400" }],
+                "code-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }],
+                "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+                "label-caps": ["11px", { "lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "700" }],
+                "headline-sm": ["18px", { "lineHeight": "24px", "fontWeight": "600" }]
+            }
+        }
+    }
+}
+</script>
+<style>
+    /* Blueprint grid background: engineering-style fine grid */
+    .blueprint-bg {
+        background-image:
+            linear-gradient(to right, rgba(109, 121, 125, 0.06) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(109, 121, 125, 0.06) 1px, transparent 1px);
+        background-size: 24px 24px;
+    }
+    /* Mesh gradient glow: cyan/purple light spots */
+    .mesh-gradient {
+        background:
+            radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.10) 0%, transparent 40%),
+            radial-gradient(circle at 85% 90%, rgba(156, 72, 234, 0.10) 0%, transparent 40%);
+    }
+    /* Glassmorphism card */
+    .bento-card {
+        background: rgba(255, 255, 255, 0.8);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid rgba(226, 232, 240, 0.6);
+        border-radius: 0.5rem;
+        padding: 24px;
+        transition: border-color 0.3s ease;
+    }
+    .bento-card:hover { border-color: #00687a; }
+    .bento-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; }
+    /* Method tags: cyan (GET) / purple (POST) / amber (ANY) / green (PUT) */
+    .method-get { background: rgba(6, 182, 212, 0.1); color: #06b6d4; border: 1px solid #06b6d4; }
+    .method-post { background: rgba(129, 39, 207, 0.1); color: #8127cf; border: 1px solid #8127cf; }
+    .method-any { background: rgba(217, 119, 6, 0.1); color: #d97706; border: 1px solid #d97706; }
+    .method-put { background: rgba(22, 163, 74, 0.1); color: #16a34a; border: 1px solid #16a34a; }
+    /* Console form controls (setup) */
+    .field-label { display:block; font-size:12px; color:#3d494c; margin-bottom:4px; font-family:'JetBrains Mono',monospace; }
+    .field-input { width:100%; font-size:13px; padding:7px 10px; border:1px solid rgba(188,201,205,.7); border-radius:6px; background:#fff; }
+    .field-input:focus { outline:2px solid rgba(6,182,212,.4); border-color:#06b6d4; }
+    .btn { padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; font-family:'JetBrains Mono',monospace; cursor:pointer; transition:opacity .15s, background .15s; }
+    .btn-primary { background:#00687a; color:#fff; } .btn-primary:hover { opacity:.9; }
+    .btn-ghost { border:1px solid rgba(188,201,205,.8); color:#00687a; background:#fff; } .btn-ghost:hover { background:#eceef0; }
+    .btn-danger { border:1px solid #f3b4b4; color:#ba1a1a; background:#fff; } .btn-danger:hover { background:#fdf0f0; }
+    .badge { font-size:11px; padding:1px 8px; border-radius:9999px; font-family:'JetBrains Mono',monospace; }
+    /* Shell page transition: SPA-lite router fades main content on swap */
+    main.sfa-main { transition: opacity .16s ease; }
+    /* Mobile nav row: horizontally scrollable, no scrollbar chrome */
+    #sfa-mobile-nav { scrollbar-width: none; }
+    #sfa-mobile-nav::-webkit-scrollbar { display: none; }
+    .material-symbols-outlined { font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap; word-wrap: normal; direction: ltr; -webkit-font-feature-settings: 'liga'; -webkit-font-smoothing: antialiased; }
+    /* v1.0 正式版微交互：卡片入场 + hover 浮起（prefers-reduced-motion 尊重） */
+    @keyframes sfa-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    .bento-card { animation: sfa-enter .55s cubic-bezier(.2,.7,.3,1) both;
+                  transition: transform .2s ease, box-shadow .2s ease, border-color .3s ease; }
+    .bento-card:hover { transform: translateY(-2px); box-shadow: 0 8px 28px rgba(0,104,122,.10); }
+    .bento-grid > .bento-card:nth-child(2) { animation-delay: .07s; }
+    .bento-grid > .bento-card:nth-child(3) { animation-delay: .14s; }
+    .bento-grid > .bento-card:nth-child(4) { animation-delay: .21s; }
+    .bento-grid > .bento-card:nth-child(n+5) { animation-delay: .28s; }
+    @media (prefers-reduced-motion: reduce) { .bento-card { animation: none; transition: none; } }
+</style>

@@ -1,608 +1,464 @@
-<!doctype html>
-<html lang="zh-CN" class="light">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>sap-for-agents · SAP NWRFC REST 网关</title>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&family=Geist:wght@400&display=swap" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<script>
-tailwind.config = {
-    darkMode: "class",
-    theme: {
-        extend: {
-            colors: {
-                "on-background": "#191c1e",
-                "tertiary-fixed-dim": "#bec6e0",
-                "surface-bright": "#f7f9fb",
-                "surface-variant": "#e0e3e5",
-                "secondary-fixed": "#f0dbff",
-                "surface-container-low": "#f2f4f6",
-                "primary-fixed-dim": "#4cd7f6",
-                "primary-container": "#06b6d4",
-                "tertiary": "#565e74",
-                "surface-container-highest": "#e0e3e5",
-                "surface-dim": "#d8dadc",
-                "surface-container-lowest": "#ffffff",
-                "tertiary-container": "#9ea6bf",
-                "inverse-primary": "#4cd7f6",
-                "on-tertiary-fixed": "#131b2e",
-                "primary": "#00687a",
-                "primary-fixed": "#acedff",
-                "surface-container": "#eceef0",
-                "outline": "#6d797d",
-                "on-tertiary": "#ffffff",
-                "on-tertiary-fixed-variant": "#3f465c",
-                "on-tertiary-container": "#343c50",
-                "surface-tint": "#00687a",
-                "on-primary-container": "#00424f",
-                "on-surface-variant": "#3d494c",
-                "on-primary-fixed": "#001f26",
-                "secondary-container": "#9c48ea",
-                "on-error-container": "#93000a",
-                "on-error": "#ffffff",
-                "outline-variant": "#bcc9cd",
-                "on-secondary-fixed-variant": "#6900b3",
-                "error-container": "#ffdad6",
-                "secondary": "#8127cf",
-                "on-secondary-fixed": "#2c0051",
-                "on-primary-fixed-variant": "#004e5c",
-                "on-surface": "#191c1e",
-                "on-secondary": "#ffffff",
-                "inverse-surface": "#2d3133",
-                "secondary-fixed-dim": "#ddb7ff",
-                "error": "#ba1a1a",
-                "background": "#f7f9fb",
-                "surface-container-high": "#e6e8ea",
-                "tertiary-fixed": "#dae2fd",
-                "on-primary": "#ffffff",
-                "on-secondary-container": "#fffbff",
-                "inverse-on-surface": "#eff1f3",
-                "surface": "#f7f9fb"
-            },
-            borderRadius: {
-                "DEFAULT": "0.125rem",
-                "lg": "0.25rem",
-                "xl": "0.5rem",
-                "full": "0.75rem"
-            },
-            spacing: {
-                "margin-mobile": "16px",
-                "xs": "4px",
-                "md": "16px",
-                "lg": "24px",
-                "sm": "8px",
-                "unit": "4px",
-                "xl": "32px",
-                "margin-desktop": "48px",
-                "gutter": "24px"
-            },
-            fontFamily: {
-                "display-lg": ["Space Grotesk", "sans-serif"],
-                "headline-md": ["Space Grotesk", "sans-serif"],
-                "headline-sm": ["Space Grotesk", "sans-serif"],
-                "body-lg": ["Geist", "sans-serif"],
-                "body-md": ["Geist", "sans-serif"],
-                "body-sm": ["Geist", "sans-serif"],
-                "code-md": ["JetBrains Mono", "monospace"],
-                "code-sm": ["JetBrains Mono", "monospace"],
-                "label-caps": ["JetBrains Mono", "monospace"]
-            },
-            fontSize: {
-                "code-md": ["13px", { "lineHeight": "20px", "fontWeight": "400" }],
-                "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
-                "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
-                "display-lg": ["40px", { "lineHeight": "1.1", "letterSpacing": "-0.02em", "fontWeight": "700" }],
-                "body-md": ["15px", { "lineHeight": "22px", "fontWeight": "400" }],
-                "code-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }],
-                "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
-                "label-caps": ["11px", { "lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "700" }],
-                "headline-sm": ["18px", { "lineHeight": "24px", "fontWeight": "600" }]
-            }
-        }
-    }
-}
-</script>
-<style>
-    /* 蓝图网格背景：工程感细网格 */
-    .blueprint-bg {
-        background-image:
-            linear-gradient(to right, rgba(109, 121, 125, 0.06) 1px, transparent 1px),
-            linear-gradient(to bottom, rgba(109, 121, 125, 0.06) 1px, transparent 1px);
-        background-size: 24px 24px;
-    }
-    /* mesh 渐变光晕：青/紫两色光斑 */
-    .mesh-gradient {
-        background:
-            radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.10) 0%, transparent 40%),
-            radial-gradient(circle at 85% 90%, rgba(156, 72, 234, 0.10) 0%, transparent 40%);
-    }
-    /* 毛玻璃卡片 */
-    .bento-card {
-        background: rgba(255, 255, 255, 0.8);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(226, 232, 240, 0.6);
-        border-radius: 0.5rem;
-        padding: 24px;
-        transition: border-color 0.3s ease;
-    }
-    .bento-card:hover { border-color: #00687a; }
-    .bento-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 24px; }
-    /* method 标签：青(GET)/紫(POST) */
-    .method-get { background: rgba(6, 182, 212, 0.1); color: #06b6d4; border: 1px solid #06b6d4; }
-    .method-post { background: rgba(129, 39, 207, 0.1); color: #8127cf; border: 1px solid #8127cf; }
-    .method-any { background: rgba(217, 119, 6, 0.1); color: #d97706; border: 1px solid #d97706; }
-    .method-put { background: rgba(22, 163, 74, 0.1); color: #16a34a; border: 1px solid #16a34a; }
-    .material-symbols-outlined { font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap; word-wrap: normal; direction: ltr; -webkit-font-feature-settings: 'liga'; -webkit-font-smoothing: antialiased; }
-</style>
-</head>
-<body class="font-body-md min-h-screen flex flex-col blueprint-bg mesh-gradient">
+<!-- / 片段（zh）——render_shell 提供设计系统/统一导航/统一页脚；本片段只写正文
+     （hero / 认证提示条 / bento 卡片）与页面脚本。降级横幅订阅外壳状态引擎的
+     sfa:status 事件（连接状态全部来自引擎，本片段不再自行探测）。 -->
 
-<!-- TopNavBar -->
-<nav class="fixed top-0 w-full z-50 bg-surface/80 backdrop-blur-md border-b border-outline-variant/30">
-    <div class="flex justify-between items-center px-margin-desktop h-16 max-w-[1440px] mx-auto">
-        <div class="flex items-center gap-xl">
-            <span class="font-display-lg text-[22px] font-bold text-primary tracking-tighter">sap-for-agents</span>
-            <div class="hidden md:flex gap-lg">
-                <a class="text-primary border-b-2 border-primary pb-1 font-body-md text-body-md font-bold" href="#top">网关</a>
-                <a class="text-on-surface-variant font-body-md text-body-md hover:text-primary transition-colors" href="#agent">Agent</a>
-                <a class="text-on-surface-variant font-body-md text-body-md hover:text-primary transition-colors" href="#endpoints">端点</a>
-                <a class="text-on-surface-variant font-body-md text-body-md hover:text-primary transition-colors" href="/setup">配置</a>
-                <a class="text-on-surface-variant font-body-md text-body-md hover:text-primary transition-colors" href="https://github.com/Jack-Liang/sap-for-agents#readme" target="_blank">文档</a>
-            </div>
-        </div>
+<!-- Hero Section：左文案 + 右连接状态栏（窄屏折行，状态栏回到文案下方全宽） -->
+<section class="mb-xl py-xl flex flex-wrap items-start gap-gutter">
+    <div class="min-w-0 flex-1">
+        <h1 class="font-display-lg text-display-lg text-on-surface mb-sm">sap-for-agents</h1>
+        <p class="font-headline-md text-headline-md text-primary mb-md">SAP NWRFC → REST 网关服务</p>
+        <p class="font-body-lg text-body-lg text-on-surface-variant max-w-2xl">
+            一个端点调用任意 BAPI，<span id="endpoint-count">60+</span> 个端点（含自描述、代码导航、ST22 短转储、ABAP/RAP 编辑与远程调试）供 AI 自主探索
+        </p>
+    </div>
+
+    <!-- 连接状态栏：网关已启动但 SAP 系统不可达时显示。
+         所有系统惰性连接、网关永远起得来——这里是降级状态的说明区。
+         显隐由外壳状态引擎（sfa:status 事件）驱动。 -->
+    <a id="conn-banner" href="/setup" title="点击打开配置台，处理异常系统" class="block w-full md:w-[340px] md:shrink-0 p-md rounded-xl border hover:brightness-95 transition-all" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
         <div class="flex items-center gap-md">
-            <div class="flex items-center gap-xs text-code-sm font-code-sm">
-                <a href="/?lang=en" class="text-on-surface-variant hover:text-primary transition-colors">English</a>
-                <span class="text-on-surface-variant/50">/</span>
-                <a href="/?lang=zh" class="text-primary font-bold">中文</a>
+            <span class="material-symbols-outlined" style="color:#b26a00" aria-hidden="true">cloud_off</span>
+            <div class="min-w-0">
+                <div id="conn-banner-title" class="font-body-md text-body-md font-semibold" style="color:#8a5300">网关已启动 · SAP 连接异常</div>
+                <div id="conn-banner-body" class="font-body-sm text-body-sm mt-xs" style="color:#b26a00"></div>
             </div>
-            <a href="/setup" class="flex items-center gap-xs px-sm py-xs bg-surface-container-high hover:bg-surface-container-highest transition-colors rounded-full" title="网关探活状态——点击打开配置台查看各系统连接详情">
-                <span id="status-dot" class="w-2 h-2 rounded-full bg-surface-container-highest"></span>
-                <span id="status-text" class="font-code-sm text-code-sm text-on-surface-variant">检测中…</span>
-            </a>
         </div>
+    </a>
+</section>
+
+
+<!-- v1.0 里程碑横幅 + 实时指标条（正式版身份 + 活数据；脚本随片段挂载执行） -->
+<a href="/api/version" class="inline-flex flex-wrap items-center gap-sm px-md py-xs rounded-full mb-lg" style="background:linear-gradient(90deg,rgba(6,182,212,.14),rgba(156,72,234,.14));border:1px solid rgba(0,104,122,.28)">
+    <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">verified</span>
+    <span class="font-code-sm text-code-sm font-bold text-primary">v1.0.0</span>
+    <span class="font-body-sm text-body-sm text-on-surface-variant">首个正式版 · <code class="font-code-sm">/api/**</code> 稳定契约——破坏性变更仅出现在 minor 版本并提前一个版本公告</span>
+</a>
+
+<section id="metrics" class="mb-xl grid grid-cols-2 md:grid-cols-4 gap-gutter">
+    <div class="bento-card flex flex-col justify-between p-md min-h-[86px]">
+        <div class="flex items-center gap-xs text-label-caps text-on-surface-variant uppercase tracking-wide"><span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">api</span>端点数</div>
+        <div class="font-display-lg text-[28px] font-bold text-on-surface" id="m-endpoints">&ndash;</div>
     </div>
-</nav>
+    <div class="bento-card flex flex-col justify-between p-md min-h-[86px]">
+        <div class="flex items-center gap-xs text-label-caps text-on-surface-variant uppercase tracking-wide"><span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">dns</span>系统在线</div>
+        <div class="font-display-lg text-[28px] font-bold text-on-surface"><span id="m-systems">&ndash;</span><span class="font-body-sm text-body-sm text-on-surface-variant" id="m-systems-total"></span></div>
+    </div>
+    <div class="bento-card flex flex-col justify-between p-md min-h-[86px]">
+        <div class="flex items-center gap-xs text-label-caps text-on-surface-variant uppercase tracking-wide"><span class="material-symbols-outlined text-[16px] text-secondary" aria-hidden="true">smart_toy</span>MCP 工具</div>
+        <div class="font-display-lg text-[28px] font-bold text-on-surface" id="m-tools">&ndash;</div>
+    </div>
+    <div class="bento-card flex flex-col justify-between p-md min-h-[86px]">
+        <div class="flex items-center gap-xs text-label-caps text-on-surface-variant uppercase tracking-wide"><span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">bolt</span>版本</div>
+        <div class="font-code-md text-code-md font-bold text-on-surface" id="m-version">&ndash;</div>
+    </div>
+</section>
+<script>
+(function () {
+    function countUp(el, to, suffix) {
+        if (!el) return;
+        var t0 = null, dur = 700;
+        function step(ts) {
+            if (!t0) t0 = ts;
+            var p = Math.min((ts - t0) / dur, 1);
+            el.textContent = Math.round(to * (1 - Math.pow(1 - p, 3))) + (suffix || '');
+            if (p < 1) requestAnimationFrame(step);
+        }
+        requestAnimationFrame(step);
+    }
+    fetch('/openapi.json').then(function (r) { return r.json(); }).then(function (spec) {
+        var n = spec && spec.paths ? Object.keys(spec.paths).length : 0;
+        if (n) countUp(document.getElementById('m-endpoints'), n);
+    }).catch(function () {});
+    fetch('/api/systems').then(function (r) { return r.json(); }).then(function (d) {
+        var sys = (d && d.systems) || [];
+        var up = sys.filter(function (s) { return s.connected; }).length;
+        countUp(document.getElementById('m-systems'), up);
+        var t = document.getElementById('m-systems-total');
+        if (t) t.textContent = ' / ' + sys.length;
+    }).catch(function () {});
+    fetch('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+            var n = j && j.result && j.result.tools ? j.result.tools.length : 0;
+            if (n) countUp(document.getElementById('m-tools'), n);
+        })
+        .catch(function () {});
+    fetch('/api/version').then(function (r) { return r.json(); }).then(function (d) {
+        var el = document.getElementById('m-version');
+        if (el) el.textContent = 'v' + d.version + ' · ' + String(d.commit || '').slice(0, 7);
+    }).catch(function () {});
+})();
+</script>
 
-<!-- Main Canvas -->
-<main id="top" class="flex-grow pt-24 pb-xl px-margin-mobile md:px-margin-desktop max-w-[1440px] mx-auto w-full">
+<!-- 认证提示：仅 SAP_API_KEY 设置时显示（后端注入 display） -->
+<div class="mb-gutter p-md rounded-xl border flex items-center gap-md" style="display:{{AUTH_BANNER_VISIBILITY}};background:rgba(129,39,207,0.06);border-color:#8127cf">
+    <span class="material-symbols-outlined" style="color:#8127cf" aria-hidden="true">lock</span>
+    <div>
+        <div class="font-body-md text-body-md font-semibold" style="color:#6900b3">本服务已启用 API 认证</div>
+        <div class="font-body-sm text-body-sm" style="color:#8127cf">调用 <code class="font-code-sm">/api</code> 端点需在请求头携带 <code class="font-code-sm">Authorization: Bearer &lt;token&gt;</code></div>
+    </div>
+</div>
 
-    <!-- Hero Section：左文案 + 右连接状态栏（窄屏折行，状态栏回到文案下方全宽） -->
-    <section class="mb-xl py-xl flex flex-wrap items-start gap-gutter">
-        <div class="min-w-0 flex-1">
-            <h1 class="font-display-lg text-display-lg text-on-surface mb-sm">sap-for-agents</h1>
-            <p class="font-headline-md text-headline-md text-primary mb-md">SAP NWRFC → REST 网关服务</p>
-            <p class="font-body-lg text-body-lg text-on-surface-variant max-w-2xl">
-                一个端点调用任意 BAPI，<span id="endpoint-count">60+</span> 个端点（含自描述、代码导航、ST22 短转储、ABAP/RAP 编辑与远程调试）供 AI 自主探索
-            </p>
+<div class="bento-grid">
+
+    <!-- Agent Card -->
+    <div id="agent" class="bento-card col-span-12 md:col-span-8 relative overflow-hidden">
+        <div class="absolute top-0 right-0 p-lg opacity-10 pointer-events-none">
+            <span class="material-symbols-outlined text-[120px]" aria-hidden="true">robot_2</span>
         </div>
-
-        <!-- 连接状态栏：网关已启动但 SAP 系统不可达时显示。
-             所有系统惰性连接、网关永远起得来——这里是降级状态的说明区。 -->
-        <a id="conn-banner" href="/setup" title="点击打开配置台，处理异常系统" class="block w-full md:w-[340px] md:shrink-0 p-md rounded-xl border hover:brightness-95 transition-all" style="display:none;background:rgba(255,171,0,0.08);border-color:#ffa000">
-            <div class="flex items-center gap-md">
-                <span class="material-symbols-outlined" style="color:#b26a00" aria-hidden="true">cloud_off</span>
-                <div class="min-w-0">
-                    <div id="conn-banner-title" class="font-body-md text-body-md font-semibold" style="color:#8a5300">网关已启动 · SAP 连接异常</div>
-                    <div id="conn-banner-body" class="font-body-sm text-body-sm mt-xs" style="color:#b26a00"></div>
-                </div>
-            </div>
-        </a>
-    </section>
-
-    <!-- 认证提示：仅 SAP_API_KEY 设置时显示（后端注入 display） -->
-    <div class="mb-gutter p-md rounded-xl border flex items-center gap-md" style="display:{{AUTH_BANNER_VISIBILITY}};background:rgba(129,39,207,0.06);border-color:#8127cf">
-        <span class="material-symbols-outlined" style="color:#8127cf" aria-hidden="true">lock</span>
-        <div>
-            <div class="font-body-md text-body-md font-semibold" style="color:#6900b3">本服务已启用 API 认证</div>
-            <div class="font-body-sm text-body-sm" style="color:#8127cf">调用 <code class="font-code-sm">/api</code> 端点需在请求头携带 <code class="font-code-sm">Authorization: Bearer &lt;token&gt;</code></div>
+        <h2 class="font-headline-md text-headline-md text-on-surface mb-md flex items-center gap-sm">
+            <span class="material-symbols-outlined text-secondary" aria-hidden="true">smart_toy</span>
+            给 AI / Agent 用？
+        </h2>
+        <p class="font-body-md text-body-md text-on-surface-variant mb-lg">
+            把这个链接直接粘贴给 Claude / GPT 等 Agent，它就能自主搜索函数、查参数、调 SAP：
+        </p>
+        <div class="flex items-center gap-sm bg-surface p-sm rounded-lg border border-outline-variant/40 mb-sm">
+            <code id="agent-link" class="font-code-md text-code-md text-primary flex-grow select-all">{{AGENTS_URL}}</code>
+            <button onclick="copyLink(this)" class="px-md py-xs bg-primary text-on-primary rounded-lg hover:bg-primary-container transition-colors font-body-sm text-body-sm flex items-center gap-xs">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span> 复制
+            </button>
         </div>
+        <p class="font-body-sm text-body-sm text-on-surface-variant italic">
+            Agent 读取这份文档后，就知道有哪些端点、怎么调、操作流程
+        </p>
     </div>
 
-    <div class="bento-grid">
-
-        <!-- Agent Card -->
-        <div id="agent" class="bento-card col-span-12 md:col-span-8 relative overflow-hidden">
-            <div class="absolute top-0 right-0 p-lg opacity-10 pointer-events-none">
-                <span class="material-symbols-outlined text-[120px]" aria-hidden="true">robot_2</span>
-            </div>
-            <h2 class="font-headline-md text-headline-md text-on-surface mb-md flex items-center gap-sm">
-                <span class="material-symbols-outlined text-secondary" aria-hidden="true">smart_toy</span>
-                给 AI / Agent 用？
-            </h2>
-            <p class="font-body-md text-body-md text-on-surface-variant mb-lg">
-                把这个链接直接粘贴给 Claude / GPT 等 Agent，它就能自主搜索函数、查参数、调 SAP：
-            </p>
-            <div class="flex items-center gap-sm bg-surface p-sm rounded-lg border border-outline-variant/40 mb-sm">
-                <code id="agent-link" class="font-code-md text-code-md text-primary flex-grow select-all">{{AGENTS_URL}}</code>
-                <button onclick="copyLink(this)" class="px-md py-xs bg-primary text-on-primary rounded-lg hover:bg-primary-container transition-colors font-body-sm text-body-sm flex items-center gap-xs">
-                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span> 复制
-                </button>
-            </div>
-            <p class="font-body-sm text-body-sm text-on-surface-variant italic">
-                Agent 读取这份文档后，就知道有哪些端点、怎么调、操作流程
-            </p>
-        </div>
-
-        <!-- Connectivity Test -->
-        <div class="bento-card col-span-12 md:col-span-4">
-            <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
-                <span class="material-symbols-outlined text-primary" aria-hidden="true">terminal</span>
-                连通测试
-            </h3>
-            <div class="rounded-lg p-md overflow-x-auto" style="background:#191c1e">
+    <!-- Connectivity Test -->
+    <div class="bento-card col-span-12 md:col-span-4">
+        <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
+            <span class="material-symbols-outlined text-primary" aria-hidden="true">terminal</span>
+            连通测试
+        </h3>
+        <div class="rounded-lg p-md overflow-x-auto" style="background:#191c1e">
 <pre class="font-code-sm text-code-sm whitespace-pre-wrap" style="color:#e6edf3"><code>curl -X POST {{BASE_URL}}/api/rfc \
   -H "Content-Type: application/json" \
   -d '{"func_name":"STFC_CONNECTION","inputs":{"REQUTEXT":"hi"},"string_outputs":{"ECHOTEXT":255,"RESPTEXT":255}}'</code></pre>
+        </div>
+        <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
+            返回 ECHOTEXT 回显输入、RESPTEXT 带 SAP 系统信息
+        </p>
+    </div>
+
+    <!-- AI Metadata API -->
+    <div id="endpoints" class="bento-card col-span-12 md:col-span-6">
+        <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
+            <span class="material-symbols-outlined text-secondary" aria-hidden="true">memory</span>
+            面向 AI 的元数据 API
+        </h3>
+        <ul class="space-y-sm">
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/version</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">自描述（能力开关 + SAP 版本）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查函数接口</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/search</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">搜索函数模块</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/doc</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查函数文档</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/source</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读函数源码</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/programs/{name}/source</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读程序源码</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/table/read</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读透明表数据</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/ddic/type/{name}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查 DDIC 结构</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/ddic/field/{table}/{field}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查字段语义</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">列 ABAP 短转储</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps/grouped</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">什么在反复失败</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps/{key}/detail</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">转储调用栈/出错行</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-put w-16 text-center">PUT</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/source</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">写源码（锁→写→激活）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/replace</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">AI 式查找替换编辑</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/meta</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">写前探测：存在 / 锁 / 激活态</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/export/package/{devclass}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">包快照 → abapGit 风格 zip</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/import/package/{devclass}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">导入包 zip（两阶段激活）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/search?q=</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">ADT 全对象类型快搜</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/table/osql</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">OpenSQL SELECT 直查（数据预览）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/abap/run</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">临时执行 ABAP 片段（classrun 类）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/tests/aunit</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跑 ABAP Unit 测试（json / junit4 + 覆盖率）</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/atc/run</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跑 ATC 代码检查，findings 结构化返回</span>
+            </li>
+            <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">CRUD</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/cts/requests</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">列举/创建/改名/释放/删除 CTS 传输请求</span>
+            </li>
+        </ul>
+    </div>
+
+    <!-- General / Other APIs -->
+    <div class="col-span-12 md:col-span-6 flex flex-col" style="gap:24px">
+        <!-- General Calling -->
+        <div class="bento-card flex-grow">
+            <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
+                <span class="material-symbols-outlined text-primary" aria-hidden="true">api</span>
+                通用调用
+            </h3>
+            <div class="flex items-center gap-md py-sm">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/rfc</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">通用 RFC 调用</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">ANY</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/adt/{path}</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">ADT REST 透传代理</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/invoke</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">类型化调用</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/openapi.json</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">OpenAPI 规范（公开）</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/openapi?functions=A,B</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">按 BAPI 生成类型化规范</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/mcp</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">MCP 工具服务器（JSON-RPC）</span>
+            </div>
+            <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
+                <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                <code class="font-code-sm text-code-sm text-on-surface flex-grow">/docs</code>
+                <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">交互式文档（Redoc）</span>
             </div>
             <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
-                返回 ECHOTEXT 回显输入、RESPTEXT 带 SAP 系统信息
+                支持请求体 <code class="font-code-sm">timeout_secs</code> per-request 覆盖超时
             </p>
         </div>
-
-        <!-- AI Metadata API -->
-        <div id="endpoints" class="bento-card col-span-12 md:col-span-6">
+        <!-- 代码导航、RAP 与远程调试 -->
+        <div class="bento-card">
             <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
-                <span class="material-symbols-outlined text-secondary" aria-hidden="true">memory</span>
-                面向 AI 的元数据 API
+                <span class="material-symbols-outlined text-secondary" aria-hidden="true">account_tree</span>
+                代码导航、RAP 与远程调试
             </h3>
             <ul class="space-y-sm">
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/version</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">自描述（能力开关 + SAP 版本）</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/where-used</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">全对象类型引用查询</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查函数接口</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/outline</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">结构大纲与行号范围</span>
+                </li>
+                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/hierarchy</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">类 / 接口继承树</span>
+                </li>
+                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/context</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">源码 + 依赖 Public API 打包</span>
+                </li>
+                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
+                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/versions</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">源码历史版本列表与读取</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/search</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">搜索函数模块</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/doc</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查函数文档</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/source</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读函数源码</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/programs/{name}/source</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读程序源码</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/grep</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跨对象 / 按包源码搜索</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/table/read</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">读透明表数据</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/ddic/type/{name}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查 DDIC 结构</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/ddic/field/{table}/{field}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">查字段语义</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">列 ABAP 短转储</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps/grouped</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">什么在反复失败</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/dumps/{key}/detail</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">转储调用栈/出错行</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-put w-16 text-center">PUT</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/source</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">写源码（锁→写→激活）</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/activate</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">无状态跨依赖批量激活</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/replace</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">AI 式查找替换编辑</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/meta</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">写前探测：存在 / 锁 / 激活态</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/export/package/{devclass}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">包快照 → abapGit 风格 zip</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/abap/format</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">SAP Pretty-Printer 格式化</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
                     <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/import/package/{devclass}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">导入包 zip（两阶段激活）</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/srvb/{name}/publish</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">RAP 服务绑定发布 · MSAG 消息类</span>
                 </li>
                 <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/search?q=</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">ADT 全对象类型快搜</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/table/osql</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">OpenSQL SELECT 直查（数据预览）</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/abap/run</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">临时执行 ABAP 片段（classrun 类）</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/tests/aunit</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跑 ABAP Unit 测试（json / junit4 + 覆盖率）</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/atc/run</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跑 ATC 代码检查，findings 结构化返回</span>
-                </li>
-                <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">CRUD</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/cts/requests</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">列举/创建/改名/释放/删除 CTS 传输请求</span>
+                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">ANY</span>
+                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/debug/**</code>
+                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">远程调试（断点 / 栈 / 单步）</span>
                 </li>
             </ul>
         </div>
-
-        <!-- General / Other APIs -->
-        <div class="col-span-12 md:col-span-6 flex flex-col" style="gap:24px">
-            <!-- General Calling -->
-            <div class="bento-card flex-grow">
-                <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
-                    <span class="material-symbols-outlined text-primary" aria-hidden="true">api</span>
-                    通用调用
-                </h3>
-                <div class="flex items-center gap-md py-sm">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/rfc</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">通用 RFC 调用</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">ANY</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/adt/{path}</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">ADT REST 透传代理</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/functions/{name}/invoke</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">类型化调用</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/openapi.json</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">OpenAPI 规范（公开）</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/openapi?functions=A,B</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">按 BAPI 生成类型化规范</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/mcp</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">MCP 工具服务器（JSON-RPC）</span>
-                </div>
-                <div class="flex items-center gap-md py-sm border-t border-outline-variant/30">
-                    <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                    <code class="font-code-sm text-code-sm text-on-surface flex-grow">/docs</code>
-                    <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">交互式文档（Redoc）</span>
-                </div>
-                <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
-                    支持请求体 <code class="font-code-sm">timeout_secs</code> per-request 覆盖超时
-                </p>
+        <!-- Other Endpoints -->
+        <div class="bento-card flex-grow">
+            <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
+                <span class="material-symbols-outlined text-outline" aria-hidden="true">list</span>
+                其他端点
+            </h3>
+            <div class="flex flex-wrap gap-sm">
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/</code>
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/agents.md</code>
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/setup</code>
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/health</code>
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/ready</code>
+                <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/metrics</code>
             </div>
-            <!-- 代码导航、RAP 与远程调试 -->
-            <div class="bento-card">
-                <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
-                    <span class="material-symbols-outlined text-secondary" aria-hidden="true">account_tree</span>
-                    代码导航、RAP 与远程调试
-                </h3>
-                <ul class="space-y-sm">
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/where-used</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">全对象类型引用查询</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/outline</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">结构大纲与行号范围</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/hierarchy</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">类 / 接口继承树</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/context</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">源码 + 依赖 Public API 打包</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-get w-16 text-center">GET</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/{type}/{name}/versions</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">源码历史版本列表与读取</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/grep</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">跨对象 / 按包源码搜索</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/activate</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">无状态跨依赖批量激活</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/abap/format</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">SAP Pretty-Printer 格式化</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-post w-16 text-center">POST</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/objects/srvb/{name}/publish</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">RAP 服务绑定发布 · MSAG 消息类</span>
-                    </li>
-                    <li class="flex items-center gap-md py-sm border-b border-outline-variant/30 last:border-0">
-                        <span class="font-code-sm text-code-sm px-sm py-xs rounded method-any w-16 text-center">ANY</span>
-                        <code class="font-code-sm text-code-sm text-on-surface flex-grow">/api/debug/**</code>
-                        <span class="font-body-sm text-body-sm text-on-surface-variant whitespace-nowrap">远程调试（断点 / 栈 / 单步）</span>
-                    </li>
-                </ul>
-            </div>
-            <!-- Other Endpoints -->
-            <div class="bento-card flex-grow">
-                <h3 class="font-headline-sm text-headline-sm text-on-surface mb-md flex items-center gap-sm">
-                    <span class="material-symbols-outlined text-outline" aria-hidden="true">list</span>
-                    其他端点
-                </h3>
-                <div class="flex flex-wrap gap-sm">
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/</code>
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/agents.md</code>
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/setup</code>
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/health</code>
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/ready</code>
-                    <code class="font-code-sm text-code-sm bg-surface-container-high px-sm py-xs rounded text-on-surface border border-outline-variant/40">/metrics</code>
-                </div>
-                <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
-                    /health 为存活探针（不触碰 SAP），/ready 为就绪探针（调 RFC_PING）
-                </p>
-            </div>
+            <p class="font-body-sm text-body-sm text-on-surface-variant italic mt-sm">
+                /health 为存活探针（不触碰 SAP），/ready 为就绪探针（调 RFC_PING）
+            </p>
         </div>
+    </div>
 
-    </div>
-</main>
-
-<!-- Footer -->
-<footer class="w-full py-xl px-margin-mobile md:px-margin-desktop flex flex-col md:flex-row justify-between items-center gap-md bg-surface-bright/60 backdrop-blur-md border-t border-outline-variant/30 mt-auto">
-    <div class="flex gap-lg items-center">
-        <a class="font-code-sm text-code-sm text-on-surface hover:text-primary transition-colors flex items-center gap-xs" href="https://github.com/Jack-Liang/sap-for-agents" target="_blank">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-                <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>
-            </svg>
-            项目源码
-        </a>
-        <a class="font-code-sm text-code-sm text-on-surface-variant hover:text-primary transition-colors" href="https://github.com/Jack-Liang/sap-for-agents/issues" target="_blank">问题反馈</a>
-        <a href="/api/version" title="网关自描述（版本 / 能力开关 / SAP 系统）" class="font-code-sm text-code-sm text-on-surface-variant hover:text-primary transition-colors bg-surface-container-high px-sm py-xs rounded border border-outline-variant/40">v{{VERSION}} · {{COMMIT}}</a>
-        <a href="{{LATEST_URL}}" style="display:{{UPDATE_HINT_VISIBILITY}}" title="GitHub 上有新版本" class="font-code-sm text-code-sm text-primary hover:text-on-surface transition-colors bg-surface-container-high px-sm py-xs rounded border border-outline-variant/40">可更新 v{{LATEST_VERSION}} ↗</a>
-    </div>
-    <div class="font-code-sm text-code-sm text-on-surface-variant">
-        完整文档见 <code class="font-code-sm">README.md</code> / <code class="font-code-sm">AGENTS.md</code>
-    </div>
-</footer>
+</div>
 
 <script>
-// 动态状态指示：探活 /ready（并取 /api/systems 逐系统明细），每 30s 刷新。
-// 三态：就绪（绿）/ 网关已启动但 SAP 连接异常（琥珀色，列出失败系统的
-// connect_error）/ 探针失败（红，网关自身不可达）。
-async function refreshStatus() {
-    const dot = document.getElementById('status-dot');
-    const txt = document.getElementById('status-text');
-    const banner = document.getElementById('conn-banner');
-    if (!dot || !txt) return;
-    const showBanner = (on, title, body) => {
+// 连接降级横幅：订阅外壳状态引擎（sfa:status，detail: {ok, count, systems}）——
+// 探测只有引擎一份，本片段只做呈现。SPA 换页挂载时用 window.__sfaStatus
+// 立即补渲染（引擎 30s 才广播一轮，等不及）。中文界面直接展示后端探测原文。
+(function () {
+    var onStatus = function (e) { renderConnBanner(e.detail || {}); };
+    function renderConnBanner(d) {
+        var banner = document.getElementById('conn-banner');
         if (!banner) return;
-        banner.style.display = on ? '' : 'none';
-        if (on && title) document.getElementById('conn-banner-title').textContent = title;
-        if (on && body !== undefined) document.getElementById('conn-banner-body').innerHTML = body;
-    };
-    try {
-        // /ready（默认系统实时探活）与 /api/systems（60s 探测的全量连接状态）并行取
-        const [r, sys] = await Promise.all([
-            fetch('/ready').then(x => x.ok).catch(() => false),
-            fetch('/api/systems').then(x => x.json()).catch(() => null),
-        ]);
-        const systems = (sys && sys.systems) || [];
-        const bad = systems.filter(s => !s.connected);
-        const ok = systems.filter(s => s.connected);
+        var showBanner = function (on, title, body) {
+            banner.style.display = on ? '' : 'none';
+            if (on && title) document.getElementById('conn-banner-title').textContent = title;
+            if (on && body !== undefined) document.getElementById('conn-banner-body').innerHTML = body;
+        };
+        var systems = d.systems || [];
+        var bad = systems.filter(function (s) { return !s.connected; });
+        var ok = systems.filter(function (s) { return s.connected; });
 
         // 横幅：任何系统未连上（含非默认系统）都显示全量清单——
         // ✓ 已连接（带 Sysid）/ ✗ 失败（带原因），成功与失败一目了然
-        if (sys && sys.count === 0) {
-            dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-            txt.textContent = '尚未配置 SAP 系统';
+        if (d.count === 0) {
             showBanner(true, '尚未配置 SAP 系统', '点击本横幅打开 <span class="underline font-semibold">/setup</span> 进行引导式配置');
             return;
         }
         if (bad.length) {
-            dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-            txt.textContent = r ? '部分系统连接异常' : 'SAP 连接异常';
-            const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+            var esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); };
             // 行内文字统一用横幅的琥珀色系（#8a5300），连接状态只由 ✓/✗ 符号着色——
             // 整行绿字与琥珀警告底色相冲，语义色混用
-            const lines = ok.map(s =>
-                '<div class="truncate"><span style="color:#2e7d32;font-weight:600">✓</span> <span style="color:#8a5300">' + esc(s.name) + (s.default ? '（默认）' : '') +
-                ' — 已连接' + (s.sysid ? '（Sysid: ' + esc(s.sysid) + '）' : '') + '</span></div>'
-            ).concat(bad.map(s => {
-                const err = esc(s.connect_error || '尚未连上');
+            var lines = ok.map(function (s) {
+                return '<div class="truncate"><span style="color:#2e7d32;font-weight:600">✓</span> <span style="color:#8a5300">' + esc(s.name) + (s.default ? '（默认）' : '') +
+                    ' — 已连接' + (s.sysid ? '（Sysid: ' + esc(s.sysid) + '）' : '') + '</span></div>';
+            }).concat(bad.map(function (s) {
+                var err = esc(s.connect_error || '尚未连上');
                 return '<div class="truncate" title="' + err + '"><span style="color:#b3261e;font-weight:600">✗</span> <span style="color:#8a5300">' + esc(s.name) +
                     (s.default ? '（默认）' : '') + ' — ' + err + '</span></div>';
             }));
-            const title = r ? '网关已启动 · 部分 SAP 系统连接异常' : '网关已启动 · SAP 连接异常';
+            var title = d.ok ? '网关已启动 · 部分 SAP 系统连接异常' : '网关已启动 · SAP 连接异常';
             showBanner(true, title, lines.join(''));
             return;
         }
-        if (r) {
-            dot.className = 'w-2 h-2 rounded-full bg-green-500';
-            txt.textContent = '系统就绪';
-            showBanner(false);
-            return;
-        }
-        // /ready 失败但探测说全部已连上（60s 探测滞后）——以实时探活为准
-        dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-        txt.textContent = 'SAP 连接异常';
-        showBanner(true, '网关已启动 · SAP 连接异常', '默认系统暂时无响应——详见 /api/systems');
-    } catch (_) {
-        dot.className = 'w-2 h-2 rounded-full bg-red-500';
-        txt.textContent = '探针失败';
         showBanner(false);
     }
-}
-refreshStatus();
-setInterval(refreshStatus, 30000);
+    document.addEventListener('sfa:status', onStatus);
+    if (window.__sfaStatus) renderConnBanner(window.__sfaStatus);
+    window.SFA_cleanup = function () { document.removeEventListener('sfa:status', onStatus); };
+})();
 
 // 端点计数：以 openapi.json 为准动态注入，文案不再随版本腐化（静态兜底 60+）
-fetch('/openapi.json').then(r => r.json()).then(spec => {
-    const n = spec && spec.paths ? Object.keys(spec.paths).length : 0;
+fetch('/openapi.json').then(function (r) { return r.json(); }).then(function (spec) {
+    var n = spec && spec.paths ? Object.keys(spec.paths).length : 0;
     if (n > 0) {
-        const el = document.getElementById('endpoint-count');
+        var el = document.getElementById('endpoint-count');
         if (el) el.textContent = String(n);
     }
-}).catch(() => {});
+}).catch(function () {});
 
 function copyLink(btn) {
-    const url = document.getElementById('agent-link').textContent.trim();
-    navigator.clipboard.writeText(url).then(function() {
-        const orig = btn.innerHTML;
+    var url = document.getElementById('agent-link').textContent.trim();
+    navigator.clipboard.writeText(url).then(function () {
+        var orig = btn.innerHTML;
         btn.innerHTML = '<span class="material-symbols-outlined text-[16px]" aria-hidden="true">check</span> 已复制';
-        setTimeout(function() { btn.innerHTML = orig; }, 2000);
-    }).catch(function() {
+        setTimeout(function () { btn.innerHTML = orig; }, 2000);
+    }).catch(function () {
         // clipboard API 不可用（如非 HTTPS/localhost），降级选中文本让用户 Cmd+C
-        const range = document.createRange();
+        var range = document.createRange();
         range.selectNode(document.getElementById('agent-link'));
         window.getSelection().removeAllRanges();
         window.getSelection().addRange(range);
@@ -610,6 +466,3 @@ function copyLink(btn) {
     });
 }
 </script>
-
-</body>
-</html>
