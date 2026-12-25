@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a gateway anomaly — reproducible scenario required, sensitive data forbidden
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Redaction is mandatory** — see
+        [docs/ISSUE-GUIDE.md](https://github.com/Jack-Liang/sap-for-agents/blob/main/docs/ISSUE-GUIDE.md)
+        ([中文](https://github.com/Jack-Liang/sap-for-agents/blob/main/docs/ISSUE-GUIDE.zh-CN.md)).
+        Never include credentials, tokens, internal hostnames, usernames or business
+        data — issues are public and permanent.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One anomaly per issue — what happened vs what you expected.
+      placeholder: "GET /api/objects/func/<FM>/meta returns exists:false although the FM exists (verified in SE37)"
+    validations:
+      required: true
+
+  - type: input
+    id: gateway-version
+    attributes:
+      label: Gateway version & commit
+      description: "`GET /api/version` → copy version and commit"
+      placeholder: "1.0.0 / 7c4f968"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: "From `GET /api/systems`: SAP release, platform, adt capability. Add OS/deploy mode. Replace sensitive values with placeholders."
+      placeholder: "SAP on-prem 7.56 (platform onprem, adt true) · auth enabled · linux, systemd"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproducible scenario
+      description: Minimal sequence + verbatim request/response JSON (redacted). Deterministic — reproduces every run.
+      placeholder: |
+        1. GET /api/systems → ok
+        2. GET /api/objects/func/<FM>/meta → {"exists": false}
+        Expected: {"exists": true}
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Redaction checklist (mandatory)
+      options:
+        - label: No passwords, API keys, tokens or secrets (fragments included)
+        - label: Internal hostnames / IPs / sysids replaced with placeholders
+        - label: Usernames replaced
+        - label: Business data / proprietary code removed or truncated
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Optional — what you already tried (admin/reload, gateway version upgrade), related observations.

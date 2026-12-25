@@ -366,3 +366,41 @@ fn where_precheck_handles_escaped_quote_in_literal() {
     )
     .is_ok());
 }
+
+// --- CROSS where-used 通道（v1.0.x）---
+
+#[test]
+fn classify_user_include_real_shapes() {
+    // 真机实测形态（ed1/a4h CROSS INCLUDE 列）
+    let cases = [
+        ("ZSD011", ("PROG", "ZSD011")), // 普通报表
+        (
+            "CL_CMD_QLTY_OVP_PROD_DPC======CM007",
+            ("CLAS", "CL_CMD_QLTY_OVP_PROD_DPC"),
+        ), // 类方法 include
+        (
+            "CL_HRPIQNL_CENTRALCTRLER_IN===CM001",
+            ("CLAS", "CL_HRPIQNL_CENTRALCTRLER_IN"),
+        ), // 长名类 include（===截断填充）同样识别
+        ("SAPLSUSR", ("FUGR", "SUSR")), // 函数组主程序
+        ("LCOM_CATEGORY_APIF10", ("FUGR", "COM_CATEGORY_API")), // 组成员 FM include
+        ("LEHPRC_CP_IM50LU02", ("FUGR", "EHPRC_CP_IM50L")), // 名字含 L 的组
+        ("LSUSRF10", ("FUGR", "SUSR")), // F10 尾缀
+        ("LZSFATOP", ("FUGR", "ZSFA")), // TOP 尾缀 → 组名 ZSFA（真实形态无下划线）
+        ("LBTCHDEF", ("PROG", "LBTCHDEF")), // 尾缀不认识 → 保持原名不乱截
+        ("", ("PROG", "")),             // 空值不炸
+    ];
+    for (inc, (kind, obj)) in cases {
+        let (t, o) = classify_user_include(inc);
+        assert_eq!((t.as_str(), o.as_str()), (kind, obj), "include: {inc}");
+    }
+}
+
+#[test]
+fn group_suffix_strip_never_eats_short_names() {
+    // 剥后剩空/过短一律拒绝（组名保真优先于分类）
+    assert_eq!(strip_group_include_suffix("TOP"), None);
+    assert_eq!(strip_group_include_suffix("F10"), None);
+    assert_eq!(strip_group_include_suffix("AB"), None);
+    assert_eq!(strip_group_include_suffix("XU01"), Some("X".to_string()));
+}

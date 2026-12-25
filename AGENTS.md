@@ -72,7 +72,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | Want to invoke a function **without** filling `func_name` (typed endpoint) | `POST /api/functions/{name}/invoke` |
 | Want a machine-readable OpenAPI spec of this gateway | `GET /openapi.json` (public) |
 | Want a spec with **typed operations per BAPI** (params/types/fields expanded) | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
-| Want to know **who calls a function** before editing it (where-used) | `GET /api/functions/{name}/where-used` |
+| Want to know **who calls a function** before editing it (where-used; CROSS usage-index channel, falls back to the RFC environment engine — response `channel` says which) | `GET /api/functions/{name}/where-used` |
 | You are an MCP client (Claude etc.) — mount the gateway as an MCP tool server | `POST /mcp` (Streamable HTTP, stateless; protocol 2025-03-26/2025-06-18, structured tool output on the latter) |
 | Want to know **who uses ANY object** (class / intf / prog / table / stru / CDS / func) | `GET /api/objects/{type}/{name}/where-used` |
 | Want an object's **structural outline** (methods / types / line ranges, without full source) | `GET /api/objects/{type}/{name}/outline` |
@@ -481,7 +481,7 @@ curl http://127.0.0.1:3000/api/dumps/20260824012009%20a4h/detail
 
 Edit functions / classes / programs / interfaces / includes / function groups / CDS views. The gateway runs the full ADT write sequence — **establish stateful session → LOCK → PUT source → UNLOCK → activate** — inside one HTTP request; the lock handle never crosses requests (ADT locks are bound to the ABAP session, so a cross-request handle is dead on arrival).
 
-`{type}` is one of `prog` (program/report), `incl` (include), `class`, `intf` (interface), `func` (function module; the group is resolved automatically via RFC search, or pass `"group"` explicitly), `fugr` (function group), `cds` (CDS/DDLS view; source = DDL text), `dcl` (CDS Access Control; source = DCL text), `bdef` (RAP Behavior Definition; source = BDL text), `srvd` (RAP Service Definition; source = SRVD text), `srvb` (RAP Service Binding — metadata-only; create with `service_definition`, optional `binding_type`/`binding_version`/`binding_category`, then `POST`/`DELETE /api/objects/srvb/{name}/publish`), `msag` (Message Class — structured entries via `GET`/`PUT /api/objects/msag/{name}/messages`, or initial `messages[]` on create), `tabl` (DDIC transparent table; source = `define table` DDL) / `stru` (DDIC structure; source = `define structure` DDL) — both lock-free, see the note below, `package` (create/delete only — packages have no source).
+`{type}` is one of `prog` (program/report), `incl` (include), `class`, `intf` (interface), `func` (function module; the group is resolved automatically — RFC search first, ENLFDIR fallback for non-remote FMs — or pass `"group"` explicitly), `fugr` (function group), `cds` (CDS/DDLS view; source = DDL text), `dcl` (CDS Access Control; source = DCL text), `bdef` (RAP Behavior Definition; source = BDL text), `srvd` (RAP Service Definition; source = SRVD text), `srvb` (RAP Service Binding — metadata-only; create with `service_definition`, optional `binding_type`/`binding_version`/`binding_category`, then `POST`/`DELETE /api/objects/srvb/{name}/publish`), `msag` (Message Class — structured entries via `GET`/`PUT /api/objects/msag/{name}/messages`, or initial `messages[]` on create), `tabl` (DDIC transparent table; source = `define table` DDL) / `stru` (DDIC structure; source = `define structure` DDL) — both lock-free, see the note below, `package` (create/delete only — packages have no source).
 
 ```bash
 # AI-style editing (recommended): unique find-and-replace + activate
@@ -607,7 +607,7 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 - `lock_probe_degraded` — `true` when the lock probe could not run (session-creation rejection under ICM pressure etc.): `locked` answers `null`, `lock_message` carries the reason, and every stateless field (`exists`/`active`/`changed_by`/…) is still fully populated — the endpoint answers 200 instead of failing wholesale. The lock probe is the ONLY field that needs a stateful session; this is the "visible gap, not silent" discipline applied to the meta surface.
 - `active` — `true` when no pending inactive version exists. Primary source is the ADT object node itself (`adtcore:version`, `active_check:"adt"` — one GET with the existence probe, A4H-verified semantics: write-without-activate → `"inactive"`); when the attribute is absent, falls back to `REPOSRC` (`active_check:"reposrc"`, prog/incl/fugr); anything else returns `null` + `active_check:"unsupported_type"`. This is the read-side answer to "did my last activation fail?" (writes already carry `activated.success`).
 - `changed_by`/`changed_on` — last modifier from the ADT object node (`adtcore:changedBy/changedAt`, all types — including func, whose REPOSRC mapping is pooled-table-unreachable); falls back to `REPOSRC` for prog/incl/fugr when the attribute is absent. `author`/`created_on` — TADIR creation info, available for every type. `*_via` fields say which channel answered (`adt` / `reposrc` / `tadir` / `none`).
-- func: pass `?group=` to skip group resolution; a failed resolution answers `exists:false` (the FM can't be found) instead of an error.
+- func: group resolution = RFC search (which lists remote-callable FMs only — SAP's semantic boundary, not a defect) with an ENLFDIR fallback (`v1.0.x`), so `exists` is accurate for **non-remote** FMs too; pass `?group=` to skip resolution entirely.
 
 
 **Single-object export** (v0.26) — snapshot ONE object as an abapGit file set, without dragging the whole package. The artifact is the accuracy contract: abapGit XML carries metadata + source, so edits happen on top of it and imports go back from it:
@@ -1227,3 +1227,46 @@ curl http://127.0.0.1:3000/api/version
 - When SAP is unreachable, `sap` is `null` and `sap_error` carries the reason — the endpoint still returns 200. Same resilience for `latest` (background, cached).
 - `sap.release` is the kernel/Basis level (e.g. `816`); it does **not** distinguish ECC vs S/4HANA. To detect S/4, check the `CVERS` table for the `S4CORE` component via `POST /api/table/read`.
 - MCP clients get the same payload from the `get_gateway_info` tool.
+
+## Found an anomaly? File an issue (you + your agent, together)
+
+Your AI agent is usually the **first to notice** something is off — an empty
+result that shouldn't be, a misleading error code, a silently degraded
+capability. Turn that observation into a GitHub issue — **with a reproducible
+scenario and without any sensitive data**. Full guide: [docs/ISSUE-GUIDE.md](./docs/ISSUE-GUIDE.md)
+(Chinese: [docs/ISSUE-GUIDE.zh-CN.md](./docs/ISSUE-GUIDE.zh-CN.md)).
+
+**The agent's duty** (what to do when you hit something suspicious):
+
+1. **Reproduce it deterministically** — run the same request twice; a one-off
+   is not an issue (network blips happen).
+2. **Rule out the known self-heal first**: stale signature/behavior →
+   `POST /api/admin/reload` (and check `GET /api/systems` for
+   `quarantined`/`needs_reauth`).
+3. **Collect the evidence block**: `GET /api/version` (gateway version +
+   commit), `GET /api/systems` (SAP release / platform / capabilities), then
+   the failing request and its full response.
+4. **Redact** (mandatory, see below) — and tell the human exactly what you replaced.
+5. **Draft the issue body** in the report structure below and ask the human to
+   review & file. File with `gh issue create` **only when the human explicitly
+   authorizes it** — submitting is an outward-facing action.
+
+**Redaction rules — never leave the machine:**
+
+- passwords, API keys, Bearer tokens, SSO2 tickets, OAuth secrets — not even fragments;
+- internal hostnames / IPs / sysids → `<ashost>` / `<sysid>` placeholders;
+- usernames (they are employee identifiers) → `<user>`;
+- business data (table rows, customer numbers, proprietary code bodies) → truncate with `<redacted: n rows>` or rename the object.
+
+**Safe and essential — always keep:** endpoint paths, gateway error `key`s,
+HTTP status codes, SAP release numbers, parameter names, SAP-delivered object
+names (e.g. `BAPI_TRANSACTION_COMMIT`), and your request/response JSON after
+redaction. Note: `GET /api/adt/**` passes SAP's XML through **verbatim** — it
+can embed internal URLs; scan before pasting.
+
+```bash
+# Evidence block to paste into the issue (after redaction)
+curl http://127.0.0.1:3000/api/version
+curl http://127.0.0.1:3000/api/systems
+# then the minimal failing repro: request + verbatim response
+```

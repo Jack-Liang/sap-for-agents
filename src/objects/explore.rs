@@ -8,11 +8,100 @@
 //!
 //! 契约来源：sapcli `sap/adt/search.py` + `sap/adt/datapreview.py`（含单测 fixture）。
 
+use crate::adt::AdtEndpoint;
 use crate::error::RfcError;
 use crate::objects::{adt_exception_error, walk_xml};
 use crate::systems::Sap;
 use axum::response::IntoResponse;
 use serde::Serialize;
+
+// ========================================================================
+// 内部数据预览通道（产品特性专用，v1.0.x）
+// ========================================================================
+
+/// 内部固定 SQL 的数据预览读（产品特性专用：where-used 的 CROSS 索引读、
+/// func 组解析的 ENLFDIR 兜底）。**不走** `/api/table/osql` 的自由 SQL
+/// 策略护栏——那道门针对的是 agent 发起的自由查询（`allow_free_sql` 默认关）；
+/// 这里的语句是网关自己的产品行为，SQL 固定、对象名经 `sql_quote_lit`
+/// 转义，表名单护栏放行会破坏这些特性本身。
+pub(crate) async fn internal_osql_rows(
+    adt: &AdtEndpoint,
+    sql: &str,
+    rows: usize,
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, RfcError> {
+    let rows_s = rows.to_string();
+    let query: [(&str, &str); 2] = [("rowNumber", &rows_s), ("dataAging", "true")];
+    let resp = adt
+        .request_raw(
+            axum::http::Method::POST,
+            "datapreview/freestyle",
+            &query,
+            Some(sql.as_bytes()),
+            Some("text/plain"),
+            "application/xml, application/vnd.sap.adt.datapreview.table.v1+xml",
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    let body_xml = String::from_utf8_lossy(&resp.body).to_string();
+    if !(200..300).contains(&resp.status) {
+        return Err(adt_err(resp.status, &body_xml, "OpenSQL 查询失败"));
+    }
+    Ok(parse_osql_table(&body_xml).1)
+}
+
+/// 数据预览响应 XML → (列, 行)（列式 metadata/data 流 → 行对象的数组）。
+/// 空表（无行）时行为列名仍在、行为空 Vec。
+fn parse_osql_table(
+    body_xml: &str,
+) -> (
+    Vec<OsqlColumn>,
+    Vec<serde_json::Map<String, serde_json::Value>>,
+) {
+    // 列式 XML：columns/metadata(name) 按序出现，data 子元素按序跟随本列
+    let mut columns: Vec<OsqlColumn> = Vec::new();
+    let mut values: Vec<Vec<String>> = Vec::new();
+    let mut current: Option<usize> = None;
+    for e in walk_xml(body_xml) {
+        match e.name.as_str() {
+            "metadata" => {
+                columns.push(OsqlColumn {
+                    name: e.attr("name").unwrap_or("").to_string(),
+                    typ: e.attr("type").filter(|s| !s.is_empty()).map(str::to_string),
+                });
+                values.push(Vec::new());
+                current = Some(values.len() - 1);
+            }
+            "data" if current.is_some() => {
+                if let Some(ci) = current {
+                    values[ci].push(e.text.trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    // 列 → 行
+    let nrows = values.first().map(Vec::len).unwrap_or(0);
+    let mut rows_json: Vec<serde_json::Map<String, serde_json::Value>> = Vec::with_capacity(nrows);
+    for i in 0..nrows {
+        let mut m = serde_json::Map::new();
+        for (c, col) in columns.iter().enumerate() {
+            m.insert(
+                col.name.clone(),
+                serde_json::Value::String(values[c].get(i).cloned().unwrap_or_default()),
+            );
+        }
+        rows_json.push(m);
+    }
+    (columns, rows_json)
+}
+
+/// OpenSQL 字面量单引号转义（内部固定 SQL 只拼对象名——防御性转义，
+/// 不依赖上层校验的完备性）。
+pub(crate) fn sql_quote_lit(s: &str) -> String {
+    s.replace('\'', "''")
+}
 
 // ========================================================================
 // 路由
@@ -239,46 +328,16 @@ pub async fn table_osql_handler(
         return Err(adt_err(resp.status, &body_xml, "OpenSQL 查询失败"));
     }
 
-    // 列式 XML：columns/metadata(name) 按序出现，data 子元素按序跟随本列
-    let mut columns: Vec<OsqlColumn> = Vec::new();
-    let mut values: Vec<Vec<String>> = Vec::new();
-    let mut current: Option<usize> = None;
+    // 列式 XML → 行（totalRows 单独取：响应可能被 rowNumber 截断，
+    // total_rows 仍如实报告服务端总数）
     let mut total_rows: Option<usize> = None;
     for e in walk_xml(&body_xml) {
-        match e.name.as_str() {
-            "totalRows" => {
-                total_rows = e.text.trim().parse().ok();
-            }
-            "metadata" => {
-                columns.push(OsqlColumn {
-                    name: e.attr("name").unwrap_or("").to_string(),
-                    typ: e.attr("type").filter(|s| !s.is_empty()).map(str::to_string),
-                });
-                values.push(Vec::new());
-                current = Some(values.len() - 1);
-            }
-            "data" if current.is_some() => {
-                if let Some(ci) = current {
-                    values[ci].push(e.text.trim().to_string());
-                }
-            }
-            _ => {}
+        if e.name == "totalRows" {
+            total_rows = e.text.trim().parse().ok();
         }
     }
-
-    // 列 → 行；空表（无行）时 rows 为空数组
-    let nrows = values.first().map(Vec::len).unwrap_or(0);
-    let mut rows_json: Vec<serde_json::Map<String, serde_json::Value>> = Vec::with_capacity(nrows);
-    for i in 0..nrows {
-        let mut m = serde_json::Map::new();
-        for (c, col) in columns.iter().enumerate() {
-            m.insert(
-                col.name.clone(),
-                serde_json::Value::String(values[c].get(i).cloned().unwrap_or_default()),
-            );
-        }
-        rows_json.push(m);
-    }
+    let (columns, rows_json) = parse_osql_table(&body_xml);
+    let nrows = rows_json.len();
 
     Ok(axum::Json(serde_json::json!({
         "columns": columns,
@@ -332,4 +391,60 @@ fn truncate_body_multibyte_safe() {
     let t = truncate_body(&body); // 修复前此处 panic
     assert!(t.len() <= 303);
     assert!(t.ends_with('…'));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_quote_lit_doubles_quotes() {
+        assert_eq!(sql_quote_lit("ZFOO"), "ZFOO");
+        assert_eq!(sql_quote_lit("O'BRIEN"), "O''BRIEN");
+        assert_eq!(sql_quote_lit("''"), "''''");
+    }
+
+    #[test]
+    fn parse_osql_table_keeps_columns_on_empty_result() {
+        // 空表：metadata 列名仍在（含 type 标注），行为空
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<RESPONSE>
+  <column><metadata name="AREA" type="CHAR"/></column>
+  <column><metadata name="FUNCNAME" type="CHAR"/></column>
+</RESPONSE>"#;
+        let (cols, rows) = parse_osql_table(xml);
+        assert_eq!(cols.len(), 2);
+        assert_eq!(cols[0].name, "AREA");
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn parse_osql_table_assembles_rows_column_wise() {
+        // 列式流：每列一组 <column><metadata/><data*/></column>，
+        // metadata 将写入指针切换到本列
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<RESPONSE>
+  <column>
+    <metadata name="TYPE"/>
+    <data>F</data><data>F</data>
+  </column>
+  <column>
+    <metadata name="NAME"/>
+    <data>BAPI_TRANSACTION_COMMIT</data><data>BAPI_TRANSACTION_COMMIT</data>
+  </column>
+  <column>
+    <metadata name="INCLUDE"/>
+    <data>ZSD011</data><data>LUSRF10</data>
+  </column>
+  <totalRows>2</totalRows>
+</RESPONSE>"#;
+        let (cols, rows) = parse_osql_table(xml);
+        assert_eq!(
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["TYPE", "NAME", "INCLUDE"]
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["INCLUDE"], "ZSD011");
+        assert_eq!(rows[1]["NAME"], "BAPI_TRANSACTION_COMMIT");
+    }
 }

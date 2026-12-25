@@ -122,7 +122,14 @@ pub(crate) fn validate_object_name(name: &str) -> Result<(), RfcError> {
     Ok(())
 }
 
-/// 函数对象的组名解析：显式给出优先，否则经 RFC_FUNCTION_SEARCH 反解。
+/// 函数对象的组名解析：显式给出优先，否则经 RFC_FUNCTION_SEARCH 反解；
+/// 搜索不命中时以 ENLFDIR 兜底（v1.0.x）。
+///
+/// RFC_FUNCTION_SEARCH **只列 remote-callable FM**（语义边界，实证：标准非
+/// remote 的 REUSE_ALV_GRID_DISPLAY 也搜不到）——普通业务 FM / 未 RFC 化的
+/// 壳函数不在结果里，组解析误答 FUNCTION_GROUP_NOT_FOUND，meta 随之对存在
+/// 的函数误报 `exists:false`。ENLFDIR 的 FM→AREA 映射对所有 FM 可见（池化
+/// 表，RFC_READ_TABLE 拒读，走 ADT 数据预览通道）。
 pub(crate) async fn resolve_group_if_needed(
     sys: &Arc<SystemHandle>,
     obj_type: crate::objects::ObjectType,
@@ -138,10 +145,39 @@ pub(crate) async fn resolve_group_if_needed(
     }
     let lookup = name.to_string();
     let rg_sys = Arc::clone(sys);
-    run_blocking(Arc::clone(sys), move |conn| {
+    match run_blocking(Arc::clone(sys), move |conn| {
         crate::discovery::resolve_function_group(&rg_sys.meta, conn, &lookup)
     })
     .await
+    {
+        Ok(g) => Ok(g),
+        Err(rfc_err) => {
+            // 兜底失败时回原错误（两层失败都如实可见，不吞第一层语义）
+            enlfdir_group_fallback(sys, name).await.map_err(|_| rfc_err)
+        }
+    }
+}
+
+/// ENLFDIR 兜底：`select area from enlfdir where funcname = '<FM>'` → 组名。
+async fn enlfdir_group_fallback(sys: &Arc<SystemHandle>, name: &str) -> Result<String, RfcError> {
+    let adt = sys.adt.as_ref().ok_or_else(crate::adt::adt_disabled)?;
+    let upper = name.trim().to_uppercase();
+    let sql = format!(
+        "select area from enlfdir where funcname = '{}'",
+        crate::explore::sql_quote_lit(&upper)
+    );
+    let rows = crate::explore::internal_osql_rows(adt, &sql, 2).await?;
+    rows.first()
+        .and_then(|m| m.get("AREA"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RfcError {
+            code: -1,
+            status: 404,
+            message: format!("ENLFDIR 中无函数 {name} 的组登记（对象不存在）"),
+            key: "FUNCTION_GROUP_NOT_FOUND".into(),
+        })
 }
 
 /// PUT /api/objects/{type}/{name}/source 的请求体。

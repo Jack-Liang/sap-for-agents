@@ -212,10 +212,14 @@ pub(crate) async fn function_route_dispatcher(
         .into_response()
 }
 
-/// ⑮ GET /api/functions/:name/where-used —— 查函数被谁使用（环境/使用索引）。
+/// ⑮ GET /api/functions/:name/where-used —— 查函数被谁使用（CROSS 使用索引）。
 ///
-/// 基于 REPOSITORY_ENVIRONMENT_SET_RFC；结果依赖 SAP 端使用索引（WBCROSSGT）。
-/// 索引未建立的系统（ABAP Cloud Trial 等）返回空列表并附 note 说明——不是错误。
+/// 主通道：经典 **CROSS 表**（TYPE='F'，SE37 where-used 的数据源之一，
+/// 企业系统常年维护，对 remote 与否无要求；ADT 数据预览通道读）。ADT 不可用
+/// 或读取失败时回退 REPOSITORY_ENVIRONMENT_SET_RFC 环境引擎——注意那是
+/// **出向**环境（"对象用了谁"），对 FUNC 目标多数系统返回空；响应带
+/// `channel` 字段标注实际通道（`cross_osql` / `rfc_environment`）。
+/// 空结果附 note（真无调用方 / 索引未覆盖），不是错误。
 pub(crate) async fn function_where_used_handler(
     sap: Sap,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -225,21 +229,43 @@ pub(crate) async fn function_where_used_handler(
     let max = q.max.unwrap_or(200).min(2000);
     let resp_name = name.clone();
     let wu_sys = sap.arc();
-    let usages = run_blocking(Arc::clone(&wu_sys), move |conn| {
-        crate::discovery::read_where_used(&wu_sys.meta, conn, &name, max)
-    })
-    .await?;
+    let (usages, channel) = match sap.adt.as_ref() {
+        Some(adt) => match crate::discovery::read_where_used_cross(adt, &resp_name, max).await {
+            Ok(rows) => (rows, "cross_osql"),
+            Err(_) => (rfc_where_used(&wu_sys, &name, max).await, "rfc_environment"),
+        },
+        None => (rfc_where_used(&wu_sys, &name, max).await, "rfc_environment"),
+    };
     let mut body = serde_json::json!({
         "name": resp_name,
         "count": usages.len(),
         "usages": usages,
+        "channel": channel,
     });
     if usages.is_empty() {
-        body["note"] = serde_json::json!(
-            "No usages found. Either truly unused, or the SAP usage index (WBCROSSGT) is not built on this system — common on ABAP trial/cloud systems; on-prem systems with SE80/SE37 where-used working will return real rows."
-        );
+        body["note"] = serde_json::json!(match channel {
+            "cross_osql" =>
+                "No entries in the CROSS usage index for this function. Either truly unused, or the usage index has not been rebuilt to cover it. Fall back to POST /api/objects/grep (full-text search) for caller hunting.",
+            _ =>
+                "No usages found. Either truly unused, or the RFC environment engine does not answer inbound usage for functions on this system (it reports outbound environments). The CROSS channel was unavailable — check adt capability.",
+        });
     }
     Ok(Json(body))
+}
+
+/// 回退通道：REPOSITORY_ENVIRONMENT_SET_RFC 环境引擎（阻塞 RFC 调用壳）。
+async fn rfc_where_used(
+    sys: &Arc<SystemHandle>,
+    name: &str,
+    max: usize,
+) -> Vec<crate::discovery::WhereUsedEntry> {
+    let wu_sys = Arc::clone(sys);
+    let lookup = name.to_string();
+    run_blocking(Arc::clone(&wu_sys), move |conn| {
+        crate::discovery::read_where_used(&wu_sys.meta, conn, &lookup, max)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// ① GET /api/functions/:name —— 查函数完整接口（参数/类型/方向/嵌套字段）

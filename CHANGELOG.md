@@ -1,3 +1,9 @@
+## [未发布]
+
+- **func 组解析 ENLFDIR 兜底（修复 meta 对存在函数误报 exists:false）**：meta/source 等对象端点对 func 的组自动反解此前只走 `RFC_FUNCTION_SEARCH`，而它**只列 remote-callable FM**（SAP 语义边界——标准非 remote 的 `REUSE_ALV_GRID_DISPLAY` 同样搜不到）。普通业务 FM / 写到一半的壳函数因此反解失败，meta 对实际存在的对象误答 `exists:false`（真机复现：ENLFDIR 有登记、ADT 说 already exists、meta 说 exists:false）。现在 RFC 搜索不命中时自动落 ENLFDIR 的 FM→AREA 映射（池化表，走 ADT 数据预览通道读，5 系统全通）——`exists` 对**全部 FM** 准确；兜底也失败才回原错误，`?group=` 显式传参依旧完全跳过反解。伴随单测锁反解行为。
+- **函数 where-used 主通道改 CROSS 使用索引（修复恒 0 的根因）**：`GET /api/functions/{name}/where-used` 此前走 `REPOSITORY_ENVIRONMENT_SET_RFC`——真机复盘（5 系统）证实那是**出向**环境引擎（"对象用了谁"），回答不了入向"谁用了它"，FUNC 目标全系统恒 0；ADT usageReferences 只在新版系统可用（企业系统 404）；RS_EU_CROSSREF 对话框引擎在 no-dialog RFC 模式下不可靠。主通道改为经典 **CROSS 表**（TYPE='F'，SE37 where-used 的数据源之一，企业系统常年维护——实测 ed1/s5/888q/a4h 对 `BAPI_TRANSACTION_COMMIT` 均有真实调用方），仍走 ADT 数据预览通道（池化表 RFC_READ_TABLE 拒读）；ADT 不可用或读取失败回退原 RFC 环境引擎。响应新增 `channel` 字段（`cross_osql` / `rfc_environment`），条目可选附 `index_user`/`index_date`（索引刷新者/日期）；调用方 include 归类为 PROG/CLAS/FUGR（best-effort，原始 include 始终在 `enclosing_object`）。MCP `where_used` 工具同款双通道。
+- **异常上报指引 + issue 模板**：AI 是异常的第一发现人——新增 `docs/ISSUE-GUIDE.zh-CN.md` / `docs/ISSUE-GUIDE.md`（人和 AI 的共同指引：确定性复现 → 自愈项排除 → 证据块 → 强制脱敏 → 人类复核后提交）与 GitHub issue 表单（`.github/ISSUE_TEMPLATE/bug_report.yml`：版本/commit、环境、可复现场景必填 + 脱敏复核清单必勾）。AGENTS.md 双语新增「发现异常？提交 issue」节：agent 的取证与脱敏职责、永不外传的数据类别（凭据/内部拓扑/人员标识/业务数据）、安全且必要的证据清单。
+
 ## [v1.0.0](https://github.com/Jack-Liang/sap-for-agents/releases/tag/v1.0.0) — 首个正式版：描述门禁 + 安全加固 + 审计降噪 + UI 体系化 + 全面对标 abap-adt-mcp（2026-12-24）
 
 **⚠️ 行为变化（升级前必读）**：写入端点新增**描述门禁**——$TMP 之外建对象必须带 `description`（照抄对象名的懒描述被拒），tabl/stru/cds 的 DDL 必须带 `@EndUserText.label`，类/接口 public 区方法声明必须带 ABAP Doc 短文本；此前能成功的写入现在会收到 `400 CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED`（均带自愈 hint）。`$TMP` 本地对象、`SAP_READ_ONLY` 部署与 import/restore 路径不受影响。语义分析类代理此前建的无描述存量对象，编辑时会被要求"边修边补"。审计新增 `SAP_AUDIT_EXCLUDE`（部署者显式排除观察者噪音路径）。

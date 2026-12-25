@@ -72,7 +72,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | 想调用函数但**免填** `func_name`（类型化端点） | `POST /api/functions/{name}/invoke` |
 | 想要本网关的机器可读 OpenAPI 规范 | `GET /openapi.json`（公开免鉴权） |
 | 想要**按 BAPI 生成类型化 operation** 的规范（参数/类型/字段全展开） | `GET /api/openapi?functions=BAPI_X,BAPI_Y` |
-| 改函数前想知道**谁在调用它**（where-used 引用查询） | `GET /api/functions/{name}/where-used` |
+| 改函数前想知道**谁在调用它**（where-used 引用查询；主通道 CROSS 使用索引，回退 RFC 环境引擎——响应 `channel` 标明） | `GET /api/functions/{name}/where-used` |
 | 你是 MCP 客户端（Claude 等）——把网关挂载为 MCP 工具服务器 | `POST /mcp`（Streamable HTTP 无状态；协议 2025-03-26/2025-06-18，后者带结构化工具输出） |
 | 想知道**任意对象被谁引用**（class / intf / prog / tabl / stru / cds / func，ADT where-used） | `GET /api/objects/{type}/{name}/where-used` |
 | 想看对象**结构大纲**（方法/类型/起止行号，免拉整文件） | `GET /api/objects/{type}/{name}/outline` |
@@ -474,7 +474,7 @@ curl http://127.0.0.1:3000/api/dumps/20260824012009%20a4h/detail
 
 修改函数 / 类 / 程序 / 接口 / include / 函数组 / CDS 视图。网关在一次 HTTP 请求内跑完 ADT 写序列：**建立 stateful 会话 → LOCK → PUT 源码 → UNLOCK → 激活**；lockHandle 绝不跨请求（ADT 锁绑定 ABAP 会话，跨请求的柄必然失效）。
 
-`{type}` 取 `prog`（程序/报表）、`incl`（include）、`class`、`intf`（接口）、`func`（函数模块，组名自动经 RFC 搜索反解，也可显式传 `"group"`）、`fugr`（函数组）、`cds`（CDS/DDLS 视图，source 即 DDL 文本）、`dcl`（CDS 访问控制，source 为 DCL 文本）、`bdef`（RAP 行为定义，source 为 BDL 文本）、`srvd`（RAP 服务定义，source 为 SRVD 文本）、`srvb`（RAP 服务绑定——无源码元数据对象，创建时传 `service_definition` 与可选 `binding_type`/`binding_version`/`binding_category`，再用 `POST`/`DELETE /api/objects/srvb/{name}/publish` 发布/取消发布）、`msag`（消息类——通过 `GET`/`PUT /api/objects/msag/{name}/messages` 结构化读写，也可在创建时直接附 `messages[]`）、`tabl`（DDIC 透明表，source 为 `define table` DDL）/ `stru`（DDIC 结构，source 为 `define structure` DDL）——两者均无锁，见下方说明、`package`（仅创建/删除——包没有源码）。
+`{type}` 取 `prog`（程序/报表）、`incl`（include）、`class`、`intf`（接口）、`func`（函数模块，组名自动反解——先 RFC 搜索，ENLFDIR 兆底覆盖非 remote 的 FM，也可显式传 `"group"`）、`fugr`（函数组）、`cds`（CDS/DDLS 视图，source 即 DDL 文本）、`dcl`（CDS 访问控制，source 为 DCL 文本）、`bdef`（RAP 行为定义，source 为 BDL 文本）、`srvd`（RAP 服务定义，source 为 SRVD 文本）、`srvb`（RAP 服务绑定——无源码元数据对象，创建时传 `service_definition` 与可选 `binding_type`/`binding_version`/`binding_category`，再用 `POST`/`DELETE /api/objects/srvb/{name}/publish` 发布/取消发布）、`msag`（消息类——通过 `GET`/`PUT /api/objects/msag/{name}/messages` 结构化读写，也可在创建时直接附 `messages[]`）、`tabl`（DDIC 透明表，source 为 `define table` DDL）/ `stru`（DDIC 结构，source 为 `define structure` DDL）——两者均无锁，见下方说明、`package`（仅创建/删除——包没有源码）。
 
 ```bash
 # AI 式编辑（推荐）：唯一匹配查找替换 + 激活
@@ -599,7 +599,7 @@ curl 'http://127.0.0.1:3000/api/objects/prog/ZFOO/meta'
 - `lock_probe_degraded`——`true` 表示锁探测未能执行（ICM 压力下会话创建被拒等）：`locked` 返回 `null`、`lock_message` 带原因，而全部 stateless 字段（`exists`/`active`/`changed_by`/…）照常完整返回——端点答 200 而非整体失败。锁探测是唯一需要 stateful 会话的字段；这是「缺口可见不静默」纪律在 meta 面的应用。
 - `active`——`true` 表示无待激活的未激活版本。主判据是 ADT 对象节点自身（`adtcore:version`，`active_check:"adt"`——与存在性同一次 GET，A4H 实证语义：写后不激活 → `"inactive"`）；属性缺失时按类型回退 REPOSRC（`active_check:"reposrc"`，仅 prog/incl/fugr）；其余返回 `null` + `active_check:"unsupported_type"`。这是"我上次激活是否失败了"的读侧答案（写响应本就带 `activated.success`）。
 - `changed_by`/`changed_on`——最后修改者来自 ADT 对象节点（`adtcore:changedBy/changedAt`，全类型可用——包括 REPOSRC 映射在表池表里读不到的 func）；属性缺失时按类型回退 REPOSRC（prog/incl/fugr）。`author`/`created_on`——TADIR 创建信息（全类型可用）。`*_via` 字段标注来源通道（`adt` / `reposrc` / `tadir` / `none`）。
-- func：传 `?group=` 可跳过组反解；反解失败按 `exists:false` 应答（FM 找不到），不报错。
+- func：组反解 = RFC 搜索（只列 remote-callable 的 FM——SAP 语义边界，非缺陷） + ENLFDIR 兆底（v1.0.x），**非 remote** 的 FM 的 `exists` 也准确；传 `?group=` 可完全跳过反解。
 
 
 **单对象导出**（v0.26）——不拖整包，把**一个对象**快照为 abapGit 文件集。产物即准确性契约：abapGit XML 元数据+源码齐全，修改在其上进行，导入也从中回来：
@@ -1211,3 +1211,40 @@ curl http://127.0.0.1:3000/api/version
 - SAP 不可达时 `sap` 为 `null`、`sap_error` 带原因——端点仍返回 200，下次调用自动重试；`latest` 同理（后台任务、缓存）。
 - `sap.release` 是内核/Basis 版本号（如 `816`），**不区分** ECC 与 S/4HANA；要判定 S/4，用 `POST /api/table/read` 查 `CVERS` 表有无 `S4CORE` 组件。
 - MCP 客户端等价工具：`get_gateway_info`。
+
+## 发现异常？提交 issue（你和你的 AI 一起）
+
+异常往往是 **AI 先发现**的——不该为空的结果、误导性的错误码、静默降级的能力。
+把它变成一个 GitHub issue——**带可复现场景、不带任何敏感数据**。完整指引：
+[docs/ISSUE-GUIDE.zh-CN.md](./docs/ISSUE-GUIDE.zh-CN.md)（英文：
+[docs/ISSUE-GUIDE.md](./docs/ISSUE-GUIDE.md)）。
+
+**Agent 的职责**（碰到可疑现象时怎么做）：
+
+1. **确定性复现**——同一请求跑两遍；偶发一次不是 issue（网络抖动难免）。
+2. **先排除已知自愈项**：签名/行为陈旧 → `POST /api/admin/reload`（并查
+   `GET /api/systems` 的 `quarantined`/`needs_reauth`）。
+3. **收集证据块**：`GET /api/version`（网关版本 + commit）、
+   `GET /api/systems`（SAP 版本 / 平台 / 能力面），然后是失败请求与完整响应。
+4. **脱敏**（强制，见下）——并明确告诉人类你替换了哪些值。
+5. **起草 issue 正文**（按下述报告结构），请人类复核后再提交。仅在人类
+   **明确授权**时才用 `gh issue create` 提交——对外提交是外向动作。
+
+**脱敏规则——这些永不离开本机：**
+
+- 密码、API key、Bearer token、SSO2 票据、OAuth 密钥——片段也不行；
+- 内部主机名 / IP / SYSID → `<ashost>` / `<sysid>` 占位符；
+- 用户名（本质是员工工号）→ `<user>`；
+- 业务数据（表行、客户号、私有代码体）→ 以 `<redacted: n rows>` 截断或改写对象名。
+
+**安全且必要——始终保留**：端点路径、网关错误 `key`、HTTP 状态码、SAP
+版本号、参数名、SAP 交付的标准对象名（如 `BAPI_TRANSACTION_COMMIT`）、脱敏
+后的请求/响应 JSON。注意：`GET /api/adt/**` 是**原样透传** SAP 的 XML——可能
+内嵌内部 URL，粘贴前先扫一遍。
+
+```bash
+# 贴进 issue 的证据块（脱敏后）
+curl http://127.0.0.1:3000/api/version
+curl http://127.0.0.1:3000/api/systems
+# 然后是最小失败复现：请求 + 原样响应
+```

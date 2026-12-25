@@ -1381,20 +1381,27 @@ pub struct PrologueSummary {
     pub text: String,
 }
 
-/// where-used 单条使用关系（REPOSITORY_ENVIRONMENT_SET_RFC 的 ENVIRONMENT 行）。
+/// where-used 单条使用关系（CROSS 索引行 / REPOSITORY_ENVIRONMENT_SET_RFC
+/// 的 ENVIRONMENT 行——两通道共型）。
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct WhereUsedEntry {
-    /// 使用者类型（PROG / FUGR / FUNC / ...）
+    /// 使用者类型（PROG / FUGR / FUNC / CLAS / ...）
     #[serde(rename = "type")]
     pub usage_type: String,
     /// 使用者对象名
     pub object: String,
-    /// 使用者的宿主对象（如函数组主程序）
+    /// 使用者的宿主对象（如函数组主程序 / 调用方 include）
     pub enclosing_object: String,
     /// 开发包
     pub devclass: String,
     /// 调用类型（如 PERFORM / CALL FUNCTION / 3 = 动态调用等，语义依 SAP 版本）
     pub call_type: String,
+    /// CROSS 通道附加：索引刷新者（rfc_environment 通道为空，不出现键）
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub index_user: String,
+    /// CROSS 通道附加：索引刷新日期 yyyyMMdd（rfc_environment 通道为空）
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub index_date: String,
 }
 
 /// 查询函数模块被谁使用（where-used list）。
@@ -1489,6 +1496,9 @@ pub fn read_where_used(
                     enclosing_object: sv(row.get("ENCL_OBJ")),
                     devclass: sv(row.get("DEVCLASS")),
                     call_type: sv(row.get("CALL_TYPE")),
+                    // RFC 环境引擎通道不带索引刷新者信息
+                    index_user: String::new(),
+                    index_date: String::new(),
                 }
             })
             .collect())
@@ -1499,6 +1509,120 @@ pub fn read_where_used(
         return Ok(out);
     }
     query(meta, conn, func_name, "FF", max_results)
+}
+
+/// 查询函数模块的 where-used（主通道，v1.0.x）：读经典 **CROSS 使用索引**。
+///
+/// 真机复盘（2026-12-25，5 系统）：`REPOSITORY_ENVIRONMENT_SET_RFC` 是**出向**
+/// 环境引擎（"对象用了谁"——MARA 返回它的数据元素），回答不了入向"谁用了
+/// 它"，FUNC 目标在全部 5 系统上都返回 0；ADT usageReferences 只在 ABAP
+/// Platform 816 一类新系统可用（企业系统 404）；RS_EU_CROSSREF 是 SE37
+/// 对话框引擎，no-dialog RFC 模式下不可靠。真正的 where-used 数据在 **CROSS
+/// 表**（TYPE='F'，INCLUDE=调用方 include，UNAME/UDATE=索引刷新者）——SE37
+/// where-used 的数据源之一，企业系统常年维护，对 remote 与否无要求。
+/// CROSS 是池化表（RFC_READ_TABLE 拒读），走 ADT 数据预览通道读。
+///
+/// 失败即上抛：调用方（HTTP handler / MCP）自行决定是否回退到
+/// [`read_where_used`]（rfc_environment 通道）。
+pub(crate) async fn read_where_used_cross(
+    adt: &crate::adt::AdtEndpoint,
+    func_name: &str,
+    max_results: usize,
+) -> Result<Vec<WhereUsedEntry>, RfcError> {
+    let upper = func_name.trim().to_uppercase();
+    let sql = format!(
+        "select type, name, include, uname, udate from cross where type = 'F' and name = '{}'",
+        crate::explore::sql_quote_lit(&upper)
+    );
+    let rows = crate::explore::internal_osql_rows(adt, &sql, max_results.max(1)).await?;
+    Ok(rows
+        .iter()
+        .map(|m| {
+            let inc = str_field(m, "INCLUDE");
+            let (usage_type, object) = classify_user_include(&inc);
+            WhereUsedEntry {
+                usage_type,
+                object,
+                enclosing_object: inc,
+                devclass: String::new(),
+                call_type: String::new(),
+                index_user: str_field(m, "UNAME"),
+                index_date: str_field(m, "UDATE"),
+            }
+        })
+        .collect())
+}
+
+/// 行映射取字符串列（trim；缺失列为空串）。
+fn str_field(m: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+    m.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// 从调用方 include 名推断使用者（best-effort，纯函数可测）。
+///
+/// 实测形态（ed1/a4h 真数据）：
+/// - `ZSD011` → (PROG, ZSD011)——普通报表；
+/// - `CL_CMD_QLTY_OVP_PROD_DPC======CM007` → (CLAS, CL_CMD_QLTY_OVP_PROD_DPC)
+///   ——类方法 include，`======` 是 SAP 类 include 分隔符；
+/// - `SAPLSUSR` → (FUGR, SUSR)——函数组主程序；
+/// - `LCOM_CATEGORY_APIF10` → (FUGR, COM_CATEGORY_API)——组成员 include，
+///   剥掉前导 L 与 3 字符尾缀（F01..F99/U01..U99/I01..I99/D01..D99/TOP）。
+pub(crate) fn classify_user_include(include: &str) -> (String, String) {
+    let u = include.trim().to_uppercase();
+    if u.is_empty() {
+        return ("PROG".into(), String::new());
+    }
+    // 类 include：`=`填充 + 2 字母码尾（CL_xxx======CM007；长名截断为
+    // 最短 3 个 `=`：CL_HRPIQNL...===CM001）——按 `≡≡` 切分兼容两形
+    if let Some(pos) = u.find("==") {
+        let base = &u[..pos];
+        let kind = if base.starts_with("CL_") || base.starts_with("CX_") {
+            "CLAS"
+        } else {
+            "PROG"
+        };
+        return (kind.to_string(), base.to_string());
+    }
+    if let Some(rest) = u.strip_prefix("SAPL") {
+        if !rest.is_empty() {
+            return ("FUGR".to_string(), rest.to_string());
+        }
+    }
+    if let Some(rest) = u.strip_prefix('L') {
+        if let Some(base) = strip_group_include_suffix(rest) {
+            return ("FUGR".to_string(), base);
+        }
+    }
+    ("PROG".to_string(), u)
+}
+
+/// `<grp><suffix>` → `<grp>`：识别函数组成员 include 的 3 字符尾缀
+/// （F01..F99 / U01..U99 / I01..I99 / D01..D99 / TOP）。识别不了返回 None
+/// （调用方保持原名，绝不乱截）。
+fn strip_group_include_suffix(rest: &str) -> Option<String> {
+    if rest.len() <= 3 {
+        return None;
+    }
+    let head = &rest[..rest.len() - 3];
+    let tail = &rest[rest.len() - 3..];
+    let bytes = tail.as_bytes();
+    let num_tail = matches!(bytes[0], b'F' | b'U' | b'I' | b'D')
+        && bytes[1].is_ascii_digit()
+        && bytes[2].is_ascii_digit();
+    // 尾缀剥除是启发式：组名末字符不能也是字母+数字构成的同形尾
+    // （如组名 GROUPF 自身以 F 结尾——只剥「字母+两位数字」的形态即可，
+    // GROUPF11 这类组名末尾同样形如 F11，理论误剥；ENLFDIR 校正留给上层）
+    if num_tail {
+        return Some(head.to_string());
+    }
+    if tail == "TOP" {
+        return Some(head.to_string());
+    }
+    None
 }
 
 /// 扫描 ABAP 源码行里的 `CALL FUNCTION 'X'` 目标（FM 依赖）。

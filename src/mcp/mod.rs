@@ -792,6 +792,22 @@ fn tool_system(
     Ok(handle)
 }
 
+/// where_used 回退通道：REPOSITORY_ENVIRONMENT_SET_RFC 环境引擎（出向语义，
+/// 多数系统对 FUNC 目标返回空）——与 HTTP 端点的回退完全同源。
+async fn rfc_where_used_blocking(
+    sys: &std::sync::Arc<crate::systems::SystemHandle>,
+    name: &str,
+    max: usize,
+) -> Vec<crate::discovery::WhereUsedEntry> {
+    let wu_sys = std::sync::Arc::clone(sys);
+    let lookup = name.to_string();
+    crate::runtime::run_blocking(std::sync::Arc::clone(&wu_sys), move |conn| {
+        crate::discovery::read_where_used(&wu_sys.meta, conn, &lookup, max)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// 工具执行：复用 server/discovery/executor 既有入口；SAP 类工具可选
 /// `system` 参数选择目标系统（缺省 = 默认系统）。
 async fn call_tool(
@@ -1312,12 +1328,30 @@ async fn call_tool(
                 .unwrap_or(200)
                 .min(2000) as usize;
             let resp_name = fname.clone();
-            let d_sys = std::sync::Arc::clone(&sys);
-            let usages = crate::runtime::run_blocking(sys, move |conn| {
-                crate::discovery::read_where_used(&d_sys.meta, conn, &fname, max)
-            })
-            .await?;
-            Ok(json!({ "name": resp_name, "count": usages.len(), "usages": usages }))
+            // 与 HTTP 端点同款双通道：CROSS 索引主通道（对全部 FM 可见，
+            // 企业系统常年维护），ADT 不可用/失败回退 RFC 环境引擎。
+            let wu_sys = std::sync::Arc::clone(&sys);
+            let (usages, channel) = match sys.adt.as_ref() {
+                Some(adt) => {
+                    match crate::discovery::read_where_used_cross(adt, &resp_name, max).await {
+                        Ok(rows) => (rows, "cross_osql"),
+                        Err(_) => (
+                            rfc_where_used_blocking(&wu_sys, &fname, max).await,
+                            "rfc_environment",
+                        ),
+                    }
+                }
+                None => (
+                    rfc_where_used_blocking(&wu_sys, &fname, max).await,
+                    "rfc_environment",
+                ),
+            };
+            Ok(json!({
+                "name": resp_name,
+                "count": usages.len(),
+                "usages": usages,
+                "channel": channel,
+            }))
         }
         "syntax_check" => {
             use crate::objects::ObjectType;
