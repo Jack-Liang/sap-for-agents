@@ -7,70 +7,90 @@ Module structure, concurrency model, and the implemented upgrade path. The full 
 ```
 src/
 ├── main.rs           Thin executable shim: tokio runtime → sap_for_agents::run()
-├── lib.rs            Library root: module tree + public entry re-export
+├── lib.rs            Library root: module tree + `pub use` re-exports (domain dirs keep `crate::<module>` paths stable) + public entry re-export
 ├── bootstrap.rs      Composition root: .env → start the right mode per role (client/server/both)
 │
-│   ── FFI / protocol layer ────────────────────────────────────
-├── ffi.rs            Minimal low-level C FFI bindings (sapnwrfc signatures + RFCTYPE/direction constants)
-├── string_utils.rs   UTF-8 ↔ UTF-16 (SAP UC) conversion
-├── connection.rs     RfcConnection: open/close/fetch function/pull parameter metadata (unsafe impl Send)
-│
-│   ── Connection & metadata layer ─────────────────────────────
-├── function.rs       RfcFunction/RfcTable/RfcRow: parameter read/write, table ops + ScalarReader trait
-├── pool.rs           RfcConnectionPool: multi-connection pool + auto-reconnect + acquire timeout
-├── metadata.rs       Function/DDIC metadata cache (RwLock; auto-discovers field lengths and types)
-├── discovery.rs      AI-facing metadata wrappers (RFC_FUNCTION_SEARCH/DDIF_FIELDINFO_GET/DOCU_GET)
-│
-│   ── Systems & configuration layer ───────────────────────────
+│   ── Shared kernel ───────────────────────────────────────────
 ├── config.rs         Startup config: .env → AppConfig (connection params, listen address)
 ├── server_config.rs  Server-mode config: parses servers.toml (gateway/functions/webhooks)
-├── systems.rs        Multi-system: sap_systems.toml parsing + per-system handle (pool/ADT/metadata) + scope extractor + SYSID-conflict quarantine
 ├── settings.rs       Runtime hot settings (three tiers: hot / apply_on_system_rebuild / apply_on_restart; persisted to sap_gateway.toml)
-├── setup.rs          Guided setup: GET /api/setup → POST /api/setup/system (test-connect → persist → hot-load)
-├── auth.rs           Optional Bearer-token auth for /api/* (SAP_API_KEY, constant-time compare); probes & doc pages always open
-├── oauth_state.rs    Persistence of the OAuth authorization_code refresh token
 ├── error.rs          RfcError + semantic HTTP status codes mapped from SAP RC + JSON error body
 ├── version.rs        Version & capability self-description /api/version (local facts instant, SAP facts lazily cached)
-│
-│   ── Business domain layer ───────────────────────────────────
-├── api.rs            Request/response DTOs (serde) + input validation
-├── invoke_engine.rs  RFC invocation engine: execute_invoke (fill → invoke → read) + system-aware execute_collect shell
-├── invoke.rs         Delivery port: POST /api/invokes/{alias} flat calls + drift guard (409 SIGNATURE_STALE)
-├── registry.rs       Cross-session API registry (local JSON; auto-registration + tombstones)
-├── openapi.rs        GET /openapi.json (data-driven spec + typed operations for published entries)
-├── mcp.rs            MCP tool server POST /mcp (hand-written JSON-RPC 2.0 subset, stateless Streamable HTTP)
-├── objects.rs        ABAP object write orchestration /api/objects**: lock → put → unlock → activate, all inside one request
-├── navigate.rs       Code navigation: where-used / outline / hierarchy / versions / context packaging / source grep / pretty-print
-├── adt.rs            ADT REST proxy /api/adt/**: passthrough to /sap/bc/adt/** with Basic auth + CSRF token/session handling (write methods retry once on 403)
-├── dumps.rs          Structured ST22 analysis /api/dumps**: Atom feed parsing, (error type × program) grouping, /formatted text → header/termination point/call stack
-├── checks.rs         ABAP Unit + ATC runners (create work item → fetch id → fetch results)
-├── run.rs            Temporary ABAP execution POST /api/abap/run (throwaway classrun class: create → activate → run → delete)
-├── cts.rs            CTS transport requests (create / read / release / delete)
-├── export.rs         Package export (abapGit-style zip) + object meta verbs
-├── import.rs         Package import (dependency-ordered creation + two-phase activation + dry_run preflight)
-├── debug.rs          Remote debugging face /api/debug/** (breakpoints / stack / variable read-write / stepping)
-├── debug_session.rs  Debug session carrier (own cookie jar + stateful headers; keeps the ICF context alive)
-├── explore.rs        ADT quick search GET /api/objects/search + OpenSQL data preview POST /api/table/osql
+├── string_utils.rs   UTF-8 ↔ UTF-16 (SAP UC) conversion
+├── test_support.rs   In-process mock ADT fixture (#[cfg(test)]; available to every module's tests)
 │
 │   ── Runtime core (shared by business & HTTP layers) ────────
-├── runtime.rs        SharedState, run_blocking bridge (timeout/retry), audit ring, drain state, rate limiter, read-only/runtime-mode switches, Prometheus recorder
+├── runtime.rs        SharedState, run_blocking bridge (timeout/retry), in-memory audit ring, RFC entry guard, drain state, rate limiter, read-only/runtime-mode switches, Prometheus recorder
 │
-│   ── HTTP face layer ─────────────────────────────────────────
-├── server.rs         axum Router assembly + middleware (auth / rate limit / runtime guard / multi-system scope rewrite / default-deny read-only tiers)
-├── server_functions.rs  Handler domain for function & DDIC endpoints (/api/functions/**, /api/ddic/**, source reads, /api/dumps/**)
-├── server_objects.rs    Handler domain for object write endpoints (/api/objects/**)
-├── rfc_server.rs     Server mode: register with the Gateway + dispatch callbacks + webhook forwarding
+│   ── sap/ — SAP protocol: FFI / connection / metadata / ADT ──
+├── sap/ffi.rs        Minimal low-level C FFI bindings (sapnwrfc signatures + RFCTYPE/direction constants)
+├── sap/connection.rs RfcConnection: open/close/fetch function/pull parameter metadata (unsafe impl Send)
+├── sap/function.rs   RfcFunction/RfcTable/RfcRow: parameter read/write, table ops + ScalarReader trait
+├── sap/pool.rs       RfcConnectionPool: multi-connection pool + auto-reconnect + acquire timeout
+├── sap/metadata.rs   Function/DDIC metadata cache + live interface cache (FII, 15s TTL)
+├── sap/discovery.rs  AI-facing metadata wrappers (RFC_FUNCTION_SEARCH / DDIF_FIELDINFO_GET / DOCU_GET; ENLFDIR fallback for func→group resolution)
+├── sap/systems.rs    Multi-system: sap_systems.toml parsing + per-system handle (pool/ADT/metadata) + scope extractor + SYSID-conflict quarantine
+├── sap/oauth_state.rs Persistence of the OAuth authorization_code refresh token
+├── sap/adt.rs        ADT REST proxy /api/adt/**: passthrough with Basic auth + CSRF token/session handling (write methods retry once on 403)
+├── sap/adt_caps.rs   ADT capability probes (GET /sap/bc/adt/discovery)
+├── sap/dumps.rs      Structured ST22 analysis /api/dumps**: Atom feed parsing, (error type × program) grouping, /formatted text → header/termination point/call stack
+├── sap/api.rs        Request/response DTOs (serde) + input validation
+├── sap/rfc_server.rs Server mode: register with the Gateway + dispatch callbacks + webhook forwarding
 │
-│   ── Compile-time embedded assets (include_str!) ─────────────
-├── index.html        Home-page HTML template, English ({{BASE_URL}} placeholder)
-├── index.zh.html     Home-page HTML template, Chinese (selected by the client's Accept-Language: zh)
-├── setup.html        Guided setup console, English
-├── setup.zh.html     Guided setup console, Chinese
-├── docs.html         Redoc documentation page (renders /openapi.json)
+│   ── gateway/ — HTTP face + gateway services ─────────────────
+├── gateway/server.rs axum Router assembly + middleware (auth / rate limit / runtime guard / multi-system scope rewrite / default-deny read-only tiers)
+├── gateway/server_functions.rs  Handler domain for function & DDIC endpoints (/api/functions/**, /api/ddic/**, source reads, /api/dumps/**)
+├── gateway/server_objects.rs    Handler domain for object endpoints (/api/objects/**)
+├── gateway/auth.rs   Bearer auth for /api/* (SAP_API_KEY + named tokens, constant-time compare); probes & doc pages always open
+├── gateway/users.rs  Named-token permission model (multi-token + roles + system whitelists; sap_users.toml with atomic structured read/write)
+├── gateway/policy.rs Per-system policy guardrails (server-enforced destination policy blocks)
+├── gateway/audit.rs  Audit log file: every /api call with caller token name + SAP_AUDIT_EXCLUDE noise filter
+├── gateway/registry.rs Cross-session API registry (local JSON; auto-registration + tombstones)
+├── gateway/invoke_engine.rs RFC invocation engine: execute_invoke (fill → invoke → read) + system-aware execute_collect shell
+├── gateway/invoke.rs Delivery port: POST /api/invokes/{alias} flat calls + drift guard (409 SIGNATURE_STALE)
+├── gateway/setup.rs  Guided setup + runtime system management (test-connect → persist → hot-load) + OAuth authorize flow
+├── gateway/ui/       Embedded web shell: home/setup/logs/docs pages (EN/ZH fragments) + shared design-system head (assets/tailwind_head.html)
+│
+│   ── objects/ — ABAP object write & navigation domain ────────
+├── objects/model.rs · pipeline.rs   Write-orchestration core (lock → put source → unlock → activate in one request; tabl/stru = lock-free etag path)
+├── objects/create.rs ADT-first creation + AI description gate (description required outside $TMP, lazy descriptions rejected)
+├── objects/meta.rs   Object meta verbs (exists / locked / active / author / description)
+├── objects/abap_doc.rs ABAP Doc short-text scan/upsert (method description gate)
+├── objects/ddl_label.rs DDL @EndUserText.label extraction (description gate)
+├── objects/method_source.rs Method-level source read/write
+├── objects/navigate.rs where-used / outline / hierarchy / versions / context packaging / source grep / pretty-print
+├── objects/explore.rs ADT quick search GET /api/objects/search + OpenSQL data preview POST /api/table/osql
+├── objects/run.rs    Temporary ABAP execution POST /api/abap/run (throwaway classrun class: create → activate → run → delete)
+├── objects/refactor.rs ADT refactoring (rename / extract method / change package)
+├── objects/complete.rs ADT code completion
+├── objects/delete_check.rs Deletion pre-checks
+├── objects/compact_endpoints.rs Small high-value endpoint batch
+│
+│   ── quality/ · diagnostics/ — checks & observability ────────
+├── quality/checks.rs ABAP Unit + ATC runners (create work item → fetch id → fetch results)
+├── quality/quickfix.rs ATC quickfix evaluation & application
+├── quality/cloud_readiness.rs Clean-Core / release-state checks
+├── diagnostics/debug.rs Remote debugging face /api/debug/** (breakpoints / stack / variable read-write / stepping)
+├── diagnostics/debug_session.rs Debug session carrier (own cookie jar + stateful headers; keeps the ICF context alive)
+├── diagnostics/logpoints.rs Dynamic logpoints
+├── diagnostics/traces.rs SAT runtime traces
+│
+│   ── transfer/ · repos/ · rap/ · cts/ · mcp/ — remaining domains
+├── transfer/export.rs         Package export (abapGit-style zip + manifest)
+├── transfer/export_object.rs  Single-object abapGit export (hybrid abapgit/native engine)
+├── transfer/import.rs         Package import (dependency-ordered creation + two-phase activation + dry_run preflight)
+├── transfer/import_object.rs  Single-object import (write pipeline + read-back verification)
+├── repos/…           abapGit repos face: bridge.rs (SAP-side persistent bridge), repos_adt.rs, abapgit_xml.rs, plugins.rs (plugin foundation), thin_plugins.rs (thin-plugin ecosystem)
+├── rap/…             RAP generation + service binding publish (rapgen.rs)
+├── cts/…             CTS transport requests + unified transport diff (transport_diff.rs)
+├── mcp/…             MCP tool server POST /mcp (hand-written JSON-RPC 2.0 subset, stateless Streamable HTTP; tools manifest + built-in prompts + thin-plugin tools)
+├── openapi.rs        GET /openapi.json (data-driven spec + typed operations for published entries)
 └── openapi-base.json OpenAPI 3.0.3 spec body (servers / version / auth scheme interpolated at runtime)
 ```
 
-> Dependency direction (after the v0.25 restructure): `business domain layer → runtime.rs → FFI/connection layer`;
+> Dependency direction (after the v0.25 restructure and the v1.0 domain-directory layout — 65 flat modules →
+> 10 domain directories: `objects/` `sap/` `gateway/` `quality/` `diagnostics/` `repos/` `rap/` `cts/` `transfer/` `mcp/`,
+> with `pub use` re-exports keeping `crate::<module>` paths unchanged): `business domain layer → runtime.rs → FFI/connection layer`;
 > the `HTTP face layer` only assembles routes and middleware. The reverse dependency (business modules reaching
 > back into the HTTP layer for `run_blocking`/`SharedState`) is gone — that was an inverted hierarchy.
 > Since the lib/bin split, unit tests compile with the library, and the in-process mock ADT fixture

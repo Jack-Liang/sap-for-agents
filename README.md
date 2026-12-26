@@ -6,8 +6,8 @@ An AI-native SAP gateway: a long-running HTTP service that lets AI agents — an
 
 - **Stack**: Rust (hand-written FFI over the SAP NWRFC SDK) + axum + tokio + serde
 - **One endpoint for any BAPI**: `/api/rfc` describes the call in JSON — no per-BAPI glue code, no SDK install for callers
-- **A development workbench, not just a caller**: ABAP/RAP/MSAG write orchestration (lock → write → activate in one request), all-object navigation (where-used/outline/hierarchy/versions/context/grep), AUnit (+ coverage)/ATC, CTS transports, package export/import, structured ST22 dump triage, remote debugging
-- **Agent-shaped**: self-description + 60+ endpoints, MCP server (24 tools), cross-session API registry with a flat delivery port for external consumers, multi-system (one gateway ↔ N SAP systems), guided setup on first boot
+- **A development workbench, not just a caller**: ABAP/RAP/MSAG write orchestration (lock → write → activate in one request, behind an AI description gate that keeps objects documented), all-object navigation (where-used/outline/hierarchy/versions/context/grep), AUnit (+ coverage)/ATC (+ quickfix), CTS transports, package & single-object export/import, structured ST22 dump triage, remote debugging
+- **Agent-shaped**: self-description + full endpoint catalog, MCP server (built-in tools + prompts + thin-plugin tools; live counts on the home page), cross-session API registry with a flat delivery port for external consumers, multi-system (one gateway ↔ N SAP systems), guided setup on first boot
 
 The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 
@@ -15,7 +15,7 @@ The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 
 ![Web UI of the gateway: the agents.md link to paste into your AI, a connectivity check, and the endpoint lists](docs/images/demo.jpg)
 
-> ⚠️ **Risk disclaimer**: this is an **exploratory, experimental project**, primarily built for learning, testing, and local development scenarios. It has not been hardened for production use, offers no guarantee of stability or correctness, and its APIs may change at any time. It grants RFC access with the full privileges of the configured `SAP_USER` — before using it, you must evaluate the risks yourself (data exposure, unauthorized calls, compliance, etc.) and take your own precautions. Use it against production SAP systems at your own risk; the authors accept no liability for any loss arising from its use.
+> ⚠️ **Risk disclaimer**: the HTTP API contract (`/api/**`) is **stable as of v1.0.0** (the first official release — breaking changes only land in minor versions, announced one version ahead). Beyond the contract, this remains an **experimental project** built primarily for learning, testing, and local development scenarios: it is not hardened for production use and offers no guarantee of stability or correctness. It grants RFC access with the full privileges of the configured `SAP_USER` — before using it, you must evaluate the risks yourself (data exposure, unauthorized calls, compliance, etc.) and take your own precautions. Use it against production SAP systems at your own risk; the authors accept no liability for any loss arising from its use.
 
 ## Documentation map
 
@@ -28,7 +28,8 @@ The operator guide for AI lives in [`AGENTS.md`](./AGENTS.md).
 | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) | Deployment tips, Windows DLL notes, trust boundary |
 | [`docs/RELEASING.md`](./docs/RELEASING.md) | Release checklist for maintainers |
 | [`docs/SERVER_MODE.md`](./docs/SERVER_MODE.md) | Server mode deep-dive (SAP → HTTP callbacks) |
-| `/docs` + `/openapi.json` on a running gateway | Interactive Redoc + machine-readable OpenAPI 3.0.3 spec |
+| [`docs/ISSUE-GUIDE.md`](./docs/ISSUE-GUIDE.md) | Anomaly-reporting guide for humans and AI agents (deterministic reproduction → self-healing checks → evidence blocks → mandatory redaction) |
+| `/` · `/setup` · `/logs` · `/docs` on a running gateway | Unified web shell (no-refresh routing): home, configuration console, audit-log viewer, interactive Redoc; `/openapi.json` = machine-readable OpenAPI 3.0.3 spec |
 
 ## Table of Contents
 
@@ -77,7 +78,7 @@ cp .env.example .env        # then edit .env and fill in SAP connection params
 
 # 4. Verify (in a new terminal)
 curl http://127.0.0.1:3000/health
-# → {"status":"ok","version":"0.25.0"}
+# → {"status":"ok","version":"1.0.0"}
 ```
 
 ### Download a prebuilt binary (no Rust needed)
@@ -138,10 +139,10 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | BCD/INT8/binary input | ✅ `{"type":"BCD",...}` / `{"type":"INT8",...}` / `{"type":"BYTES",...}` (BYTES as Base64) |
 | Metadata auto-discovery | ✅ field-length caching, no manual `max_len` needed (works for scalar/table/structure outputs) |
 | API registry (agent memory) | ✅ every remote-enabled FM written through the gateway is auto-registered (`GET /api/registry`), so later sessions/agents reuse instead of re-explore; entries carry intent, pitfalls and example invocations and survive restarts (`SAP_REGISTRY_FILE`) |
-| Delivery port (flat invoke) | ✅ `POST /api/invokes/{alias}` — registered APIs callable by external systems with flat JSON in/out (case-insensitive keys, true-typed outputs, row caps); the contract is re-derived from the **live server-side interface on every call**, so signature drift is followed immediately (invoking a signature changed since gateway start returns a clear `409 SIGNATURE_STALE` instead of guessing); `GET /openapi.json` serves a typed service catalog of published entries for client codegen |
+| Delivery port (flat invoke) | ✅ `POST /api/invokes/{alias}` — registered APIs callable by external systems with flat JSON in/out (case-insensitive keys, true-typed outputs, row caps); the contract is derived from the **live server-side interface** (short 15s cache; gateway-side writes invalidate it immediately), so signature drift is picked up within that window at worst (invoking a function whose signature was changed outside the gateway returns a clear `409 SIGNATURE_STALE` instead of guessing); `GET /openapi.json` serves a typed service catalog of published entries for client codegen |
 | Server mode (called back by SAP) | ✅ config-driven webhook forwarding (`SAP_ROLE=server`); see [§7](#7-server-mode-called-by-sap) |
-| tRFC/qRFC/bgRFC | ❌ Not supported |
-| SSO/SNC secure logon | ❌ Username/password only |
+| tRFC/qRFC/bgRFC | ⬜ Not supported |
+| SSO/SNC secure logon | ⬜ Username/password only |
 
 **Other limitations**
 
@@ -168,7 +169,7 @@ The five connection variables are the minimum viable config (`.env`):
 
 > The five are **all-or-nothing**: none set and no `sap_systems.toml` → the gateway starts in **unconfigured mode** (business endpoints answer `503 SYSTEM_NOT_CONFIGURED`) and can be configured over HTTP through the [guided setup](./docs/CONFIGURATION.md#guided-setup-v017) API.
 
-Beyond connection params, ~20 gateway variables tune the listen address, pool, timeouts, auth (`SAP_API_KEY`), read-only mode, runtime profile, rate limit, hot-settings/registry/OAuth-state files — the **full field reference** lives in [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md), together with the **guided setup flow** and the **multi-system** `sap_systems.toml` format (one process, N SAP systems; per-system `auth` blocks for basic / SSO2 / OAuth / plugin + SNC; SYSID-conflict quarantine). Runtime-configurable settings (no restart) are documented in [AGENTS.md](./AGENTS.md) → "Runtime gateway settings".
+Beyond connection params, ~20 gateway variables tune the listen address, pool, timeouts, auth (`SAP_API_KEY`), read-only mode, runtime profile, rate limit, audit-noise exclusion (`SAP_AUDIT_EXCLUDE`), hot-settings/registry/OAuth-state files — the **full field reference** lives in [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md), together with the **guided setup flow** and the **multi-system** `sap_systems.toml` format (one process, N SAP systems; per-system `auth` blocks for basic / SSO2 / OAuth / plugin + SNC; SYSID-conflict quarantine). Runtime-configurable settings (no restart) are documented in [AGENTS.md](./AGENTS.md) → "Runtime gateway settings".
 
 ---
 
@@ -176,13 +177,13 @@ Beyond connection params, ~20 gateway variables tune the listen address, pool, t
 
 ### Authentication (optional)
 
-Once `SAP_API_KEY` is set, every `/api/*` business endpoint requires the request header `Authorization: Bearer <token>`; without it the service is unauthenticated (the localhost default). The probes `/health`, `/ready`, `/api/version`, and the public pages `/`, `/agents.md` are always open.
+Once `SAP_API_KEY` is set, every `/api/*` business endpoint requires the request header `Authorization: Bearer <token>`; without it the service is unauthenticated (the localhost default). The probes `/health`, `/ready`, `/api/version`, and the public pages `/`, `/agents.md`, `/openapi.json` are always open.
 
 > ⚠️ As soon as you expose the service to a network (`SAP_LISTEN_ADDR=0.0.0.0` or Docker deployment), **always** set `SAP_API_KEY`. Otherwise anyone who can reach the port can invoke any RFC with the privileges of `SAP_USER`. Failure returns `401 {"error":{"code":401,"key":"AUTH_INVALID","message":"..."}}` + `WWW-Authenticate: Bearer`.
 
 ### Probes
 
-- `GET /health` — liveness, does not touch SAP: `{"status":"ok","version":"0.25.0"}`
+- `GET /health` — liveness, does not touch SAP: `{"status":"ok","version":"1.0.0"}`
 - `GET /ready` — readiness, borrows a pool connection and calls `RFC_PING` (5s): `{"status":"ready","sap":"ok"}`, or 503 when SAP is unreachable (for K8s: `/health` = livenessProbe, `/ready` = readinessProbe)
 - `GET /metrics` — Prometheus text format (pool gauges, RFC call counters/latency histogram; unauthenticated)
 - `GET /api/version` — self-description: gateway version + git commit, capability switches (`mode`/`auth`/`read_only`/`adt`/`debug`/`registry`/`setup`/`rate_limit_rps`), latest-release check, lazily-cached SAP sysid/release. Public by design: an agent must learn `capabilities.auth` before holding a token
@@ -194,14 +195,14 @@ Once `SAP_API_KEY` is set, every `/api/*` business endpoint requires the request
 | `POST /api/rfc` | Generic RFC/BAPI invocation (contract + examples: [`docs/EXAMPLES.md`](./docs/EXAMPLES.md)) |
 | `POST /api/functions/search` · `GET /api/functions/{*name}` | Search functions by wildcard; inspect a function's full interface (+ `/doc`, `/source?prologue=true`, `/where-used`) |
 | `POST /api/functions/{name}/invoke` | Typed invocation: function name from the path, body identical to `/api/rfc` minus `func_name` |
-| `GET /api/objects/{type}/{name}/meta` · `source` · `where-used` · `outline` · `hierarchy` · `versions` · `context` | Object inspection & read-only navigation (before writing: exists / locked / active / author) |
-| `POST /api/objects/{type}/{name}/create` · `replace` · `syntax` · `PUT …/source` · `DELETE …` | ABAP/RAP/MSAG code-edit orchestration: full lock→write→unlock→activate inside one request |
+| `GET /api/objects/{type}/{name}/meta` · `source` · `where-used` · `outline` · `hierarchy` · `versions` · `context` | Object inspection & read-only navigation (before writing: exists / locked / active / author / description) |
+| `POST /api/objects/{type}/{name}/create` · `replace` · `syntax` · `PUT …/source` · `DELETE …` | ABAP/RAP/MSAG code-edit orchestration: full lock→write→unlock→activate inside one request; **description gate** (v1.0.0): objects outside `$TMP` must carry a real description (name-copies rejected), DDL needs `@EndUserText.label`, public method declarations need ABAP Doc short text — else `400 CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED` |
 | `POST /api/invokes/{alias}` | Delivery port: registered APIs callable with flat JSON (no SAP dialect); `GET /api/invokes/audit` for recent calls |
 | `POST /api/abap/run` · `POST /api/tests/aunit` · `POST /api/atc/run` | Run an ABAP snippet; ABAP Unit (+ coverage); ATC checks |
 | `GET`·`POST`·`PUT`·`DELETE /api/cts/requests…` | CTS transport requests (create / read / rename / release / delete) |
 | `GET /api/export/package/{devclass}` · `POST /api/import/package/{devclass}` | Snapshot a package as an abapGit-style zip / install it back |
 | `POST`·`GET`·`PUT`·`DELETE /api/debug/**` | Remote ABAP debugger (breakpoints / stack / variable read-write / stepping) |
-| `GET /openapi.json` · `GET /docs` · `POST /mcp` | OpenAPI 3.0.3 spec (62 paths); Redoc UI; MCP server (24 tools) |
+| `GET /openapi.json` · `GET /docs` · `POST /mcp` | OpenAPI 3.0.3 spec (static paths + typed operations per published entry); Redoc UI; MCP server (stateless Streamable HTTP: tools + built-in prompts + thin-plugin tools) |
 
 The **complete endpoint walkthrough** — every parameter, every pitfall, copyable examples — is [`AGENTS.md`](./AGENTS.md); the interactive typed reference is `/docs` (Redoc rendering of `/openapi.json`); the `/api/rfc` body contract with worked examples is [`docs/EXAMPLES.md`](./docs/EXAMPLES.md).
 
@@ -214,7 +215,7 @@ The server maps HTTP status codes by error source so callers can distinguish "ca
 | Status | Trigger | Source |
 |---|---|---|
 | `200 OK` | Call succeeded; search with no match (`count:0`) | `RFC_OK` (0) |
-| `400 Bad Request` | Invalid request JSON; ABAP message/exception; invalid parameter/conversion failure; empty pattern | SAP 4/5/20/23; gateway `PATTERN_EMPTY` |
+| `400 Bad Request` | Invalid request JSON; ABAP message/exception; invalid parameter/conversion failure; empty pattern; description-gate refusals (missing/lazy description, DDL label, method doc) | SAP 4/5/20/23; gateway `PATTERN_EMPTY` / `CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED` |
 | `401 Unauthorized` | Missing / wrong token (when `SAP_API_KEY` is set) | gateway auth layer `AUTH_INVALID` |
 | `403 Forbidden` | SAP authorization check failed; read-only mode write endpoints; runtime profile lockdown; setup switches | SAP 25; gateway `READ_ONLY` / `RUNTIME_MODE` / `SETUP_DISABLED` / `SETUP_LOCKED` |
 | `404 Not Found` | Function / DDIC not found; route doesn't exist | SAP 17, or SAP 5 + key `FU_NOT_FOUND`/`NOT_FOUND`; gateway `ROUTE_NOT_FOUND` |
@@ -283,6 +284,7 @@ Parts of this gateway absorb design and contracts from great open-source ABAP to
 - [abapGit](https://github.com/larshp/abapGit) (MIT) — the package export/import model: file-naming + FULL folder logic, serialization conventions, dependency-ordered creation and two-phase activation (§10/§11 in AGENTS.md)
 - [jfilak/sapcli](https://github.com/jfilak/sapcli) (Apache-2.0) — inspiration for the agent runtime surface: `abap run`, ABAP Unit, ATC, CTS, data preview and quick search endpoints (§12)
 - [oisee/vibing-steampunk](https://github.com/oisee/vibing-steampunk) (MIT) — the remote debugger surface ports the ADT debugger contract it proved end-to-end, and the object-creation XML contract is cross-checked against it (§9/§14 in AGENTS.md; contract notes in `docs/DEBUGGER-CONTRACT.zh-CN.md`)
+- [timkoehne/abap-adt-mcp](https://github.com/timkoehne/abap-adt-mcp) (MIT) — the v1.0.0 feature benchmark: the ATC quickfix / cloud-readiness / refactoring / completion / method-source / SAT traces / logpoints / named-token & policy surfaces were designed against its tool surface (every endpoint implemented from scratch in Rust)
 - [abapify/adt-cli](https://github.com/abapify/adt-cli) (MIT) — inspiration for the code navigation, context packing, source version history, AUnit coverage, stateless batch activation, Pretty-Printer, CTS listing/rename, and RAP/MSAG object endpoints (§9/§12/§15 in AGENTS.md; every ADT endpoint verified live against SAP A4H 816 and implemented from scratch in Rust)
 
 ## License

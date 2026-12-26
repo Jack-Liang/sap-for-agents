@@ -6,8 +6,8 @@ AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HT
 
 - **技术栈**：Rust（SAP NWRFC SDK 之上的手写 FFI）+ axum + tokio + serde
 - **一个端点通吃任意 BAPI**：`/api/rfc` 用 JSON 描述调用——没有 per-BAPI 胶水代码，调用方无需安装 SDK
-- **不只是调用方，是开发工作台**：ABAP/RAP/MSAG 写编排（锁→写→激活一次请求完成）、全对象导航（where-used/outline/hierarchy/versions/context/grep）、AUnit（含覆盖率）/ATC、CTS 传输请求、包导入导出、结构化转储分诊、远程调试
-- **为 Agent 而设计**：自描述 + 60+ 端点、MCP 服务器（24 个工具）、跨会话 API 注册表 + 面向外部消费方的平坦交付端口、多系统（一个网关 ↔ N 个 SAP 系统）、首次启动零配置引导
+- **不只是调用方，是开发工作台**：ABAP/RAP/MSAG 写编排（锁→写→激活一次请求完成，带描述门禁保证对象有文档）、全对象导航（where-used/outline/hierarchy/versions/context/grep）、AUnit（含覆盖率）/ATC（含 quickfix）、CTS 传输请求、包与单对象导入导出、结构化转储分诊、远程调试
+- **为 Agent 而设计**：自描述 + 全端点目录、MCP 服务器（内置工具 + prompts + 插件工具；实时计数见首页）、跨会话 API 注册表 + 面向外部消费方的平坦交付端口、多系统（一个网关 ↔ N 个 SAP 系统）、首次启动零配置引导
 
 面向 AI 的操作手册在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)。
 
@@ -15,7 +15,7 @@ AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HT
 
 ![网关 Web UI 截图：可粘给 AI 的 agents.md 链接、连通性检查与端点清单](docs/images/demo.jpg)
 
-> ⚠️ **风险提示**：这是一个**探索性、实验性项目**，主要面向学习、测试与本地开发场景。未经生产加固，不保证稳定性与正确性，API 可能随时变更。它以所配置 `SAP_USER` 的完整权限授予 RFC 访问——使用前请自行评估风险（数据暴露、未授权调用、合规等）并采取防护措施。对生产 SAP 系统使用风险自负，作者对由此产生的任何损失不承担责任。
+> ⚠️ **风险提示**：HTTP API 契约（`/api/**`）**自 v1.0.0 起稳定**（首个正式版——破坏性变更只进 minor 版本，且提前一个版本告警）。契约之外，这仍是一个**实验性项目**，主要面向学习、测试与本地开发场景：未经生产加固，不保证稳定性与正确性。它以所配置 `SAP_USER` 的完整权限授予 RFC 访问——使用前请自行评估风险（数据暴露、未授权调用、合规等）并采取防护措施。对生产 SAP 系统使用风险自负，作者对由此产生的任何损失不承担责任。
 
 ## 文档地图
 
@@ -28,7 +28,8 @@ AI 原生的 SAP 网关：长驻 HTTP 服务，让 AI Agent——以及任何 HT
 | [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)（英文） | 部署建议、Windows DLL 说明、信任边界 |
 | [`docs/RELEASING.md`](./docs/RELEASING.md)（英文） | 维护者发版清单 |
 | [`docs/SERVER_MODE.md`](./docs/SERVER_MODE.md) | Server 模式详解（SAP → HTTP 回调） |
-| 运行中网关的 `/docs` + `/openapi.json` | 交互式 Redoc + 机器可读 OpenAPI 3.0.3 规范 |
+| [`docs/ISSUE-GUIDE.zh-CN.md`](./docs/ISSUE-GUIDE.zh-CN.md) | 人与 AI 的异常上报共同指引（确定性复现 → 自愈项排除 → 证据块 → 强制脱敏） |
+| 运行中网关的 `/` · `/setup` · `/logs` · `/docs` | 统一 Web 外壳（无刷新路由）：首页、配置台、审计日志页、交互式 Redoc；`/openapi.json` = 机器可读 OpenAPI 3.0.3 规范 |
 
 ## 目录
 
@@ -77,7 +78,7 @@ cp .env.example .env        # 然后编辑 .env，填入 SAP 连接参数
 
 # 4. 验证（新开一个终端）
 curl http://127.0.0.1:3000/health
-# → {"status":"ok","version":"0.25.0"}
+# → {"status":"ok","version":"1.0.0"}
 ```
 
 ### 下载预编译二进制（无需 Rust）
@@ -138,10 +139,10 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | BCD/INT8/二进制入参 | ✅ `{"type":"BCD",...}` / `{"type":"INT8",...}` / `{"type":"BYTES",...}`（BYTES 走 Base64） |
 | 元数据自动探测 | ✅ 字段长度缓存，无需手工 `max_len`（标量/表/结构输出都适用） |
 | API 注册表（Agent 记忆） | ✅ 经网关写出的每个 remote-enabled FM 自动登记（`GET /api/registry`），后续会话/Agent 复用而非重新探索；条目带 intent、避坑与调用示例，重启保留（`SAP_REGISTRY_FILE`） |
-| 交付端口（平坦调用） | ✅ `POST /api/invokes/{alias}`——已登记 API 可被外部系统平坦 JSON 调用（键名大小写不敏感、真类型输出、行数上限）；契约**每次调用都从服务端实时接口重新推导**，签名漂移即时跟随（网关启动后签名被改的调用返回明确的 `409 SIGNATURE_STALE` 而非瞎猜）；`GET /openapi.json` 输出已发布条目的类型化服务目录供代码生成 |
+| 交付端口（平坦调用） | ✅ `POST /api/invokes/{alias}`——已登记 API 可被外部系统平坦 JSON 调用（键名大小写不敏感、真类型输出、行数上限）；契约从**服务端实时接口**推导（15s 短缓存；网关侧写入立即失效），签名漂移最迟在该窗口内跟随（调用签名在网关之外被改过的函数返回明确的 `409 SIGNATURE_STALE` 而非瞎猜）；`GET /openapi.json` 输出已发布条目的类型化服务目录供代码生成 |
 | Server 模式（被 SAP 回调） | ✅ 配置驱动的 webhook 转发（`SAP_ROLE=server`）；见 [§7](#7-server-模式被-sap-调用) |
-| tRFC/qRFC/bgRFC | ❌ 不支持 |
-| SSO/SNC 安全登录 | ❌ 仅用户名/密码 |
+| tRFC/qRFC/bgRFC | ⬜ 不支持 |
+| SSO/SNC 安全登录 | ⬜ 仅用户名/密码 |
 
 **其他限制**
 
@@ -168,7 +169,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 
 > 五项**全有或全无**：全不设且无 `sap_systems.toml` → 网关以**未配置模式**启动（业务端点统一返回 `503 SYSTEM_NOT_CONFIGURED`），可通过[引导式配置](./docs/CONFIGURATION.md#guided-setup-v017) API 完成 HTTP 配置。
 
-连接参数之外还有约 20 个网关变量：监听地址、连接池、超时、鉴权（`SAP_API_KEY`）、只读模式、运行档位、限流、热设置/注册表/OAuth 状态文件——**全量字段参考**在 [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md)，同文件还含**引导式配置流程**与**多系统** `sap_systems.toml` 格式（一个进程连 N 个 SAP 系统；按系统 `auth` 块支持 basic / SSO2 / OAuth / plugin + SNC；SYSID 冲突隔离）。运行期可热改的设置见 [AGENTS.zh-CN.md](./AGENTS.zh-CN.md) →「运行期网关设置」。
+连接参数之外还有约 20 个网关变量：监听地址、连接池、超时、鉴权（`SAP_API_KEY`）、只读模式、运行档位、限流、审计噪音排除（`SAP_AUDIT_EXCLUDE`）、热设置/注册表/OAuth 状态文件——**全量字段参考**在 [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md)，同文件还含**引导式配置流程**与**多系统** `sap_systems.toml` 格式（一个进程连 N 个 SAP 系统；按系统 `auth` 块支持 basic / SSO2 / OAuth / plugin + SNC；SYSID 冲突隔离）。运行期可热改的设置见 [AGENTS.zh-CN.md](./AGENTS.zh-CN.md) →「运行期网关设置」。
 
 ---
 
@@ -176,13 +177,13 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 
 ### 认证（可选）
 
-设置 `SAP_API_KEY` 后，所有 `/api/*` 业务端点要求请求头 `Authorization: Bearer <token>`；不设则服务免鉴权（本机默认）。探针 `/health`、`/ready`、`/api/version` 与公开页 `/`、`/agents.md` 永远开放。
+设置 `SAP_API_KEY` 后，所有 `/api/*` 业务端点要求请求头 `Authorization: Bearer <token>`；不设则服务免鉴权（本机默认）。探针 `/health`、`/ready`、`/api/version` 与公开页 `/`、`/agents.md`、`/openapi.json` 永远开放。
 
 > ⚠️ 一旦把服务暴露到网络（`SAP_LISTEN_ADDR=0.0.0.0` 或 Docker 部署），**务必**设置 `SAP_API_KEY`。否则任何能访问端口的人都能以 `SAP_USER` 的权限调用任意 RFC。失败返回 `401 {"error":{"code":401,"key":"AUTH_INVALID","message":"..."}}` + `WWW-Authenticate: Bearer`。
 
 ### 探针
 
-- `GET /health`——活性探测，不碰 SAP：`{"status":"ok","version":"0.25.0"}`
+- `GET /health`——活性探测，不碰 SAP：`{"status":"ok","version":"1.0.0"}`
 - `GET /ready`——就绪探测，从池借连接跑 `RFC_PING`（5s 超时）：`{"status":"ready","sap":"ok"}`，SAP 不可达返回 503（K8s 建议：`/health` 做存活探针，`/ready` 做就绪探针）
 - `GET /metrics`——Prometheus 文本格式（池 gauge、RFC 调用计数/延迟直方图；免鉴权）
 - `GET /api/version`——自描述：网关版本 + git 提交号、能力开关（`mode`/`auth`/`read_only`/`adt`/`debug`/`registry`/`setup`/`rate_limit_rps`）、最新版本检查、懒加载缓存的 SAP sysid/release。刻意免鉴权：Agent 需要在拿到 token 前知道 `capabilities.auth`
@@ -194,14 +195,14 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | `POST /api/rfc` | 通用 RFC/BAPI 调用（契约与示例：[`docs/EXAMPLES.md`](./docs/EXAMPLES.md)） |
 | `POST /api/functions/search` · `GET /api/functions/{*name}` | 通配符搜函数；查看函数完整接口（另有 `/doc`、`/source?prologue=true`、`/where-used`） |
 | `POST /api/functions/{name}/invoke` | 类型化调用：函数名在路径上，请求体与 `/api/rfc` 一致（免 `func_name`） |
-| `GET /api/objects/{type}/{name}/meta` · `source` · `where-used` · `outline` · `hierarchy` · `versions` · `context` | 对象检视与只读导航（写入前先看：存在/锁定/激活/作者） |
-| `POST /api/objects/{type}/{name}/create` · `replace` · `syntax` · `PUT …/source` · `DELETE …` | ABAP/RAP/MSAG 代码修改编排：锁→写→解锁→激活在一次请求内完成 |
+| `GET /api/objects/{type}/{name}/meta` · `source` · `where-used` · `outline` · `hierarchy` · `versions` · `context` | 对象检视与只读导航（写入前先看：存在/锁定/激活/作者/描述） |
+| `POST /api/objects/{type}/{name}/create` · `replace` · `syntax` · `PUT …/source` · `DELETE …` | ABAP/RAP/MSAG 代码修改编排：锁→写→解锁→激活在一次请求内完成；**描述门禁**（v1.0.0）：$TMP 之外建对象必须带真实描述（照抄对象名被拒）、DDL 必须带 `@EndUserText.label`、public 方法声明必须带 ABAP Doc 短文本——否则 `400 CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED` |
 | `POST /api/invokes/{alias}` | 交付端口：已登记 API 平坦 JSON 调用（免 SAP 方言）；`GET /api/invokes/audit` 查近期调用 |
 | `POST /api/abap/run` · `POST /api/tests/aunit` · `POST /api/atc/run` | 跑 ABAP 片段；ABAP Unit（含覆盖率）；ATC 检查 |
 | `GET`·`POST`·`PUT`·`DELETE /api/cts/requests…` | CTS 传输请求（创建/读取/改名/释放/删除） |
 | `GET /api/export/package/{devclass}` · `POST /api/import/package/{devclass}` | 包快照为 abapGit 风格 zip / 装回系统 |
 | `POST`·`GET`·`PUT`·`DELETE /api/debug/**` | 远程 ABAP 调试器（断点/栈/变量读写/单步） |
-| `GET /openapi.json` · `GET /docs` · `POST /mcp` | OpenAPI 3.0.3 规范（62 条路径）；Redoc 界面；MCP 服务器（24 个工具） |
+| `GET /openapi.json` · `GET /docs` · `POST /mcp` | OpenAPI 3.0.3 规范（静态路径 + 已发布条目的类型化操作）；Redoc 界面；MCP 服务器（无状态 Streamable HTTP：工具 + 内置 prompts + 插件工具） |
 
 **完整端点走查**——每个参数、每个坑、可复制示例——在 [`AGENTS.zh-CN.md`](./AGENTS.zh-CN.md)；交互式类型化参考在 `/docs`（Redoc 渲染 `/openapi.json`）；`/api/rfc` 请求体契约与示例在 [`docs/EXAMPLES.md`](./docs/EXAMPLES.md)。
 
@@ -214,7 +215,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 | 状态码 | 触发场景 | 来源 |
 |---|---|---|
 | `200 OK` | 调用成功；搜索无匹配（`count:0`） | `RFC_OK` (0) |
-| `400 Bad Request` | 请求 JSON 不合法；ABAP 消息/异常；参数无效/转换失败；空 pattern | SAP 4/5/20/23；网关 `PATTERN_EMPTY` |
+| `400 Bad Request` | 请求 JSON 不合法；ABAP 消息/异常；参数无效/转换失败；空 pattern；描述门禁拒绝（缺描述/懒描述、DDL label、方法文档） | SAP 4/5/20/23；网关 `PATTERN_EMPTY` / `CREATE_DESC_NAME_ONLY` / `DDL_LABEL_REQUIRED` / `METHOD_DOC_REQUIRED` |
 | `401 Unauthorized` | 未带 / 错 token（设了 `SAP_API_KEY` 时） | 网关认证层 `AUTH_INVALID` |
 | `403 Forbidden` | SAP 授权检查失败；只读模式写端点；运行档位锁定；setup 开关 | SAP 25；网关 `READ_ONLY` / `RUNTIME_MODE` / `SETUP_DISABLED` / `SETUP_LOCKED` |
 | `404 Not Found` | 函数 / DDIC 不存在；路由不存在 | SAP 17，或 SAP 5 + key `FU_NOT_FOUND`/`NOT_FOUND`；网关 `ROUTE_NOT_FOUND` |
@@ -283,6 +284,7 @@ curl -X POST http://127.0.0.1:3000/api/rfc \
 - [abapGit](https://github.com/larshp/abapGit)（MIT）——包导出/导入模型：文件命名 + FULL 目录逻辑、序列化约定、依赖有序创建与两阶段激活（AGENTS.md §10/§11）
 - [jfilak/sapcli](https://github.com/jfilak/sapcli)（Apache-2.0）——Agent 运行面灵感来源：`abap run`、ABAP Unit、ATC、CTS、数据预览与快搜端点（§12）
 - [oisee/vibing-steampunk](https://github.com/oisee/vibing-steampunk)（MIT）——远程调试面移植了它端到端验证过的 ADT 调试器契约，对象创建 XML 契约也与它交叉核对（AGENTS.md §9/§14；契约笔记在 `docs/DEBUGGER-CONTRACT.zh-CN.md`）
+- [timkoehne/abap-adt-mcp](https://github.com/timkoehne/abap-adt-mcp)（MIT）——v1.0.0 功能对标基准：ATC quickfix / cloud readiness / 重构 / 补全 / 方法级源码 / SAT 追踪 / 日志点 / 命名令牌与策略等面对其工具面设计（Rust 实现全部原创）
 - [abapify/adt-cli](https://github.com/abapify/adt-cli)（MIT）——代码导航、上下文打包、源码历史、AUnit 覆盖率、无状态批量激活、Pretty-Printer、CTS 列表/改名、RAP/MSAG 对象端点的灵感来源（AGENTS.md §9/§12/§15；每个 ADT 端点都在 SAP A4H 816 真机验证过，Rust 实现全部原创）
 
 ## 许可证
