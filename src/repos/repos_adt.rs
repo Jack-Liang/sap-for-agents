@@ -22,8 +22,10 @@
 //! external-info 走 XML body 字段。**冲突防护/超时纪律在网关层**（PUSH
 //! 冲突防护仍由桥通道的 status 承担——ADT 面 check 是仿真不是防护）。
 //!
-//! 分级：external-info/check/stage 只读放行；branch 切分支是写（objects 面
-//! 规则 ⑦ 自动拦——/api/repos/** 非 GET 一律拦）。能力门：`abapgit` 集合。
+//! 分级：external-info/check（读语义 POST）与 stage/adt-info（GET）只读放行；
+//! branch 切分支是写——只读守卫规则 ⑦ 拦（`/api/repos/**` 非 GET 默认拦，
+//! 仅 external-info 与 `{package}/check` 在放行清单，见
+//! server.rs `is_read_only_safe_repo_post`）。能力门：`abapgit` 集合。
 //! 核心六端点（注册/状态/pull/push/注销）继续走桥通道（见 repos.rs）——
 //! 双引擎全面统一是后续批次。
 

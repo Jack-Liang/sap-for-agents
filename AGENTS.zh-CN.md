@@ -93,7 +93,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | BTP trial oauth 系统**浏览器授权**（authorization_code → refresh token，v0.23） | `POST /api/setup/system/{name}/authorize` |
 | **abapGit 仓库生命周期**（注册/列表/状态/pull/push/注销；git ⇄ SAP 经持久桥同步） | `GET`·`POST`·`DELETE /api/repos**`（见 §16） |
 | **插件生态**：安装瘦插件（zip/URL）、经其自有 SAP 侧桥 FM 调用 op、读其文档 | `POST /api/plugins/install` · `POST /api/plugins/{name}/call` · `GET /api/plugins/{name}/doc`（见 §16） |
-| **Quickfix 修复** finding（提案 → 应用——本地 splice + 写管线；能力门） | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
+| **Quickfix 修复** finding（提案 → 应用——本地 splice + 写管线；能力门；read_only 拦应用、放行提案） | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
 | **ATC 豁免**（提案表单 → 提交；approver/reason/justification；修不了的 finding 走豁免留痕） | `GET`·`POST /api/atc/findings/{marker}/exemption` |
 | **传输评审 diff**（每个可 diff 对象 vs 传输前版本；LIMU 映射；skipped 带原因） | `GET /api/cts/requests/{n}/diff` |
 | **版本 diff**（from/to 选择器：id / 传输号子串 / 索引） | `GET /api/objects/{type}/{name}/diff?from=&to=` |
@@ -541,7 +541,7 @@ curl -X POST http://127.0.0.1:3000/api/objects/prog/ZMY_REPORT/syntax \
 - 写入需 ADT 已启用；写入失败也会尽力 UNLOCK，不留孤儿锁。
 - **replace 匹配容忍阶梯**（依次）：精确 → CRLF/LF 归一 → 末尾 `\n` 修剪（末行锚点）→ **大小写不敏感唯一匹配**。SAP 存储源码原文，而部分读取路径曾返回大写化视图——兜底吸收这个漂移；大小写不敏感多命中仍按命中数报错。
 - **读回保留原文大小写**：`/api/programs/{name}/source` 现以 `WITH_LOWERCASE` 请求——读到即存到，从读回内容取的锚点必然匹配。`GET /api/objects/{type}/{name}/source`（ADT 通道）是新类型与函数模块的规范读入口（SEDI 形态，与写入口径一致）。
-- **只读部署**：部署者可能以 `SAP_READ_ONLY=1` 运行网关——写端点（`PUT .../source`、`POST .../replace`、`POST .../create`、`DELETE`、`/api/adt` 非读方法）此时返回 403 `READ_ONLY`。这是刻意为之：不要重试写操作，改为只读操作与 `POST .../syntax`（仍可用，不落库）。`POST /api/rfc` 不受该开关影响。
+- **只读部署**：部署者可能以 `SAP_READ_ONLY=1` 运行网关——写端点（`PUT .../source`、`POST .../replace`、`POST .../create`、`DELETE`、`/api/adt` 非读方法）此时返回 403 `READ_ONLY`。这是刻意为之：不要重试写操作，改为只读操作与 `POST .../syntax`（仍可用，不落库）。读语义的 POST 同样放行：建前校验 `POST /api/objects/validate`、删除前检查 `POST /api/objects/delete-check`（均零写入）；`POST /api/quickfixes/apply` 是写 → 403。`POST /api/rfc` 不受该开关影响。
 
 ### 写后激活检查清单（必做）
 
@@ -979,7 +979,7 @@ curl -X DELETE http://127.0.0.1:3000/api/debug/sessions/{sid}
 - **外部断点没有监听会话时直接跳过，不会挂死触发方**。停住的 debuggee 等待 ≈ `listen_secs` 后自行放行。
 - **每系统至多一个会话**（调试独占工作进程）：第二个 `POST` → `409 DEBUG_SESSION_EXISTS`。闲置超 30 分钟自动拆除。
 - **resume 以 `ended: true` 收尾**（`debuggeeEnded`）——这是正常终局，不是错误。
-- **read_only 分级**：观察类（listen/栈/变量读/步进）在只读系统可用；仅变量写 403 READ_ONLY。
+- **read_only 分级**：观察类（listen/栈/变量读/步进/观察点）在只读系统可用；仅变量写 403 READ_ONLY。观察点（watchpoint）是会话级观察面、不落库——REST 与 MCP `watchpoint_manage` 同规放行。
 - `system_debug: true`（**bp_set 的 body 参数**，不是会话参数）才能让 SAP 标准码断点生效（否则被接受但永不触发）。无语句的行会进 `rejected[]` 并带 SAP 原因。
 - **优雅停机会善后**：SIGTERM/排空时网关在退出前 ~20s 内 teardown 全部调试会话（detach + 摘 listener + 清断点）——残留 listener 行会静默吞掉该用户的下一个 debuggee。
 - 能力开关：`GET /api/version` → `capabilities.debug`。多系统作用域照常（`/api/s/{system}/debug/**`）；作用域形式的关会话仍校验 sid 归属。
@@ -1028,7 +1028,7 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 
 - MCP 镜像工具已随版发布：`navigate_object`（`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`）、`batch_activate` 与 `format_abap`。
 - §12 的端点同样有 MCP 镜像（面向 MCP-only 客户端的 写→测→质量门→传输 闭环）：`run_abap`、`run_aunit`（恒为解析后 JSON——junit4/raw 仅 REST）、`run_atc`、`cts_manage`（`action`: create/list/get/update/release/delete；写动作遵守 `read_only`），另有探索工具 `objects_search`、`grep_source`、`read_table_osql`。
-- 只读分级：`where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` 与 `GET /api/cts/requests` 在 `read_only` 部署放行；`POST /api/objects/activate` 与 `PUT /api/cts/requests/{tr}` 返回 `403 READ_ONLY`。
+- 只读分级：`where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` 与 `GET /api/cts/requests` 在 `read_only` 部署放行；建前校验 `POST /api/objects/validate` 与删除前检查 `POST /api/objects/delete-check` 是读语义 POST（打 ADT 校验资源、零写入），同样放行；`POST /api/objects/activate`、`PUT /api/cts/requests/{tr}` 与 `POST /api/quickfixes/apply` 返回 `403 READ_ONLY`。
 
 ### 16. abapGit 仓库（git ⇄ SAP 经持久桥同步）
 
@@ -1078,7 +1078,7 @@ curl -X DELETE http://127.0.0.1:3000/api/repos/$MYREPO
 
 凭据纪律：`auth` 块 **per-call** 传递，注入 SAP 会话内存 login 表，该次调用结束即清——永不落 SAP/网关/日志。push **必须**带凭据（git push 永远鉴权；公开仓库也一样 → 缺失 = `401 REPO_AUTH_MISSING`）；公开仓库的 pull 不需要。push author：body `author{name,email}` → `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` 环境变量；缺一 → `400 PUSH_NO_AUTHOR`。
 
-分级：`read_only` 系统放行 GET 面（list/status；桥未装答 `503 BRIDGE_NOT_INSTALLED`——自装是写），其余一律 `403 READ_ONLY`。`SAP_MODE=runtime` 整面不挂载。`SAP_ABAPGIT_PLUGIN=off` → 整面 `503 PLUGIN_DISABLED`（核心 `engine=abapgit` 导出/导入**不受影响**——那是网关能力，不是插件面）。
+分级：`read_only` 系统放行 GET 面（list/status；桥未装答 `503 BRIDGE_NOT_INSTALLED`——自装是写）与免桥 ADT 面的两个读语义 POST（`POST /api/repos/external-info` 注册前预检、`POST /api/repos/{pkg}/check` pull 仿真——均零写入）；其余（注册/pull/push/切分支/装桥/注销）一律 `403 READ_ONLY`。`SAP_MODE=runtime` 整面不挂载。`SAP_ABAPGIT_PLUGIN=off` → 整面 `503 PLUGIN_DISABLED`（核心 `engine=abapgit` 导出/导入**不受影响**——那是网关能力，不是插件面）。
 
 桥事实：`/api/systems` 卡片带 `abapgit`（库已装）+ `abapgit_version` + `bridge`（桥版本——落后触发下次写操作自动升级；升级失败 = `503 BRIDGE_VERSION_STALE` 附安装提示）。桥错误上游原文透传（`BRIDGE_ERROR` 500）。git 网络操作默认 120s 超时（body `timeout_secs` 覆盖）。
 

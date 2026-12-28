@@ -93,7 +93,7 @@ curl -H "Authorization: Bearer <SAP_API_KEY>" http://127.0.0.1:3000/api/function
 | **Browser-authorize** a BTP trial oauth system (authorization_code → refresh token, v0.23) | `POST /api/setup/system/{name}/authorize` |
 | **abapGit repo lifecycle** (register/list/status/pull/push/deregister; git ⇄ SAP sync via the persistent bridge) | `GET`·`POST`·`DELETE /api/repos**` (see §16) |
 | **Plugin ecosystem**: install a thin plugin (zip/URL), call its ops through its own SAP-side bridge FM, read its doc | `POST /api/plugins/install`
-| **Quickfix** a finding (proposals → apply — local splice + write pipeline; capability-gated) | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
+| **Quickfix** a finding (proposals → apply — local splice + write pipeline; capability-gated; read-only blocks apply, allows proposals) | `POST /api/quickfixes/proposals` · `POST /api/quickfixes/apply` |
 | **ATC exemption** (proposal form → submit; approver/reason/justification; unfixable findings leave an audit trail) | `GET`·`POST /api/atc/findings/{marker}/exemption` |
 | **Transport review diff** (every diffable object vs its pre-transport version; LIMU mapped; skipped with reasons) | `GET /api/cts/requests/{n}/diff` |
 | **Version diff** (from/to selectors: id / transport substring / index) | `GET /api/objects/{type}/{name}/diff?from=&to=` |
@@ -549,7 +549,7 @@ curl -X POST http://127.0.0.1:3000/api/objects/prog/ZMY_REPORT/syntax \
 - Writes need ADT enabled; a failed write still attempts UNLOCK so no orphan lock is left behind.
 - **Match tolerance in `replace`** (in order): exact → CRLF/LF normalization → trailing-`\n` trim (last-line anchors) → **case-insensitive unique match**. SAP stores the source in its original case while some read paths used to return an uppercased view — the fallback absorbs that drift. Multiple case-insensitive hits still fail with a count.
 - **Reads return the original case**: `/api/programs/{name}/source` now requests `WITH_LOWERCASE` — what you read is what is stored, so anchors taken from a previous read always match. `GET /api/objects/{type}/{name}/source` (ADT channel) is the canonical read for the new types and for function modules (SEDI form, matching what writes expect).
-- **Read-only deployments**: the deployer may run the gateway with `SAP_READ_ONLY=1` — write endpoints (`PUT .../source`, `POST .../replace`, `POST .../create`, `DELETE`, non-read `/api/adt` methods) then return 403 `READ_ONLY`. This is intentional: don't retry writes, stick to reads and `POST .../syntax` (still allowed, nothing is stored). `POST /api/rfc` is unaffected by the switch.
+- **Read-only deployments**: the deployer may run the gateway with `SAP_READ_ONLY=1` — write endpoints (`PUT .../source`, `POST .../replace`, `POST .../create`, `DELETE`, non-read `/api/adt` methods) then return 403 `READ_ONLY`. This is intentional: don't retry writes, stick to reads and `POST .../syntax` (still allowed, nothing is stored). Read-semantic POSTs stay available too: validate-before-create `POST /api/objects/validate` and delete pre-check `POST /api/objects/delete-check` (both zero-write); `POST /api/quickfixes/apply` is a write → 403. `POST /api/rfc` is unaffected by the switch.
 
 ### Post-write activation checklist (mandatory)
 
@@ -991,7 +991,7 @@ Key behaviors (all verified on A4H/816, see `docs/DEBUGGER-CONTRACT.zh-CN.md`):
 - **An external breakpoint with no listening session is skipped, never hangs** the trigger. A stopped debuggee waits ≈ `listen_secs`, then continues on its own.
 - **One session per system** (debugging holds a work process): second `POST` → `409 DEBUG_SESSION_EXISTS`. Session idle > 30 min is torn down automatically.
 - **resume ends with `ended: true`** (`debuggeeEnded`) — that is the normal terminal state, not an error.
-- **read_only grading**: observe (listen/stack/variables read/step) works on read-only systems; only variable writes get `403 READ_ONLY`.
+- **read_only grading**: observe (listen/stack/variables read/step/watchpoints) works on read-only systems; only variable writes get `403 READ_ONLY`. Watchpoints are a session-scoped observation surface that stores nothing — REST and MCP `watchpoint_manage` share the rule.
 - `system_debug: true` (bp_set body flag — NOT a session flag) arms breakpoints in SAP standard code (without it they are accepted but never fire). Line targets without a statement come back in `rejected[]` with SAP's reason.
 - **Graceful shutdown cleans up**: on SIGTERM/drain the gateway tears down every debug session (detach + listener removal + breakpoint wipe) within ~20s before exiting — a stale listener row would silently swallow the user's next debuggee.
 - Capability flag: `GET /api/version` → `capabilities.debug`. Multi-system scope applies (`/api/s/{system}/debug/**`); the scoped `DELETE …/sessions/{sid}` still verifies sid ownership.
@@ -1040,7 +1040,7 @@ curl -X PUT http://127.0.0.1:3000/api/cts/requests/A4HK900158 -H "Content-Type: 
 
 - MCP mirrors ship as `navigate_object` (`action`: `where_used`/`outline`/`hierarchy`/`context`/`versions`/`version_source`), `batch_activate`, and `format_abap`.
 - §12's endpoints mirror to MCP as well (the write→test→quality→transport loop for MCP-only clients): `run_abap`, `run_aunit` (always parsed JSON — junit4/raw are REST-only), `run_atc`, `cts_manage` (`action`: create/list/get/update/release/delete; write actions honor `read_only`), plus exploration tools `objects_search`, `grep_source`, `read_table_osql`.
-- Read-only rules: `where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` and `GET /api/cts/requests` are allowed on `read_only` deployments; `POST /api/objects/activate` and `PUT /api/cts/requests/{tr}` return `403 READ_ONLY`.
+- Read-only rules: `where-used`/`outline`/`hierarchy`/`context`/`versions`/`grep`/`format` and `GET /api/cts/requests` are allowed on `read_only` deployments; validate-before-create `POST /api/objects/validate` and delete pre-check `POST /api/objects/delete-check` are read-semantic POSTs (ADT validation resources, zero writes) and allowed too; `POST /api/objects/activate`, `PUT /api/cts/requests/{tr}` and `POST /api/quickfixes/apply` return `403 READ_ONLY`.
 
 ### 16. abapGit repos (git ⇄ SAP sync via the persistent bridge)
 
@@ -1092,7 +1092,7 @@ curl -X DELETE http://127.0.0.1:3000/api/repos/$MYREPO
 
 Credentials discipline: the `auth` block travels **per call** and is injected into the SAP session's in-memory login table for exactly that call, then cleared — never persisted on SAP or gateway, never logged. Push **requires** auth (git push always authenticates; public repos too → missing auth = `401 REPO_AUTH_MISSING`); pull of a public repo needs none. Push author: body `author{name,email}` → `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` env; missing either → `400 PUSH_NO_AUTHOR`.
 
-Grading: `read_only` systems allow the GET face (list/status; if the bridge isn't installed they answer `503 BRIDGE_NOT_INSTALLED` — auto-install is a write) and block everything else with `403 READ_ONLY`. `SAP_MODE=runtime` unmounts the whole face. `SAP_ABAPGIT_PLUGIN=off` → `503 PLUGIN_DISABLED` on the whole face (core `engine=abapgit` export/import is NOT affected — that's gateway capability, not the plugin face).
+Grading: `read_only` systems allow the GET face (list/status; if the bridge isn't installed they answer `503 BRIDGE_NOT_INSTALLED` — auto-install is a write) plus the two read-semantic POSTs of the bridge-free ADT face (`POST /api/repos/external-info` pre-registration check, `POST /api/repos/{pkg}/check` pull simulation — both zero-write), and block everything else (register/pull/push/branch switch/bridge install/unregister) with `403 READ_ONLY`. `SAP_MODE=runtime` unmounts the whole face. `SAP_ABAPGIT_PLUGIN=off` → `503 PLUGIN_DISABLED` on the whole face (core `engine=abapgit` export/import is NOT affected — that's gateway capability, not the plugin face).
 
 Bridge facts: `/api/systems` cards carry `abapgit` (repo installed) + `abapgit_version` + `bridge` (bridge version — stale triggers auto-upgrade on next write op; failed upgrade = `503 BRIDGE_VERSION_STALE` with the install hint). Bridge errors keep upstream text verbatim (`BRIDGE_ERROR` 500). git network ops default to a 120s timeout (`timeout_secs` in the body overrides).
 

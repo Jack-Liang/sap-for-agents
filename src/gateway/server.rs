@@ -72,12 +72,21 @@ async fn runtime_mode_guard(
 /// 对象面（默认拒绝域）：
 /// - `/api/adt/**` 通用代理——写方法全拦（GET/HEAD 放行）；
 /// - `/api/objects/**`——PUT/DELETE 全拦；POST 按动作放行清单（`syntax`/
-///   `grep` 不落库），**未知动作默认拦**；
+///   `grep` 不落库；`validate` / `delete-check` 是建前校验 / 删除前检查，
+///   打 ADT 校验资源、零写入），**未知动作默认拦**；
 /// - `/api/import/**`——整批写；唯一例外 `dry_run=true`（零写入预检）；
 /// - `/api/cts/**`——传输域写；GET 放行；
 /// - `*/abap/run`——创建临时对象（创建即写）；
 /// - `/api/debug/**`——观察面放行（断点集/清、listen、栈、变量读、步进、
-///   会话清理，v0.22 文档语义），仅变量写拦。
+///   会话清理、观察点，v0.22 文档语义），仅变量写拦；
+/// - `/api/repos/**`——abapGit 桥通道写面（注册/pull/push/注销/装桥/切分支）
+///   非 GET 全拦，GET 放行；免桥 ADT 面的 `external-info`（注册前预检）与
+///   `{package}/check`（pull 仿真，零写入）是读语义 POST，放行；
+/// - `POST /api/quickfixes/apply`——本地 splice 后走写管线（锁→写→激活）。
+///
+/// 对象面之外由 handler 内联 `ensure_writable` 把守（不在本函数的路径规则里）：
+/// `/api/refactoring`（evaluate 以外的 step）、`/api/debug/logpoints` 写、
+/// `/api/traces` 配置与删除、`/api/rap/**` 生成与 `/api/services/**` 发布。
 ///
 /// 刻意**不在**本守卫范围（与 SAP_READ_ONLY 的文档语义一致）：
 /// - **配置面**（/api/setup、/api/settings、/api/registry、/api/admin/**）：
@@ -107,8 +116,10 @@ fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> b
         if *method == M::POST {
             let last = path.rsplit('/').next().unwrap_or("");
             // 只读安全动作显式放行；replace/create/activate/publish 与
-            // 一切未知动作默认拦（fail-closed）
-            return !matches!(last, "syntax" | "grep");
+            // 一切未知动作默认拦（fail-closed）。syntax/grep 不落库；
+            // validate/delete-check 是 ADT 校验资源上的零写入查询——令牌
+            // read 角色本就放行，守卫这层此前漏归类把只读部署也拦了
+            return !matches!(last, "syntax" | "grep" | "validate" | "delete-check");
         }
         return false;
     }
@@ -128,18 +139,37 @@ fn is_read_only_blocked(method: &axum::http::Method, uri: &axum::http::Uri) -> b
     if path.contains("/debug/") {
         return *method == M::PUT && path.contains("/variables/");
     }
-    // ⑦ abapGit repos 插件面：注册/pull/push/注销都是 SAP 侧写（repo 持久表
-    //    或反序列化开发对象）——非 GET 一律拦；GET（list/status）放行，
-    //    桥未装时由 repos.rs 自身答 503（自装是写，不在只读系统补装）
+    // ⑦ abapGit repos：桥通道（注册/pull/push/注销/装桥/切分支）都是 SAP 侧写
+    //    （repo 持久表或反序列化开发对象）——非 GET 一律拦；GET（list/status/
+    //    stage/adt-info）放行，桥未装时由 repos.rs 自身答 503（自装是写，不在
+    //    只读系统补装）。免桥 ADT 面的两个读语义 POST 显式放行（见下）
     if path == "/api/repos" || path.starts_with("/api/repos/") {
-        return true;
+        return !(*method == M::POST && is_read_only_safe_repo_post(path));
     }
     // ⑧ ATC 豁免提交（v1.0.0 P1.2）：POST 在 ATC 服务端创建豁免申请
     //    （状态变更）；提案表单 GET 放行
     if path.contains("/atc/findings/") && *method == M::POST {
         return true;
     }
+    // ⑨ ATC quickfix 应用：本地 splice 后走写管线（锁→写→激活），是对象面写；
+    //    路径不在 /api/objects/ 下，v1.0.0 漏在守卫之外（handler 内另有
+    //    ensure_writable 兜底）
+    if *method == M::POST && path == "/api/quickfixes/apply" {
+        return true;
+    }
     false // 对象面之外（配置面/执行面）不属本守卫
+}
+
+/// `/api/repos/**` 上的 POST 是否属只读安全——免桥 ADT 面（repos_adt.rs）的
+/// 两个读语义端点：`external-info`（注册前预检：公开/私有 + 分支列表）与
+/// `{package}/check`（pull 仿真，零写入）。包名可含 `/`（命名空间包），
+/// 按最后一段判定动作；桥通道的 pull/push/branch/install-bridge 不在列。
+fn is_read_only_safe_repo_post(path: &str) -> bool {
+    let rest = path.strip_prefix("/api/repos").unwrap_or("");
+    if rest == "/external-info" {
+        return true;
+    }
+    matches!(rest.rsplit_once('/'), Some((pkg, "check")) if pkg.len() > 1)
 }
 
 /// query 串里是否带 `dry_run=true`（导入预检的唯一放行形态）。

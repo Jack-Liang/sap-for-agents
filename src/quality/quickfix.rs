@@ -21,6 +21,10 @@
 //! 锁与源码，跨对象编辑静默吞掉会丢一致性。
 //!
 //! 能力门：入口过 `require_cap("quickfixes")`（7.52 等老版本缺集合时干净拒绝）。
+//!
+//! read_only 分级：提案是读（放行）；应用走写管线，只读系统 403 `READ_ONLY`
+//! （只读守卫 ⑨ 按路径拦 + handler 内 `ensure_writable` 兜底——v1.0.0 时
+//! REST 这条路径漏在守卫之外，只有 MCP `quickfix_apply` 工具拦了）。
 
 use crate::adt_caps::require_cap;
 use crate::error::RfcError;
@@ -41,6 +45,20 @@ pub fn router() -> axum::Router<crate::runtime::SharedState> {
             axum::routing::post(proposals_handler),
         )
         .route("/api/quickfixes/apply", axum::routing::post(apply_handler))
+}
+
+/// read_only 系统不允许应用 quickfix（对象面写）。与 rapgen / logpoints /
+/// traces 的同纪律：守卫按路径拦一道，handler 再兜一道。
+fn ensure_writable(sap: &Sap) -> Result<(), RfcError> {
+    if crate::settings::current().read_only || sap.read_only {
+        return Err(RfcError {
+            code: -1,
+            status: 403,
+            message: "read_only 系统不允许应用 quickfix（对象面写）".into(),
+            key: "READ_ONLY".into(),
+        });
+    }
+    Ok(())
 }
 
 // ========================================================================
@@ -158,6 +176,7 @@ pub(crate) async fn apply_handler(
     body: axum::Json<ApplyBody>,
 ) -> Result<axum::Json<serde_json::Value>, RfcError> {
     require_cap(&sap, "quickfixes").await?;
+    ensure_writable(&sap)?;
     if !body.proposal_uri.contains("/sap/bc/adt/quickfixes/") {
         return Err(RfcError {
             code: -1,
@@ -959,5 +978,80 @@ mod tests {
             "quickfixes/evaluation/results/1"
         );
         assert!(adt_rel("/other/path").is_err());
+    }
+
+    /// handler 级 read_only 兜底：v1.0.0 时 REST 这条路径在只读
+    /// 系统无任何检查（只有 MCP 工具拦了）。能力门先过（mock discovery 含
+    /// quickfixes 集合），随后 ensure_writable 403——不向 ADT 发任何写请求。
+    #[tokio::test]
+    async fn apply_handler_rejects_read_only_system() {
+        const DISCOVERY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<app:service xmlns:app="http://www.w3.org/2007/app" xmlns:atom="http://www.w3.org/2005/Atom">
+  <app:workspace>
+    <atom:title>ADT</atom:title>
+    <app:collection href="/sap/bc/adt/quickfixes/evaluation"><atom:title>QF</atom:title></app:collection>
+  </app:workspace>
+</app:service>"#;
+        let mock = crate::test_support::MockAdt::start(axum::Router::new().route(
+            "/sap/bc/adt/discovery",
+            axum::routing::get(|| async { crate::test_support::xml(200, DISCOVERY) }),
+        ))
+        .await;
+        let mut handle = crate::systems::SystemHandle::for_test(
+            "qf_read_only",
+            "nowhere",
+            Some(Arc::new(mock.endpoint())),
+        );
+        handle.read_only = true;
+        crate::adt_caps::clear_cache_for_test();
+        let cfg = crate::config::AppConfig {
+            conn_params: vec![],
+            listen_addr: "127.0.0.1:3000".into(),
+            pool_size: 1,
+            pool_idle_validate: std::time::Duration::from_secs(30),
+            api_key: None,
+            request_timeout: std::time::Duration::from_secs(5),
+            drain_secs: 5,
+            rate_limit_rps: None,
+            adt_base_url: None,
+            adt_user: String::new(),
+            adt_passwd: String::new(),
+            read_only: false,
+            registry_file: "test-registry.json".into(),
+            oauth_state_file: std::env::temp_dir().join("sap-oauth-test-state.json"),
+            runtime_mode: false,
+            abapgit_plugin: true,
+            update_check: false,
+            systems_file: std::env::temp_dir().join("sap-for-agents-test-systems.toml"),
+            gateway_file: std::env::temp_dir().join("sap-for-agents-test-gateway.toml"),
+            setup_enabled: true,
+            setup_force: false,
+            open_browser: false,
+            lang: "EN".into(),
+        };
+        let state: crate::runtime::SharedState =
+            Arc::new(crate::systems::build_registry(vec![], &cfg));
+        let body = axum::Json(
+            serde_json::from_value::<ApplyBody>(serde_json::json!({
+                "type": "class",
+                "name": "ZCL_X",
+                "line": 1,
+                "column": 0,
+                "proposal_uri": "/sap/bc/adt/quickfixes/evaluation/results/1"
+            }))
+            .unwrap(),
+        );
+
+        let err = apply_handler(AxumState(state), Sap(Arc::new(handle)), body)
+            .await
+            .expect_err("read_only 系统应用 quickfix 必须 403");
+        assert_eq!((err.status, err.key.as_str()), (403, "READ_ONLY"));
+        // 只有能力探测（discovery）到过 mock——没有任何提案 / 写请求
+        let sequence = mock.sequence();
+        assert!(
+            sequence.iter().all(|s| s.contains("discovery")),
+            "只读系统不应继续往下打 ADT：{sequence:?}"
+        );
+        crate::adt_caps::clear_cache_for_test();
     }
 }

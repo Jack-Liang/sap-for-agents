@@ -189,6 +189,84 @@ fn read_only_blocks_gateway_writes_only() {
         &Method::POST,
         &uri("/api/table/read")
     ));
+    // —— v1.0.x 只读分级补归类（A4H 快照对账发现的三处不一致）——
+    // 放行：语义只读的 POST——建前校验 / 删除前检查（ADT 校验资源，零写入；
+    // 此前被对象面默认拦，令牌 read 角色却在可写系统上放行，两套门对不上）
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/objects/validate")
+    ));
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/objects/delete-check")
+    ));
+    // 放行：免桥 ADT 面的读语义 POST——注册前预检 / pull 仿真（零写入）
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/external-info")
+    ));
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/ZPKG/check")
+    ));
+    // 包名含 /（命名空间包）也按最后一段判定
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/NS/SUBPKG/check")
+    ));
+    assert!(!is_read_only_blocked(
+        &Method::GET,
+        &uri("/api/repos/ZPKG/stage")
+    ));
+    // 拦：桥通道写面与切分支仍是写；放行清单只认上面两个动作
+    assert!(is_read_only_blocked(&Method::POST, &uri("/api/repos")));
+    assert!(is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/ZPKG/pull")
+    ));
+    assert!(is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/ZPKG/push")
+    ));
+    assert!(is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/ZPKG/branch")
+    ));
+    assert!(is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/repos/install-bridge")
+    ));
+    assert!(is_read_only_blocked(
+        &Method::DELETE,
+        &uri("/api/repos/ZPKG")
+    ));
+    // 拦：quickfix 应用走写管线（锁→写→激活）——v1.0.0 漏在守卫之外，
+    // 只有 MCP 工具拦了；提案仍是读
+    assert!(is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/quickfixes/apply")
+    ));
+    assert!(!is_read_only_blocked(
+        &Method::POST,
+        &uri("/api/quickfixes/proposals")
+    ));
+}
+
+#[test]
+fn read_only_safe_repo_post_only_two_read_actions() {
+    // 纯函数的边界：只认 external-info 与 {package}/check（包名非空），
+    // 其余（pull/push/branch/install-bridge/注册/退化路径）一律 false
+    assert!(is_read_only_safe_repo_post("/api/repos/external-info"));
+    assert!(is_read_only_safe_repo_post("/api/repos/ZPKG/check"));
+    assert!(is_read_only_safe_repo_post("/api/repos/NS/SUBPKG/check"));
+    assert!(!is_read_only_safe_repo_post("/api/repos"));
+    assert!(!is_read_only_safe_repo_post("/api/repos/"));
+    assert!(!is_read_only_safe_repo_post("/api/repos//check"));
+    assert!(!is_read_only_safe_repo_post("/api/repos/check"));
+    assert!(!is_read_only_safe_repo_post("/api/repos/ZPKG/pull"));
+    assert!(!is_read_only_safe_repo_post("/api/repos/ZPKG/branch"));
+    assert!(!is_read_only_safe_repo_post("/api/repos/external-info/x"));
+    assert!(!is_read_only_safe_repo_post("/api/plugins/ZPKG/check"));
 }
 
 /// 默认拒绝语义的**全量路由清单**测试：对象面每条非 GET 路由 × 方法 ×
@@ -372,6 +450,86 @@ fn read_only_default_deny_inventory() {
             Method::GET,
             "/api/debug/sessions/dbg-1/stack",
             "栈读",
+        ),
+        // —— v1 对象面的语义只读 POST（显式放行；v1.0.0 漏归类）——
+        (
+            false,
+            Method::POST,
+            "/api/objects/validate",
+            "建前校验（ADT 校验资源，零写入）",
+        ),
+        (
+            false,
+            Method::POST,
+            "/api/objects/delete-check",
+            "删除前检查（只读）",
+        ),
+        // —— /api/quickfixes/**（提案读；应用走写管线，守卫 ⑨ + handler 兜底）——
+        (
+            false,
+            Method::POST,
+            "/api/quickfixes/proposals",
+            "quickfix 提案（读）",
+        ),
+        (
+            true,
+            Method::POST,
+            "/api/quickfixes/apply",
+            "quickfix 应用（锁→写→激活）",
+        ),
+        // —— /api/repos/**（桥通道写面全拦；免桥 ADT 面读语义 POST 放行）——
+        (true, Method::POST, "/api/repos", "注册 repo（持久表写）"),
+        (true, Method::POST, "/api/repos/ZPKG/pull", "pull 反序列化"),
+        (true, Method::POST, "/api/repos/ZPKG/push", "push"),
+        (true, Method::POST, "/api/repos/ZPKG/branch", "切分支（写）"),
+        (
+            true,
+            Method::POST,
+            "/api/repos/install-bridge",
+            "桥自装（写）",
+        ),
+        (
+            true,
+            Method::DELETE,
+            "/api/repos/ZPKG",
+            "注销 repo（持久表写）",
+        ),
+        (
+            false,
+            Method::POST,
+            "/api/repos/external-info",
+            "免桥面注册前预检（读语义 POST）",
+        ),
+        (
+            false,
+            Method::POST,
+            "/api/repos/ZPKG/check",
+            "免桥面 pull 仿真（零写入）",
+        ),
+        (
+            false,
+            Method::GET,
+            "/api/repos/ZPKG/stage",
+            "staging 清单读",
+        ),
+        // —— v1 其余写端点：路径不在守卫规则里，handler 内联 ensure_writable ——
+        (
+            false,
+            Method::POST,
+            "/api/rap/generators/srvb/preview",
+            "守卫外：preview 零写入放行；generate/run 由 handler 拦",
+        ),
+        (
+            false,
+            Method::POST,
+            "/api/debug/logpoints",
+            "守卫外：logpoint 创建由 handler 拦",
+        ),
+        (
+            true,
+            Method::POST,
+            "/api/atc/findings/atc:X,1,/exemption",
+            "ATC 豁免提交（服务端状态变更）",
         ),
         // —— 执行面：不受 read_only 守卫（SAP 授权是边界）——
         (false, Method::POST, "/api/rfc", "RFC 调用"),
@@ -1408,6 +1566,59 @@ async fn v1_routes_are_all_wired() {
         assert!(
             !body.contains("ROUTE_NOT_FOUND"),
             "v1 路由漏挂: {method} {path} → {status} {body}"
+        );
+    }
+}
+
+/// v1.0.x 只读分级的端到端锁（技能快照对账发现的三处不一致）：经真 app
+/// 打只读系统（`prd`，见 test_state_at；ADT 显式禁用，零网络），把守卫
+/// 中间件真的走一遍。此前 REST `quickfixes/apply` 在只读系统无任何检查，
+/// 而 `validate` / `delete-check` 与免桥面 `external-info` / `check` 这些
+/// 读语义 POST 反被默认拦（令牌 read 角色放行、守卫拦，两套门对不上）。
+#[tokio::test]
+async fn read_only_grading_of_v1_endpoints_through_real_app() {
+    let app = app(test_state());
+    async fn post(app: &Router, path: &str) -> (axum::http::StatusCode, String) {
+        let req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let resp =
+            tokio::time::timeout(std::time::Duration::from_secs(10), app.clone().oneshot(req))
+                .await
+                .unwrap_or_else(|_| panic!("响应超时: {path}"))
+                .unwrap();
+        let status = resp.status();
+        (status, body_string(resp.into_body()).await)
+    }
+    let is_read_only = |status: axum::http::StatusCode, body: &str| {
+        status == axum::http::StatusCode::FORBIDDEN && body.contains("READ_ONLY")
+    };
+    // 拦：quickfix 应用（走写管线）与免桥面切分支
+    for path in [
+        "/api/s/prd/quickfixes/apply",
+        "/api/s/prd/repos/ZPKG/branch",
+    ] {
+        let (status, body) = post(&app, path).await;
+        assert!(
+            is_read_only(status, &body),
+            "{path} 在只读系统应 403 READ_ONLY，得到 {status} {body}"
+        );
+    }
+    // 放行：语义只读的 POST 不再被守卫拦——能力门 / ADT 未启用的 5xx 属正常
+    for path in [
+        "/api/s/prd/quickfixes/proposals",
+        "/api/s/prd/objects/validate",
+        "/api/s/prd/objects/delete-check",
+        "/api/s/prd/repos/external-info",
+        "/api/s/prd/repos/ZPKG/check",
+    ] {
+        let (status, body) = post(&app, path).await;
+        assert!(
+            !is_read_only(status, &body),
+            "{path} 是读语义，不应 403 READ_ONLY：{status} {body}"
         );
     }
 }

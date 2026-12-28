@@ -2071,12 +2071,15 @@ async fn call_v1_tool(
                 .await
                 .map(|j| j.0)
         }
+        // 观察点是会话级观察面（同断点，REST 侧 read_only 放行——debug.rs
+        // 观察点节的注释写明「同断点（放行）」，守卫规则 ⑥ 也把观察点归
+        // 观察面）。此前这里对 set/change/delete 多拦了一道
+        // ensure_not_read_only，与 REST 分级不一致；统一为放行
         "watchpoint_manage" => {
             let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
             let sid = req_str(args, "sid")?;
             match action {
                 "set" => {
-                    ensure_not_read_only(&sys, "watchpoint set")?;
                     let body: crate::debug::WatchpointCreate = parse_args(name, args.clone())?;
                     crate::debug::watchpoint_create_handler(
                         sap,
@@ -2087,7 +2090,6 @@ async fn call_v1_tool(
                     .map(|j| j.0)
                 }
                 "change" => {
-                    ensure_not_read_only(&sys, "watchpoint change")?;
                     let id = req_str(args, "id")?;
                     let q: crate::debug::WatchpointUpdate = parse_args(name, args.clone())?;
                     crate::debug::watchpoint_update_handler(
@@ -2099,7 +2101,6 @@ async fn call_v1_tool(
                     .map(|j| j.0)
                 }
                 "delete" => {
-                    ensure_not_read_only(&sys, "watchpoint delete")?;
                     let id = req_str(args, "id")?;
                     crate::debug::watchpoint_delete_handler(sap, axum::extract::Path((sid, id)))
                         .await
